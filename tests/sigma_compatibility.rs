@@ -96,7 +96,10 @@ fn remote_thread_rules_use_the_windows_route_and_report_field_gaps() {
     fields(&mut event).start_module = None;
     assert_eq!(eval(&event), ["absent-module"]);
 
+    // Run outside the checkout so the repo's config.toml is not loaded: on
+    // Windows runners its inherited ACL can fail the portable input trust check.
     let output = Command::new(env!("CARGO_BIN_EXE_rustinel"))
+        .current_dir(rules.path())
         .args([
             "sigma",
             "doctor",
