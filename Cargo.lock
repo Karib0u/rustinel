@@ -3212,9 +3212,9 @@ dependencies = [
 
 [[package]]
 name = "rsigma-eval"
-version = "0.27.0"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb242d294625c9dd305a5accd2cc814dc625c734d2a1bfc8f4401e362b877e50"
+checksum = "76a27b6ce0614d006dd7b87ab7798bb2d96aefeafdfebe09122db25a33170084"
 dependencies = [
  "ahash",
  "aho-corasick",
@@ -3235,9 +3235,9 @@ dependencies = [
 
 [[package]]
 name = "rsigma-ir"
-version = "0.27.0"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "672b59eb31c5d99ba477a3bc2ac134d1e715340631863fbc77c7dfdcecf4a3db"
+checksum = "db9b04bd50e6d7b207e34bc7109fa0d3e22eaa4c000de71bd4680fbb1402b18d"
 dependencies = [
  "base64 0.23.1",
  "ciborium",
@@ -3250,9 +3250,9 @@ dependencies = [
 
 [[package]]
 name = "rsigma-parser"
-version = "0.27.0"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f710ef27d9e50e46a276f242e81ff8483e668b90b48ac2d8d0a6c57f04e0711"
+checksum = "6534cbbaedd1bc87b678095ec85f589517abbf25b356230a656cc0dc6a63cce9"
 dependencies = [
  "fancy-regex",
  "globset",
