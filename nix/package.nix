@@ -50,10 +50,10 @@
 }:
 
 let
-  version = "1.11.0";
+  version = "1.12.0";
   hashes = {
-    x86_64-linux = "sha256-Iwzr+8/sWMQszPelLrOBKNwxtBJ0r9egjjIi54aK9/E=";
-    aarch64-linux = "sha256-/UaIMI+66IhH9awxrs8aGYyLO4Aa0UPN5ISZKGDUN0c=";
+    x86_64-linux = "sha256-j8qsTOJ+SdvR5YXzhxUVhqEJvEIzlq0CL06HZhbHw2Q=";
+    aarch64-linux = "sha256-Npg7cCjNH6pGXLfmS33CACbcSn0EDJuvQR7bmnK/5FA=";
   };
   archMap = {
     x86_64-linux = "x86_64-unknown-linux-musl";
