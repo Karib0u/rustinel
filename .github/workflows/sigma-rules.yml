@@ -38,7 +38,7 @@ jobs:
           # Full history so the action can diff rule fields against the PR merge-base.
           fetch-depth: 0
           persist-credentials: false
-      - uses: timescale/rsigma-action@70afa79ef56c4002689f7364966fa8c1de0e3747 # v1.1.0
+      - uses: timescale/rsigma-action@aa4a5b85cb7371bf47cfb473ad4d19b11deffadb # v1.2.0
         with:
           # Pinned to the rsigma release whose library crates back the engine
           # integration; bump alongside the rsigma-parser/rsigma-eval dependency.
