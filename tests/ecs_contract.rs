@@ -554,7 +554,7 @@ fn ecs_version_matches_the_documented_target() {
         }),
     ));
     let expected_version =
-        std::env::var("RUSTINEL_EXPECTED_ECS_VERSION").unwrap_or_else(|_| "9.5.0".to_string());
+        std::env::var("RUSTINEL_EXPECTED_ECS_VERSION").unwrap_or_else(|_| "9.6.0".to_string());
     assert_ecs_field_eq(&json, "ecs.version", expected_version);
 
     let emitted_version = json["ecs.version"]

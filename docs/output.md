@@ -12,12 +12,12 @@ On Linux and macOS these files are readable by their owner only, unless [integra
 
 ## Alerts
 
-One JSON object per line, following ECS 9.5.0.
+One JSON object per line, following ECS 9.6.0.
 
 ```json
 {
   "@timestamp": "2026-08-16T21:00:05Z",
-  "ecs.version": "9.5.0",
+  "ecs.version": "9.6.0",
   "event.kind": "alert",
   "event.category": ["process"],
   "event.type": ["start"],
@@ -115,7 +115,7 @@ Recordings keep these entries, but Sigma rules cannot match on them.
 
 ### ECS version
 
-Rustinel targets ECS 9.5.0, and moves to a newer release only after checking every field it emits against it.
+Rustinel targets ECS 9.6.0, and moves to a newer release only after checking every field it emits against it.
 `host.tags` is not emitted.
 
 ### Event families
