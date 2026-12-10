@@ -574,12 +574,55 @@ impl Btf {
         })
     }
 
-    fn validate_listen(&self) -> Result<()> {
+    fn socket_void_function(&self, name: &str, first_pointee: &str) -> Result<usize> {
+        let func = self
+            .types
+            .iter()
+            .find(|ty| ty.kind == 12 && ty.name == name)
+            .with_context(|| format!("missing function {name}"))?;
+        let proto = self.ty(func.size_type)?;
+        ensure!(proto.kind == 13, "missing function prototype");
+        let ret = self.ty(proto.size_type)?;
+        ensure!(ret.kind == 0, "expected void return type for {name}");
+        let first = self.ty(proto
+            .members
+            .first()
+            .context("missing socket parameter")?
+            .ty)?;
+        ensure!(first.kind == 2, "expected socket argument pointer");
+        ensure!(
+            self.ty(first.size_type)?.name == first_pointee,
+            "unexpected socket argument"
+        );
+        Ok(proto.members.len())
+    }
+
+    fn validate_listen(&self) -> Result<Vec<&'static str>> {
         ensure!(
             self.socket_function("inet_listen", "socket", false)? == 2,
             "unsupported inet_listen prototype"
         );
-        Ok(())
+        const CLEANUP_CANDIDATES: [&str; 4] = [
+            "inet_sock_destruct",
+            "__inet_sock_destruct",
+            "sk_destruct",
+            "__sk_free",
+        ];
+        let mut candidates = Vec::new();
+        for name in CLEANUP_CANDIDATES {
+            if self
+                .socket_void_function(name, "sock")
+                .is_ok_and(|args| args == 1)
+            {
+                candidates.push(name);
+            }
+        }
+        ensure!(
+            !candidates.is_empty(),
+            "missing socket cleanup function in BTF (tried {})",
+            CLEANUP_CANDIDATES.join(", ")
+        );
+        Ok(candidates)
     }
 
     fn validate_udp_send(&self, name: &str) -> Result<()> {
@@ -814,7 +857,7 @@ impl FileIdentityLayout {
 pub(super) struct NetworkLayouts {
     pub offsets: super::socket_tuple_abi::SocketOffsets,
     pub accept_program: Result<&'static str>,
-    pub listen: Result<()>,
+    pub listen: Result<Vec<&'static str>>,
     pub udp: Result<super::socket_tuple_abi::UdpOffsets>,
     pub udp4: Result<()>,
     pub udp6: Result<()>,
@@ -958,6 +1001,9 @@ mod socket_tests {
                 func("udpv6_sendmsg", 18),
                 proto(9, 2, 3),
                 func("inet_listen", 21),
+                proto(7, 1, 0),
+                func("inet_sock_destruct", 23),
+                func("sk_destruct", 23),
             ],
         }
     }
@@ -986,12 +1032,27 @@ mod socket_tests {
         let mut btf = fixture(548, 3);
         // The connection tier can degrade independently.
         assert!(btf.socket_accept_program().is_err());
-        assert!(btf.validate_listen().is_ok());
+        assert_eq!(
+            btf.validate_listen().unwrap(),
+            vec!["inet_sock_destruct", "sk_destruct"]
+        );
         assert!(btf.validate_udp_send("udp_sendmsg").is_ok());
         assert!(btf.validate_udp_send("udpv6_sendmsg").is_ok());
         let udp = btf.udp_offsets().unwrap();
         assert_eq!(udp.state, 18);
         assert_eq!(udp.msg_name, 8);
+
+        // When a kernel drops inet_sock_destruct from BTF, sk_destruct serves
+        // as the listen cleanup fallback.
+        btf.types[24].name = "removed_inet_sock_destruct".into();
+        assert_eq!(btf.validate_listen().unwrap(), vec!["sk_destruct"]);
+
+        // Reject listen cleanup if no candidate has a void(struct sock *)
+        // signature.
+        btf.types[23].members[0].ty = 9; // struct socket * instead of struct sock *
+        assert!(btf.validate_listen().is_err());
+        btf.types[23].members[0].ty = 7;
+        assert_eq!(btf.validate_listen().unwrap(), vec!["sk_destruct"]);
 
         btf.types[18].members.swap(1, 2);
         assert!(btf.validate_udp_send("udp_sendmsg").is_err());

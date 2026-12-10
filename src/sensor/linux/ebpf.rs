@@ -1330,15 +1330,33 @@ fn attach_network_fexit(bpf: &mut LoadedEbpf) -> Result<bool> {
         }
     };
 
-    let listen = layouts.listen.and_then(|()| {
+    let listen = layouts.listen.and_then(|cleanup_targets| {
         let cleanup: &mut FEntry = bpf
             .program_mut("handle_listen_cleanup")
             .context("missing listen cleanup program")?
             .try_into()?;
-        cleanup
-            .load("inet_sock_destruct", &btf)
-            .context("load inet_sock_destruct")?;
-        cleanup.attach().context("attach inet_sock_destruct")?;
+        let mut last_error = None;
+        let mut attached_target = None;
+        for target in cleanup_targets {
+            match cleanup
+                .load(target, &btf)
+                .with_context(|| format!("load {target}"))
+                .and_then(|()| cleanup.attach().with_context(|| format!("attach {target}")))
+            {
+                Ok(_) => {
+                    attached_target = Some(target);
+                    break;
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                }
+            }
+        }
+        if attached_target.is_none() {
+            return Err(
+                last_error.unwrap_or_else(|| anyhow::anyhow!("no listen cleanup target available"))
+            );
+        }
         attach_socket_fexit(bpf, "handle_listen", "inet_listen", &btf)
     });
     record_network_hook(bpf, "network_listen", "handle_listen", listen);
