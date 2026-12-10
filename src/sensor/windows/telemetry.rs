@@ -35,6 +35,7 @@ impl WindowsCounters {
         out.etw_decode = self.etw_decode.snapshot();
         out.windows_process_access = self.process_access.snapshot();
         out.windows_thread_starts = self.thread_starts.snapshot(self.loss.process_total());
+        out.windows_etw_events_lost = self.loss.total();
         out.etw_provider_watch = self.provider_watch.snapshot();
         out.windows_event_log = self.event_log.snapshot();
     }

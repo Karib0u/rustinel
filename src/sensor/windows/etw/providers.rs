@@ -84,9 +84,12 @@ impl EtwProviders {
         | Self::WINEVENT_KEYWORD_IMAGE;
 
     pub(super) const NETWORK_KEYWORD_TCPIP: u64 = 0x10;
-    pub(super) const NETWORK_KEYWORD_UDP: u64 = 0x20;
-    pub(super) const NETWORK_KEYWORDS: u64 =
-        Self::NETWORK_KEYWORD_TCPIP | Self::NETWORK_KEYWORD_UDP;
+    // Only TCP connect and accept events (`12`, `15`, `28`, `31`) are routed by
+    // `classify_kernel_network_event(...).connection_action()`. Scoping both
+    // the keyword and the event ID filter keeps TCP data packets and UDP traffic
+    // out of the main ETW session buffers.
+    pub(super) const NETWORK_KEYWORDS: u64 = Self::NETWORK_KEYWORD_TCPIP;
+    pub(super) const NETWORK_EVENT_IDS: &'static [u16] = &[12, 15, 28, 31];
 
     // Manifest-derived provider scopes. The channel keyword is required for
     // providers whose useful events live in an Operational channel. Event ID
@@ -133,7 +136,7 @@ impl EtwProviders {
             name: "Microsoft-Windows-Kernel-Network",
             level: 4,
             keywords: Self::NETWORK_KEYWORDS,
-            event_ids: &[],
+            event_ids: Self::NETWORK_EVENT_IDS,
         }
     }
 
@@ -279,6 +282,24 @@ mod tests {
             GUID::from(EtwProviders::KERNEL_AUDIT_API_CALLS_GUID)
         );
         assert_eq!(audit.event_ids, &[5]);
+    }
+
+    #[test]
+    fn kernel_network_is_scoped_to_routed_tcp_connections() {
+        let network = EtwProviders::kernel_network();
+        assert_eq!(network.keywords, EtwProviders::NETWORK_KEYWORD_TCPIP);
+        assert_eq!(network.event_ids, &[12, 15, 28, 31]);
+
+        for event_id in 0..=64u16 {
+            let routed = crate::sensor::network_events::classify_kernel_network_event(event_id)
+                .and_then(|event| event.connection_action())
+                .is_some();
+            assert_eq!(
+                network.event_ids.contains(&event_id),
+                routed,
+                "Kernel-Network event {event_id} subscription disagrees with routing"
+            );
+        }
     }
 
     #[test]
