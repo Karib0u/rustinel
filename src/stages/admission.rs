@@ -149,8 +149,9 @@ impl Admission {
                     Ok(metadata) => metadata,
                     Err(TryRecvError::Disconnected) => None,
                     Err(TryRecvError::Empty) => {
-                        let remaining = entry.admit_by.saturating_duration_since(Instant::now());
-                        match pe.recv_timeout(remaining) {
+                        let wait_started = Instant::now();
+                        let remaining = entry.admit_by.saturating_duration_since(wait_started);
+                        let outcome = match pe.recv_timeout(remaining) {
                             Ok(metadata) => metadata,
                             Err(RecvTimeoutError::Disconnected) => None,
                             Err(RecvTimeoutError::Timeout) => {
@@ -159,7 +160,12 @@ impl Admission {
                                     .fetch_add(1, Ordering::Relaxed);
                                 None
                             }
-                        }
+                        };
+                        crate::telemetry::record_stage_duration(
+                            crate::telemetry::StageId::AdmissionWait,
+                            wait_started.elapsed(),
+                        );
+                        outcome
                     }
                 };
                 if let Some(metadata) = metadata {

@@ -4303,6 +4303,19 @@ pub fn populated_never_fields_for_view(
         .collect()
 }
 
+/// Count populated fields declared unavailable by the matching default-view
+/// contract without allocating a field-name list.
+pub fn count_populated_never_fields(event: &NormalizedEvent) -> usize {
+    event_contract(FieldViewName::DEFAULT, event)
+        .into_iter()
+        .flat_map(|contract| contract.fields)
+        .filter(|entry| {
+            matches!(entry.availability, Availability::Never(_))
+                && field_is_populated(FieldViewName::DEFAULT, event, entry.field)
+        })
+        .count()
+}
+
 fn field_is_populated(view: FieldViewName, event: &NormalizedEvent, field: &str) -> bool {
     event.field_view(view).get_unchecked(field).is_some()
 }

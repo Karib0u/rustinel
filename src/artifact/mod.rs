@@ -136,12 +136,12 @@ impl ArtifactRuntime {
 }
 
 #[cfg(windows)]
-fn parse_pe_metadata_bytes(bytes: &[u8]) -> Option<PeMetadata> {
-    crate::utils::pe::parse_metadata_bytes(bytes)
+fn parse_pe_metadata_file(file: &mut File) -> Option<PeMetadata> {
+    crate::utils::pe::parse_metadata_from_file(file)
 }
 
 #[cfg(not(windows))]
-fn parse_pe_metadata_bytes(_bytes: &[u8]) -> Option<PeMetadata> {
+fn parse_pe_metadata_file(_file: &mut File) -> Option<PeMetadata> {
     None
 }
 

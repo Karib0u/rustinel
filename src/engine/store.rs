@@ -5,7 +5,7 @@
 //! the correlation state and all referenced rules share one owner.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -45,6 +45,10 @@ pub(crate) struct EarlyDeferred {
 pub(crate) struct CorrelationState {
     pub(crate) engine: CorrelationEngine,
     pub(crate) pending: VecDeque<PendingCorrelation>,
+    /// `key -> monotonic sequence` for `O(1)` lookup into `pending`.
+    pub(crate) pending_index: HashMap<CorrelationEventKey, u64>,
+    pub(crate) pending_head_seq: u64,
+    pub(crate) pending_next_seq: u64,
     pub(crate) early_deferred: HashMap<CorrelationEventKey, EarlyDeferred>,
     pub(crate) early_deferred_evictions: u64,
     pub(crate) expired: HashSet<CorrelationEventKey>,
@@ -56,11 +60,40 @@ impl CorrelationState {
         Self {
             engine,
             pending: VecDeque::new(),
+            pending_index: HashMap::new(),
+            pending_head_seq: 0,
+            pending_next_seq: 0,
             early_deferred: HashMap::new(),
             early_deferred_evictions: 0,
             expired: HashSet::new(),
             expired_order: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn push_pending(&mut self, entry: PendingCorrelation) {
+        let seq = self.pending_next_seq;
+        self.pending_next_seq = self.pending_next_seq.wrapping_add(1);
+        self.pending_index.insert(entry.key.clone(), seq);
+        self.pending.push_back(entry);
+    }
+
+    pub(crate) fn pop_pending(&mut self) -> Option<PendingCorrelation> {
+        let entry = self.pending.pop_front()?;
+        let seq = self.pending_head_seq;
+        self.pending_head_seq = self.pending_head_seq.wrapping_add(1);
+        if self.pending_index.get(&entry.key) == Some(&seq) {
+            self.pending_index.remove(&entry.key);
+        }
+        Some(entry)
+    }
+
+    pub(crate) fn get_pending_mut(
+        &mut self,
+        key: &CorrelationEventKey,
+    ) -> Option<&mut PendingCorrelation> {
+        let &seq = self.pending_index.get(key)?;
+        let offset = seq.wrapping_sub(self.pending_head_seq) as usize;
+        self.pending.get_mut(offset)
     }
 
     pub(crate) fn remember_expired(&mut self, key: CorrelationEventKey) {
@@ -81,7 +114,7 @@ impl CorrelationState {
 /// [`RuleStore::new`], which applies the match-detail and event-inclusion
 /// settings a bare `CorrelationEngine` would silently miss.
 pub(crate) struct RuleStore {
-    engine: Mutex<CorrelationState>,
+    engine: RwLock<CorrelationState>,
     counts: HashMap<LogSourceKey, usize>,
     /// Rule id or title to description. RSigma result headers do not carry the
     /// description, so it is captured when the collection is loaded.
@@ -109,7 +142,7 @@ impl RuleStore {
         engine.set_match_detail(match_detail_level(match_debug));
 
         Self {
-            engine: Mutex::new(CorrelationState::new(engine)),
+            engine: RwLock::new(CorrelationState::new(engine)),
             counts: HashMap::new(),
             descriptions: HashMap::new(),
             conditions: HashMap::new(),
@@ -119,17 +152,31 @@ impl RuleStore {
         }
     }
 
-    /// Lock the shared engine for detection and correlation processing.
+    /// Acquire a shared read guard for stateless detection evaluation and
+    /// quick emptiness checks.
     ///
-    /// A poisoned lock is recovered rather than propagated. This mutex is taken
-    /// for every event, so panicking on poison would turn one panic anywhere
-    /// under the lock into a permanent Sigma outage for the rest of the
-    /// process's life. Correlation windows may be left mid-update, which costs
-    /// at most an inaccurate aggregate; losing detection entirely is worse.
-    pub(crate) fn lock(&self) -> MutexGuard<'_, CorrelationState> {
-        self.engine.lock().unwrap_or_else(|poisoned| {
+    /// A poisoned lock is recovered rather than propagated so a panic on one
+    /// event never turns into a permanent Sigma outage.
+    pub(crate) fn read(&self) -> RwLockReadGuard<'_, CorrelationState> {
+        self.engine.read().unwrap_or_else(|poisoned| {
             tracing::warn!(
-                "Sigma correlation engine mutex was poisoned by an earlier panic; \
+                "Sigma correlation engine lock was poisoned by an earlier panic; \
+                 continuing with the recovered state"
+            );
+            poisoned.into_inner()
+        })
+    }
+
+    /// Lock the shared engine exclusively for correlation state updates or
+    /// rule loading.
+    ///
+    /// A poisoned lock is recovered rather than propagated. Correlation
+    /// windows may be left mid-update, which costs at most an inaccurate
+    /// aggregate; losing detection entirely is worse.
+    pub(crate) fn lock(&self) -> RwLockWriteGuard<'_, CorrelationState> {
+        self.engine.write().unwrap_or_else(|poisoned| {
+            tracing::warn!(
+                "Sigma correlation engine lock was poisoned by an earlier panic; \
                  continuing with the recovered state"
             );
             poisoned.into_inner()

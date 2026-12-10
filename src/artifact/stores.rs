@@ -74,12 +74,12 @@ impl ArtifactStores {
         missing: &mut ArtifactNeeds,
     ) {
         self.invalidate_yara(plan.yara.as_ref().map(|(generation, _)| *generation));
-        self.touch(identity);
-        self.evict();
+        let mut hit = false;
         if missing.pe_metadata {
             if let Some(entry) = self.pe.get_mut(identity) {
                 artifact.pe_metadata = entry.value.clone();
                 missing.pe_metadata = false;
+                hit = true;
             }
         }
         if missing.hashes.md5 || missing.hashes.sha1 || missing.hashes.sha256 {
@@ -95,6 +95,7 @@ impl ArtifactStores {
                         sha1: false,
                         sha256: false,
                     };
+                    hit = true;
                 }
             }
         }
@@ -102,12 +103,14 @@ impl ArtifactStores {
             if let Some(entry) = self.imphashes.get_mut(identity) {
                 artifact.imphash = entry.value.clone();
                 missing.imphash = false;
+                hit = true;
             }
         }
         if missing.signature {
             if let Some(entry) = self.signatures.get_mut(identity) {
                 artifact.signature = Some(entry.value.clone());
                 missing.signature = false;
+                hit = true;
             }
         }
         if missing.yara {
@@ -120,8 +123,12 @@ impl ArtifactStores {
                 if let Some(entry) = self.yara.get_mut(&key) {
                     artifact.yara = Some(entry.value.clone());
                     missing.yara = false;
+                    hit = true;
                 }
             }
+        }
+        if hit {
+            self.touch(identity);
         }
     }
 
@@ -315,6 +322,40 @@ mod tests {
         for n in 6..=100 {
             assert!(stores.hashes.contains_key(&file_identity::synthetic(n)));
         }
+    }
+
+    #[test]
+    fn cache_miss_does_not_insert_ghost_recency_entry_or_evict() {
+        let mut stores = ArtifactStores::new(4);
+        for n in 0..4u64 {
+            seed(&mut stores, n);
+        }
+        assert_eq!(stores.recency.len(), 4);
+        assert_eq!(stores.evicted, 0);
+
+        let plan = ResolvePlan {
+            needs: ArtifactNeeds {
+                pe_metadata: true,
+                ..ArtifactNeeds::default()
+            },
+            deferred: crate::engine::ArtifactFieldNeeds::default(),
+            ioc: None,
+            yara: None,
+            max_read_bytes: 1024,
+            hash_max_bytes: 1024,
+            yara_max_bytes: 1024,
+            deadline: std::time::Duration::from_secs(1),
+            match_debug: MatchDebugLevel::Off,
+        };
+        for n in 100..120u64 {
+            let mut out = Artifact::default();
+            let mut missing = plan.needs;
+            stores.load(&file_identity::synthetic(n), &plan, &mut out, &mut missing);
+            assert!(missing.pe_metadata);
+        }
+        assert_eq!(stores.recency.len(), 4);
+        assert_eq!(stores.pe.len(), 4);
+        assert_eq!(stores.evicted, 0);
     }
 
     #[test]
