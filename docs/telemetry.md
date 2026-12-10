@@ -28,6 +28,9 @@ All counters start at zero when the agent starts.
 | `windows_thread_starts` | Windows ETW thread-start volume, latency, enrichment and session loss |
 | `etw_provider_watch` | Windows ETW provider enablement checks, see [tamper alerts](output.md#etw-provider-tamper-alerts) |
 | `alert_webhooks` | Delivery outcomes per [webhook](output.md#webhooks), present when one is configured |
+| `windows_etw_events_lost` | Cumulative ETW kernel-buffer losses (`EventsLost`, `RealTimeBuffersLost`, `LogBuffersLost`) across all Windows sessions, omitted when zero |
+| `stage_timings` | Cumulative `count`, `total_us`, and `max_us` latency counters for hot pipeline stages (`sigma_eval`, `ioc_eval`, `admission_wait`, `artifact_resolve`) |
+| `self_resources` | Point-in-time resident memory (`rss_bytes`) and open file descriptor / handle count (`open_fds`) of the agent process |
 
 Platform sections appear only on their platform, except `windows_process_correlation`, which is always present and stays at zero elsewhere.
 
@@ -110,8 +113,7 @@ Webhook losses never remove an alert from the alert file.
 | `dropped_channel_closed` | Items dropped during shutdown. Not a gap |
 | `high_water_mark` | Deepest the queue got |
 
-The `alert_writer` entry counts alerts offered to the file writer and lines dropped when its queue filled.
-Its `high_water_mark` is zero because the writer does not expose queue depth.
+The `alert_writer` entry counts alerts offered to the file writer, lines dropped when its queue or byte budget filled or a disk write failed, and its peak queued record count (`high_water_mark`).
 
 ## `linux_ebpf`
 

@@ -74,8 +74,14 @@ struct HeartbeatLine<'a> {
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     identity: Option<&'a Identity>,
     uptime_secs: u64,
-    /// Items shed by every bounded queue since the agent started.
+    /// Total losses across channels, kernel/sensors, and webhook delivery.
     dropped_total: u64,
+    /// Items shed by bounded pipeline channels (including `alert_writer`).
+    channel_dropped: u64,
+    /// Events lost in kernel buffers or platform sensors before channel ingress.
+    sensor_dropped: u64,
+    /// Alerts that failed external webhook delivery.
+    delivery_dropped: u64,
 }
 
 fn heartbeat_line(identity: Option<&Identity>, snapshot: &TelemetrySnapshot) -> Option<String> {
@@ -84,7 +90,10 @@ fn heartbeat_line(identity: Option<&Identity>, snapshot: &TelemetrySnapshot) -> 
         dataset: "edr.agent.heartbeat",
         identity,
         uptime_secs: snapshot.uptime_secs,
-        dropped_total: snapshot.total_dropped(),
+        dropped_total: snapshot.overall_dropped(),
+        channel_dropped: snapshot.total_dropped(),
+        sensor_dropped: snapshot.sensor_dropped(),
+        delivery_dropped: snapshot.delivery_dropped(),
     };
     serde_json::to_string(&line).ok()
 }

@@ -42,8 +42,10 @@ pub struct AlertByteBudget {
     pending: AtomicUsize,
     record_limit: usize,
     pending_records: AtomicUsize,
+    high_water_mark: AtomicUsize,
     dropped_records: AtomicU64,
     dropped_bytes: AtomicU64,
+    write_errors: AtomicU64,
 }
 
 impl AlertByteBudget {
@@ -57,8 +59,10 @@ impl AlertByteBudget {
             pending: AtomicUsize::new(0),
             record_limit,
             pending_records: AtomicUsize::new(0),
+            high_water_mark: AtomicUsize::new(0),
             dropped_records: AtomicU64::new(0),
             dropped_bytes: AtomicU64::new(0),
+            write_errors: AtomicU64::new(0),
         })
     }
 
@@ -77,16 +81,15 @@ impl AlertByteBudget {
 
     /// Reserve `len` bytes, or count the record as dropped when it would exceed the limit.
     fn try_reserve(&self, len: usize) -> bool {
-        if self
-            .pending_records
-            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |pending| {
-                (pending < self.record_limit).then_some(pending + 1)
-            })
-            .is_err()
-        {
+        let Ok(previous_records) =
+            self.pending_records
+                .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |pending| {
+                    (pending < self.record_limit).then_some(pending + 1)
+                })
+        else {
             self.record_drop(len);
             return false;
-        }
+        };
         let mut current = self.pending.load(Ordering::Relaxed);
         loop {
             match current.checked_add(len) {
@@ -97,7 +100,11 @@ impl AlertByteBudget {
                         Ordering::AcqRel,
                         Ordering::Relaxed,
                     ) {
-                        Ok(_) => return true,
+                        Ok(_) => {
+                            self.high_water_mark
+                                .fetch_max(previous_records + 1, Ordering::Relaxed);
+                            return true;
+                        }
                         Err(actual) => current = actual,
                     }
                 }
@@ -120,9 +127,18 @@ impl AlertByteBudget {
         self.dropped_bytes.fetch_add(len as u64, Ordering::Relaxed);
     }
 
+    fn record_write_error(&self) {
+        self.write_errors.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Bytes currently queued or in flight.
     pub fn pending_bytes(&self) -> usize {
         self.pending.load(Ordering::Relaxed)
+    }
+
+    /// Deepest number of alert records queued or in flight at once.
+    pub fn high_water_mark(&self) -> usize {
+        self.high_water_mark.load(Ordering::Relaxed)
     }
 
     /// Records dropped because the byte budget was exhausted.
@@ -133,6 +149,11 @@ impl AlertByteBudget {
     /// Bytes of the records dropped because the byte budget was exhausted.
     pub fn dropped_bytes(&self) -> u64 {
         self.dropped_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Records whose write to the underlying alert file failed.
+    pub fn write_errors(&self) -> u64 {
+        self.write_errors.load(Ordering::Relaxed)
     }
 }
 
@@ -155,6 +176,9 @@ impl<W: Write> Write for BudgetedWriter<W> {
         // eventually drop every alert.
         let result = self.inner.write_all(buf);
         self.budget.release(buf.len());
+        if result.is_err() {
+            self.budget.record_write_error();
+        }
         result.map(|()| buf.len())
     }
 
@@ -173,13 +197,20 @@ pub(crate) struct AlertWriterMetrics {
 impl AlertWriterMetrics {
     pub(crate) fn dropped(&self) -> u64 {
         let over_budget = self.budget.as_ref().map_or(0, |b| b.dropped_records());
-        (self.dropped.dropped_lines() as u64).saturating_add(over_budget)
+        let write_errors = self.budget.as_ref().map_or(0, |b| b.write_errors());
+        (self.dropped.dropped_lines() as u64)
+            .saturating_add(over_budget)
+            .saturating_add(write_errors)
     }
 
     pub(crate) fn accepted(&self) -> u64 {
         self.offered
             .load(Ordering::Relaxed)
             .saturating_sub(self.dropped())
+    }
+
+    pub(crate) fn high_water_mark(&self) -> usize {
+        self.budget.as_ref().map_or(0, |b| b.high_water_mark())
     }
 }
 
@@ -524,6 +555,8 @@ mod tests {
             sink.write_ecs(&ecs);
         }
         assert_eq!(budget.dropped_records(), 992);
+        assert_eq!(budget.high_water_mark(), 8);
+        assert_eq!(sink.writer_metrics().high_water_mark(), 8);
         assert_eq!(sink.writer_metrics().accepted(), 8);
         assert_eq!(sink.writer.error_counter().dropped_lines(), 0);
         release_tx.send(()).unwrap();
@@ -534,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn byte_budget_is_released_when_the_sink_fails() {
+    fn byte_budget_is_released_and_write_errors_are_counted_when_the_sink_fails() {
         struct FailingWriter;
         impl Write for FailingWriter {
             fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -546,9 +579,27 @@ mod tests {
         }
         let budget = AlertByteBudget::new(1000);
         let (writer, guard) = budget.non_blocking(FailingWriter);
+        let sink = AlertSink::new(writer).with_byte_budget(Arc::clone(&budget));
+        let event: NormalizedEvent = serde_json::from_value(serde_json::json!({
+            "timestamp": "2026-09-13T20:29:41Z",
+            "platform": "linux", "provider": "ebpf", "category": "Process",
+            "event_id": 1, "opcode": 1,
+            "fields": { "Image": "/bin/true", "ProcessId": "3051" }
+        }))
+        .unwrap();
+        let alert = Alert {
+            severity: AlertSeverity::High,
+            rule_name: "probe".into(),
+            rule_description: None,
+            rule_id: None,
+            sigma_metadata: None,
+            engine: DetectionEngine::Sigma,
+            event,
+            match_details: None,
+        };
+        let ecs = EcsAlert::from(&alert);
         for _ in 0..10 {
-            assert!(budget.try_reserve(300));
-            writer.clone().write_all(&[b'x'; 300]).unwrap();
+            sink.write_ecs(&ecs);
             // Wait for the worker to consume it before reserving again.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while budget.pending_bytes() != 0 && std::time::Instant::now() < deadline {
@@ -556,8 +607,14 @@ mod tests {
             }
             assert_eq!(budget.pending_bytes(), 0);
         }
+        let metrics = sink.writer_metrics();
+        drop(sink);
         drop(guard);
         assert_eq!(budget.dropped_records(), 0);
+        assert_eq!(budget.write_errors(), 10);
+        assert_eq!(metrics.dropped(), 10);
+        assert_eq!(metrics.accepted(), 0);
+        assert!(metrics.high_water_mark() >= 1);
     }
 
     #[test]

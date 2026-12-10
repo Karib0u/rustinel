@@ -172,6 +172,9 @@ fn snapshot_with(channels: Vec<ChannelSnapshot>) -> TelemetrySnapshot {
         windows_thread_starts: None,
         etw_provider_watch: None,
         alert_webhooks: Vec::new(),
+        windows_etw_events_lost: 0,
+        stage_timings: Vec::new(),
+        self_resources: None,
     }
 }
 
