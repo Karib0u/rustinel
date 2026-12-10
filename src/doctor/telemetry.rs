@@ -336,6 +336,7 @@ fn pipeline_results(snapshot: TelemetrySnapshot) -> Vec<DiagnosticResult> {
     results.extend(registry_results(&snapshot));
     results.extend(file_attribution_results(&snapshot));
     results.extend(etw_decode_results(&snapshot));
+    results.extend(etw_provider_watch_results(&snapshot));
     results.extend(event_log_results(&snapshot));
     results.extend(linux_journal_results(&snapshot));
 
@@ -695,6 +696,43 @@ fn macos_collector_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult
     results
 }
 
+fn etw_provider_watch_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult> {
+    let Some(watch) = &snapshot.etw_provider_watch else {
+        return Vec::new();
+    };
+    let detail = format!(
+        "checks={}, mismatches={}, alerts={}, query_errors={}",
+        watch.checks, watch.mismatches, watch.alerts, watch.query_errors,
+    );
+    if watch.mismatches > 0 || watch.alerts > 0 {
+        return vec![DiagnosticResult::warn(
+            "etw_provider_watch",
+            format!(
+                "ETW provider tamper watch detected {} mismatch(es) and raised {} alert(s)",
+                watch.mismatches, watch.alerts
+            ),
+            detail,
+        )];
+    }
+    if watch.query_errors > 0 {
+        return vec![DiagnosticResult::warn(
+            "etw_provider_watch",
+            format!(
+                "ETW provider tamper watch encountered {} kernel query error(s)",
+                watch.query_errors
+            ),
+            detail,
+        )];
+    }
+    vec![DiagnosticResult::pass(
+        "etw_provider_watch",
+        format!(
+            "ETW provider tamper watch passed {} check(s) with no drift",
+            watch.checks
+        ),
+    )]
+}
+
 fn event_log_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult> {
     let mut results = Vec::new();
     for channel in &snapshot.windows_event_log {
@@ -709,6 +747,7 @@ fn event_log_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult> {
         );
         let degraded = !channel.active
             || channel.subscription_errors > 0
+            || channel.live_stale > 0
             || channel.resume_failures > 0
             || channel.checkpoint_errors > 0
             || channel.decode_errors > 0;
@@ -954,11 +993,16 @@ fn linux_ebpf_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult> {
         let channel_offered = sensor_channel
             .accepted
             .saturating_add(sensor_channel.dropped);
-        if ebpf.canonical_emitted() != channel_offered {
+        // `JournalAuthSensor` feeds the same `sensor_events` channel on Linux,
+        // so include its offered events when reconciling eBPF emissions.
+        let journal_offered = snapshot.linux_journal.as_ref().map_or(0, |journal| {
+            journal.delivered.saturating_add(journal.dropped)
+        });
+        let expected_offered = ebpf.canonical_emitted().saturating_add(journal_offered);
+        if expected_offered != channel_offered {
             findings.push(format!(
-                "{} canonical events were emitted but the sensor channel accounted for {}",
+                "{expected_offered} canonical events were emitted (ebpf={}, journal={journal_offered}) but the sensor channel accounted for {channel_offered}",
                 ebpf.canonical_emitted(),
-                channel_offered
             ));
         }
     }
@@ -1381,6 +1425,9 @@ mod tests {
             windows_thread_starts: None,
             etw_provider_watch: None,
             alert_webhooks: Vec::new(),
+            windows_etw_events_lost: 0,
+            stage_timings: Vec::new(),
+            self_resources: None,
         }
     }
 
@@ -1395,6 +1442,103 @@ mod tests {
         assert_eq!(results[0].id, "field_contract_violations");
         assert_eq!(results[0].status, DiagnosticStatus::Warn);
         assert!(results[0].message.contains("3 populated fields"));
+    }
+
+    #[test]
+    fn doctor_checks_etw_provider_watch_mismatches_and_query_errors() {
+        let mut snap = snapshot(Vec::new());
+        assert!(etw_provider_watch_results(&snap).is_empty());
+
+        snap.etw_provider_watch = Some(crate::telemetry::EtwProviderWatchSnapshot {
+            checks: 5,
+            mismatches: 0,
+            alerts: 0,
+            query_errors: 0,
+        });
+        let pass = etw_provider_watch_results(&snap);
+        assert_eq!(pass.len(), 1);
+        assert_eq!(pass[0].id, "etw_provider_watch");
+        assert_eq!(pass[0].status, DiagnosticStatus::Pass);
+
+        snap.etw_provider_watch = Some(crate::telemetry::EtwProviderWatchSnapshot {
+            checks: 5,
+            mismatches: 2,
+            alerts: 1,
+            query_errors: 0,
+        });
+        let warn = etw_provider_watch_results(&snap);
+        assert_eq!(warn[0].status, DiagnosticStatus::Warn);
+        assert!(warn[0].message.contains("2 mismatch(es)"));
+
+        snap.etw_provider_watch = Some(crate::telemetry::EtwProviderWatchSnapshot {
+            checks: 4,
+            mismatches: 0,
+            alerts: 0,
+            query_errors: 1,
+        });
+        let err = etw_provider_watch_results(&snap);
+        assert_eq!(err[0].status, DiagnosticStatus::Warn);
+        assert!(err[0].message.contains("1 kernel query error(s)"));
+    }
+
+    #[test]
+    fn linux_ebpf_reconciliation_accounts_for_linux_journal_events() {
+        let mut snap = snapshot(vec![ChannelSnapshot {
+            channel: "sensor_events".to_string(),
+            capacity: 8192,
+            accepted: 15,
+            dropped: 0,
+            dropped_channel_closed: 0,
+            high_water_mark: 2,
+        }]);
+        snap.linux_ebpf = Some(crate::telemetry::LinuxEbpfSnapshot {
+            abi_version: 1,
+            families: vec![crate::telemetry::LinuxEbpfFamilySnapshot {
+                ring: "process".to_string(),
+                kernel_seen: 10,
+                kernel_submitted: 10,
+                kernel_ring_full: 0,
+                kernel_oversized: 0,
+                kernel_map_full: 0,
+                kernel_deduplicated: 0,
+                kernel_rate_limited: 0,
+                kernel_read_errors: 0,
+                in_flight: 0,
+                userspace_received: 10,
+                userspace_decoded: 10,
+                short_reads: 0,
+                userspace_internal: 0,
+                canonical_emitted: 10,
+                userspace_dropped: 0,
+                unresolved_file_events: 0,
+            }],
+            features: Vec::new(),
+            activity: Vec::new(),
+        });
+        snap.linux_journal = Some(crate::telemetry::LinuxJournalSnapshot {
+            source: "auth".to_string(),
+            active: true,
+            read: 5,
+            delivered: 5,
+            dropped: 0,
+            untrusted: 0,
+            same_user: 0,
+            reader_restarts: 0,
+            resume_failures: 0,
+            retention_wraps: 0,
+            checkpoint_errors: 0,
+            decode_errors: 0,
+            last_seqnum: None,
+            last_error: None,
+        });
+
+        let results = linux_ebpf_results(&snap);
+        let ebpf_result = results.iter().find(|r| r.id == "linux_ebpf").unwrap();
+        assert_eq!(
+            ebpf_result.status,
+            DiagnosticStatus::Pass,
+            "{ebpf_result:?}"
+        );
     }
 
     #[test]

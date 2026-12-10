@@ -23,7 +23,9 @@ use anyhow::{anyhow, Result};
 use tokio::sync::mpsc::Sender;
 use tracing::{error, info, warn};
 
-use super::packet::{self, ParsedPacket, Transport, DLT_EN10MB, TCP_FLAG_ACK, TCP_FLAG_SYN};
+use super::packet::{
+    self, ParsedPacket, Transport, DLT_EN10MB, DLT_NULL, DLT_RAW, TCP_FLAG_ACK, TCP_FLAG_SYN,
+};
 use super::socket;
 use crate::models::{DnsQueryFields, NetworkConnectionFields};
 use crate::sensor::{Platform, RawEvent, RawPayload, Sensor, SensorAction, SensorNormalization};
@@ -43,8 +45,9 @@ const INTERFACE_ENV: &str = "RUSTINEL_BPF_INTERFACE";
 /// kernel may cap this; the effective size is read back and used for reads.
 const BPF_BUFFER_LEN: u32 = 1 << 18; // 256 KiB
 
-/// Read timeout so the capture loop wakes periodically to observe shutdown.
-const READ_TIMEOUT: Duration = Duration::from_millis(200);
+/// Read timeout so the kernel batches packets inside the 256 KiB BPF buffer
+/// while still flushing promptly and observing shutdown.
+const READ_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// How often the supervisor re-enumerates active interfaces and reconciles
 /// capture workers. A new interface starts capturing within this interval.
@@ -167,6 +170,107 @@ const BPF_FILTER_EN10MB: [BpfInsn; 37] = [
     BpfInsn { code: 0x0006, jt: 0,  jf: 0,  k: 0x00040000 },
     BpfInsn { code: 0x0006, jt: 0,  jf: 0,  k: 0x00000000 },
 ];
+
+/// Coarse in-kernel pre-filter for BSD loopback and `utun*` links (`DLT_NULL`):
+/// same expression as [`BPF_FILTER_EN10MB`], compiled with macOS `libpcap`
+/// against a dead `DLT_NULL` handle (4-byte host-endian `AF_INET`/`AF_INET6`
+/// prefix on little-endian macOS).
+#[rustfmt::skip]
+const BPF_FILTER_NULL: [BpfInsn; 37] = [
+    BpfInsn { code: 0x0020, jt: 0,  jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 19, k: 0x02000000 },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x0000000d },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 8,  k: 0x00000006 },
+    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000000a },
+    BpfInsn { code: 0x0045, jt: 30, jf: 0,  k: 0x00001fff },
+    BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x00000004 },
+    BpfInsn { code: 0x0050, jt: 0,  jf: 0,  k: 0x00000011 },
+    BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
+    BpfInsn { code: 0x0015, jt: 25, jf: 0,  k: 0x00000002 },
+    BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000004 },
+    BpfInsn { code: 0x0015, jt: 23, jf: 7,  k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000084 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 22, k: 0x00000011 },
+    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000000a },
+    BpfInsn { code: 0x0045, jt: 20, jf: 0,  k: 0x00001fff },
+    BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x00000004 },
+    BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000004 },
+    BpfInsn { code: 0x0015, jt: 16, jf: 0,  k: 0x00000035 },
+    BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000006 },
+    BpfInsn { code: 0x0015, jt: 14, jf: 15, k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 14, k: 0x1e000000 },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x0000000a },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 3,  k: 0x00000006 },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000039 },
+    BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
+    BpfInsn { code: 0x0015, jt: 8,  jf: 0,  k: 0x00000002 },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x0000000a },
+    BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000084 },
+    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000006 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 5,  k: 0x00000011 },
+    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000002c },
+    BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000035 },
+    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000002e },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 1,  k: 0x00000035 },
+    BpfInsn { code: 0x0006, jt: 0,  jf: 0,  k: 0x00040000 },
+    BpfInsn { code: 0x0006, jt: 0,  jf: 0,  k: 0x00000000 },
+];
+
+/// Coarse in-kernel pre-filter for raw IP tunnel links (`DLT_RAW`): same
+/// expression as [`BPF_FILTER_EN10MB`], compiled with macOS `libpcap` against
+/// a dead `DLT_RAW` handle.
+#[rustfmt::skip]
+const BPF_FILTER_RAW: [BpfInsn; 40] = [
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x000000f0 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 19, k: 0x00000040 },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000009 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 8,  k: 0x00000006 },
+    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000006 },
+    BpfInsn { code: 0x0045, jt: 32, jf: 0,  k: 0x00001fff },
+    BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0050, jt: 0,  jf: 0,  k: 0x0000000d },
+    BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
+    BpfInsn { code: 0x0015, jt: 27, jf: 0,  k: 0x00000002 },
+    BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0015, jt: 25, jf: 7,  k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000084 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 24, k: 0x00000011 },
+    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000006 },
+    BpfInsn { code: 0x0045, jt: 22, jf: 0,  k: 0x00001fff },
+    BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0015, jt: 18, jf: 0,  k: 0x00000035 },
+    BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000002 },
+    BpfInsn { code: 0x0015, jt: 16, jf: 17, k: 0x00000035 },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x000000f0 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 14, k: 0x00000060 },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000006 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 3,  k: 0x00000006 },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000035 },
+    BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
+    BpfInsn { code: 0x0015, jt: 8,  jf: 0,  k: 0x00000002 },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000006 },
+    BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000084 },
+    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000006 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 5,  k: 0x00000011 },
+    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000028 },
+    BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000035 },
+    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000002a },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 1,  k: 0x00000035 },
+    BpfInsn { code: 0x0006, jt: 0,  jf: 0,  k: 0x00040000 },
+    BpfInsn { code: 0x0006, jt: 0,  jf: 0,  k: 0x00000000 },
+];
+
+fn filter_for_link_type(link_type: u32) -> Option<&'static [BpfInsn]> {
+    match link_type {
+        DLT_EN10MB => Some(&BPF_FILTER_EN10MB),
+        DLT_NULL => Some(&BPF_FILTER_NULL),
+        DLT_RAW => Some(&BPF_FILTER_RAW),
+        _ => None,
+    }
+}
 
 /// macOS `/dev/bpf` network/DNS sensor. Implements [`Sensor`].
 pub struct BpfSensor {
@@ -663,13 +767,14 @@ impl BpfDevice {
             }
             // Install a coarse kernel filter right after binding so the kernel
             // drops everything but SYNs and port-53 traffic before it reaches
-            // userspace. The program uses Ethernet offsets, so it is only
-            // applied when the link type matches; other link types fall back to
-            // capturing everything and filtering in userspace.
-            if link_type == DLT_EN10MB {
-                set_filter(fd, &BPF_FILTER_EN10MB)?;
+            // userspace, including `lo0` / `utun*` (`DLT_NULL` / `DLT_RAW`).
+            if let Some(filter) = filter_for_link_type(link_type) {
+                set_filter(fd, filter)?;
             }
-            set_u32(fd, BIOCIMMEDIATE, 1)?;
+            // Leave immediate mode disabled so the kernel batches frames in the
+            // 256 KiB BPF buffer and flushes on `READ_TIMEOUT` (50 ms) instead
+            // of waking the capture thread per packet.
+            set_u32(fd, BIOCIMMEDIATE, 0)?;
             set_read_timeout(fd, READ_TIMEOUT)?;
             Ok(link_type)
         };
@@ -1283,16 +1388,18 @@ mod tests {
     fn bpf_filter_accepts_and_ends_with_a_drop() {
         // BPF_RET | BPF_K: a terminating return with an immediate operand.
         const BPF_RET_K: u16 = 0x0006;
-        let last = BPF_FILTER_EN10MB
-            .last()
-            .expect("filter program is not empty");
-        // The program must end by dropping non-matching frames (return 0)...
-        assert_eq!(last.code, BPF_RET_K);
-        assert_eq!(last.k, 0);
-        // ...and must contain at least one accepting return (non-zero length).
-        assert!(BPF_FILTER_EN10MB
-            .iter()
-            .any(|insn| insn.code == BPF_RET_K && insn.k > 0));
+        for link_type in [DLT_EN10MB, DLT_NULL, DLT_RAW] {
+            let filter = filter_for_link_type(link_type)
+                .unwrap_or_else(|| panic!("missing BPF filter for link type {link_type}"));
+            let last = filter.last().expect("filter program is not empty");
+            // The program must end by dropping non-matching frames (return 0)...
+            assert_eq!(last.code, BPF_RET_K);
+            assert_eq!(last.k, 0);
+            // ...and must contain at least one accepting return (non-zero length).
+            assert!(filter
+                .iter()
+                .any(|insn| insn.code == BPF_RET_K && insn.k > 0));
+        }
     }
 
     #[test]

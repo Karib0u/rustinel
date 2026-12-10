@@ -73,6 +73,13 @@ impl IoPool {
             .position(|slot| !slot.busy.load(Ordering::Acquire))
     }
 
+    /// Claim an idle slot immediately without waiting.
+    pub(super) fn try_acquire(&self) -> Option<usize> {
+        let index = self.idle_slot()?;
+        self.slots[index].busy.store(true, Ordering::Release);
+        Some(index)
+    }
+
     /// Wait until a slot is idle or `deadline_at` passes, then claim it.
     pub(super) fn acquire(&self, deadline_at: Instant) -> Option<usize> {
         loop {

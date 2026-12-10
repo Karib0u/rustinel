@@ -11,7 +11,7 @@ It has its own writer, so it never waits behind alert output or the sensor queue
 It is not part of the alert file, so add `heartbeat.json.*` to your log shipper's paths, next to `alerts.json.*`.
 `rustinel doctor` warns when the service is running and the file is not being updated.
 
-Each line is a few hundred bytes: `@timestamp`, `event.dataset` (`edr.agent.heartbeat`), the [host and agent identity](output.md#host-and-agent-identity) (`host.name`, `agent.version`, and the rest), `uptime_secs`, and `dropped_total`, the items shed by every bounded queue since the agent started.
+Each line is a few hundred bytes: `@timestamp`, `event.dataset` (`edr.agent.heartbeat`), the [host and agent identity](output.md#host-and-agent-identity) (`host.name`, `agent.version`, and the rest), `uptime_secs`, `dropped_total` (total losses across bounded channels, kernel/sensor drops, and failed webhook deliveries), and its breakdown (`channel_dropped`, `sensor_dropped`, `delivery_dropped`).
 The full counters stay in [`telemetry.json`](telemetry.md).
 Set `heartbeat.webhooks = true` to send each line to the alert webhooks as well; it is off by default.
 

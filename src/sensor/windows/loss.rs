@@ -51,8 +51,11 @@ pub(super) enum Session {
 #[derive(Debug)]
 pub(super) struct LossCounters {
     main: AtomicU64,
+    main_buffers: AtomicU64,
     process: AtomicU64,
+    process_buffers: AtomicU64,
     classic: AtomicU64,
+    classic_buffers: AtomicU64,
     warnings: Mutex<LogRateLimiter>,
 }
 
@@ -60,8 +63,11 @@ impl Default for LossCounters {
     fn default() -> Self {
         Self {
             main: AtomicU64::new(0),
+            main_buffers: AtomicU64::new(0),
             process: AtomicU64::new(0),
+            process_buffers: AtomicU64::new(0),
             classic: AtomicU64::new(0),
+            classic_buffers: AtomicU64::new(0),
             warnings: Mutex::new(LogRateLimiter::new(LOSS_LOG_WINDOW)),
         }
     }
@@ -69,20 +75,27 @@ impl Default for LossCounters {
 
 impl LossCounters {
     pub(super) fn process_total(&self) -> u64 {
-        self.process.load(Ordering::Relaxed)
+        self.process
+            .load(Ordering::Relaxed)
+            .saturating_add(self.process_buffers.load(Ordering::Relaxed))
     }
 
     pub(super) fn total(&self) -> u64 {
         self.main
             .load(Ordering::Relaxed)
+            .saturating_add(self.main_buffers.load(Ordering::Relaxed))
             .saturating_add(self.process_total())
             .saturating_add(self.classic.load(Ordering::Relaxed))
+            .saturating_add(self.classic_buffers.load(Ordering::Relaxed))
     }
 
     pub(super) fn reset(&self) {
         self.main.store(0, Ordering::Relaxed);
+        self.main_buffers.store(0, Ordering::Relaxed);
         self.process.store(0, Ordering::Relaxed);
+        self.process_buffers.store(0, Ordering::Relaxed);
         self.classic.store(0, Ordering::Relaxed);
+        self.classic_buffers.store(0, Ordering::Relaxed);
         match self.warnings.lock() {
             Ok(mut limiter) => *limiter = LogRateLimiter::new(LOSS_LOG_WINDOW),
             Err(poisoned) => {
@@ -91,14 +104,15 @@ impl LossCounters {
         }
     }
 
-    fn record(&self, session: Session, session_name: &str, events_lost: u64) {
-        let counter = match session {
-            Session::Main => &self.main,
-            Session::Process => &self.process,
-            Session::Classic => &self.classic,
+    fn record(&self, session: Session, session_name: &str, events_lost: u64, buffers_lost: u64) {
+        let (event_counter, buffer_counter) = match session {
+            Session::Main => (&self.main, &self.main_buffers),
+            Session::Process => (&self.process, &self.process_buffers),
+            Session::Classic => (&self.classic, &self.classic_buffers),
         };
-        let previous = counter.fetch_max(events_lost, Ordering::Relaxed);
-        if events_lost <= previous {
+        let previous_events = event_counter.fetch_max(events_lost, Ordering::Relaxed);
+        let previous_buffers = buffer_counter.fetch_max(buffers_lost, Ordering::Relaxed);
+        if events_lost <= previous_events && buffers_lost <= previous_buffers {
             return;
         }
 
@@ -110,6 +124,7 @@ impl LossCounters {
             warn!(
                 session = session_name,
                 session_lost = events_lost,
+                session_buffers_lost = buffers_lost,
                 lost_total = self.total(),
                 suppressed_warnings = decision.suppressed_since_last_emit,
                 "ETW discarded events because its kernel buffer pool was exhausted"
@@ -133,8 +148,10 @@ pub(super) fn spawn<const N: usize>(
                     break;
                 }
                 for (index, (name, session)) in sessions.iter().copied().enumerate() {
-                    match query(name, EVENT_TRACE_CONTROL_QUERY) {
-                        Ok(events_lost) => counters.record(session, name, events_lost),
+                    match query_with_buffer_loss(name, EVENT_TRACE_CONTROL_QUERY) {
+                        Ok((events_lost, buffers_lost)) => {
+                            counters.record(session, name, events_lost, buffers_lost)
+                        }
                         Err(err) if !query_warned[index] => {
                             query_warned[index] = true;
                             warn!(
@@ -151,19 +168,16 @@ pub(super) fn spawn<const N: usize>(
         .context("failed to spawn ETW loss monitor")
 }
 
-/// Stop a session and retain the final `EventsLost` value returned by ETW.
+/// Stop a session and retain the final `EventsLost` and buffer-loss values returned by ETW.
 pub(super) fn stop_and_record(
     session_name: &str,
     session: Session,
     counters: &LossCounters,
 ) -> Result<()> {
-    let events_lost = query(session_name, EVENT_TRACE_CONTROL_STOP)?;
-    counters.record(session, session_name, events_lost);
+    let (events_lost, buffers_lost) =
+        query_with_buffer_loss(session_name, EVENT_TRACE_CONTROL_STOP)?;
+    counters.record(session, session_name, events_lost, buffers_lost);
     Ok(())
-}
-
-fn query(session_name: &str, control: EVENT_TRACE_CONTROL) -> Result<u64> {
-    query_with_buffer_loss(session_name, control).map(|(events, _)| events)
 }
 
 fn session_already_stopped(
@@ -221,17 +235,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn totals_are_monotonic_and_sum_all_sessions() {
+    fn totals_are_monotonic_and_sum_all_sessions_and_buffers() {
         let counters = LossCounters::default();
-        counters.record(Session::Main, "main", 3);
-        counters.record(Session::Process, "process", 5);
-        counters.record(Session::Main, "main", 2);
+        counters.record(Session::Main, "main", 3, 1);
+        counters.record(Session::Process, "process", 5, 2);
+        counters.record(Session::Main, "main", 2, 0);
 
-        assert_eq!(counters.total(), 8);
-        counters.record(Session::Classic, "classic", 7);
-        assert_eq!(counters.total(), 15);
+        assert_eq!(counters.process_total(), 7);
+        assert_eq!(counters.total(), 11);
+        counters.record(Session::Classic, "classic", 7, 3);
+        assert_eq!(counters.total(), 21);
         counters.reset();
         assert_eq!(counters.total(), 0);
+        assert_eq!(counters.process_total(), 0);
     }
 
     #[test]

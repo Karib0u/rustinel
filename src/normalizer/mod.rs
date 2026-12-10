@@ -181,24 +181,32 @@ where
 
         // Decoder contracts are checked at the shared boundary, so every
         // decoder test that normalizes its output fails if an `Always` field
-        // disappears. Keep release telemetry flowing; debug and test builds
-        // turn contract drift into an immediate, actionable failure.
-        let missing_always = crate::field_availability::missing_always_fields(&normalized);
-        let populated_never = crate::field_availability::populated_never_fields(&normalized);
-        self.state
-            .record_field_contract_violations(populated_never.len());
-        debug_assert!(
-            missing_always.is_empty(),
-            "decoder omitted Always field(s) for {}: {:?}",
-            crate::field_availability::category_name(normalized.category),
-            missing_always
-        );
-        debug_assert!(
-            populated_never.is_empty(),
-            "decoder populated Never field(s) for {}: {:?}",
-            crate::field_availability::category_name(normalized.category),
-            populated_never
-        );
+        // disappears. Keep release telemetry flowing without paying for the
+        // `Always` scan or `Vec` allocations that only debug assertions use.
+        #[cfg(debug_assertions)]
+        {
+            let missing_always = crate::field_availability::missing_always_fields(&normalized);
+            let populated_never = crate::field_availability::populated_never_fields(&normalized);
+            self.state
+                .record_field_contract_violations(populated_never.len());
+            debug_assert!(
+                missing_always.is_empty(),
+                "decoder omitted Always field(s) for {}: {:?}",
+                crate::field_availability::category_name(normalized.category),
+                missing_always
+            );
+            debug_assert!(
+                populated_never.is_empty(),
+                "decoder populated Never field(s) for {}: {:?}",
+                crate::field_availability::category_name(normalized.category),
+                populated_never
+            );
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            let violations = crate::field_availability::count_populated_never_fields(&normalized);
+            self.state.record_field_contract_violations(violations);
+        }
 
         debug_assert!(
             normalized.validate_provenance().is_ok(),

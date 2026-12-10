@@ -25,7 +25,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, Result};
-use endpoint_sec::{Client, Message};
+use endpoint_sec::{AuditToken, Client, Message};
 use endpoint_sec_sys::{es_event_type_t, NewClientError};
 use tokio::sync::mpsc::Sender;
 use tracing::{info, warn};
@@ -50,6 +50,18 @@ const SHUTDOWN_POLL: Duration = Duration::from_millis(200);
 const EVENT_ID_PROCESS_CREATE: u16 = 1;
 /// Sysmon-compatible event ID emitted for process-terminate events.
 const EVENT_ID_PROCESS_TERMINATE: u16 = 5;
+
+fn event_type_label(event_type: es_event_type_t) -> &'static str {
+    match event_type {
+        es_event_type_t::ES_EVENT_TYPE_NOTIFY_EXEC => "ES_EVENT_TYPE_NOTIFY_EXEC",
+        es_event_type_t::ES_EVENT_TYPE_NOTIFY_EXIT => "ES_EVENT_TYPE_NOTIFY_EXIT",
+        es_event_type_t::ES_EVENT_TYPE_NOTIFY_CREATE => "ES_EVENT_TYPE_NOTIFY_CREATE",
+        es_event_type_t::ES_EVENT_TYPE_NOTIFY_UNLINK => "ES_EVENT_TYPE_NOTIFY_UNLINK",
+        es_event_type_t::ES_EVENT_TYPE_NOTIFY_RENAME => "ES_EVENT_TYPE_NOTIFY_RENAME",
+        es_event_type_t::ES_EVENT_TYPE_NOTIFY_CLOSE => "ES_EVENT_TYPE_NOTIFY_CLOSE",
+        _ => "ES_EVENT_TYPE_OTHER",
+    }
+}
 
 /// Endpoint Security event subscriptions for the macOS sensor.
 const SUBSCRIPTIONS: &[es_event_type_t] = &[
@@ -216,21 +228,32 @@ fn run_client(
     // the process terminates and the service manager must restart it.
     let handler =
         move |_client: &mut Client<'_>, msg: Message| match catch_unwind(AssertUnwindSafe(|| {
+            let event_type = msg.event_type();
             sequences.lock().unwrap_or_else(|e| e.into_inner()).observe(
                 handler_collectors
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .esf
                     .get_or_insert_with(Default::default),
-                format!("{:?}", msg.event_type()),
+                event_type_label(event_type),
                 msg.seq_num(),
                 msg.global_seq_num(),
             );
             recorder::record(&msg);
-            build_sensor_event(
-                &msg,
-                &mut identities.lock().unwrap_or_else(|e| e.into_inner()),
-            )
+            // File events never touch `ExecIdentities`, so avoid acquiring its
+            // mutex on the high-volume CREATE/UNLINK/RENAME/CLOSE path.
+            if matches!(
+                event_type,
+                es_event_type_t::ES_EVENT_TYPE_NOTIFY_EXEC
+                    | es_event_type_t::ES_EVENT_TYPE_NOTIFY_EXIT
+            ) {
+                build_sensor_event(
+                    &msg,
+                    &mut identities.lock().unwrap_or_else(|e| e.into_inner()),
+                )
+            } else {
+                build_file_sensor_event(&msg)
+            }
         })) {
             Ok(Some(event)) => try_send(&tx, event),
             Ok(None) => {}
@@ -253,6 +276,17 @@ fn run_client(
         }
     };
 
+    // Mute our own process so Rustinel's log/alert writes and YARA/artifact
+    // file opens do not loop back through Endpoint Security notifications.
+    match current_process_audit_token() {
+        Ok(token) => {
+            if let Err(e) = client.mute_process(&token) {
+                warn!("es_mute_process(self) failed: {e:?}");
+            }
+        }
+        Err(rc) => warn!("task_info(TASK_AUDIT_TOKEN) for self failed: {rc}"),
+    }
+
     collectors.lock().unwrap_or_else(|e| e.into_inner()).esf = Some(Default::default());
 
     if let Err(e) = client.subscribe(SUBSCRIPTIONS) {
@@ -270,6 +304,32 @@ fn run_client(
     info!("Endpoint Security sensor shutting down");
 }
 
+/// Query the current process's Mach audit token for self-muting in ESF.
+fn current_process_audit_token(
+) -> std::result::Result<AuditToken, mach2::kern_return::kern_return_t> {
+    let mut token = endpoint_sec_sys::audit_token_t { val: [0u32; 8] };
+    let mut count = (std::mem::size_of::<endpoint_sec_sys::audit_token_t>()
+        / std::mem::size_of::<mach2::vm_types::natural_t>())
+        as mach2::message::mach_msg_type_number_t;
+    // SAFETY: `mach_task_self()` is always valid for the current process,
+    // `token` is a writable `audit_token_t` of size `count` natural_t words,
+    // and `TASK_AUDIT_TOKEN` writes exactly one `audit_token_t`.
+    let rc = unsafe {
+        mach2::task::task_info(
+            mach2::traps::mach_task_self(),
+            mach2::task_info::TASK_AUDIT_TOKEN,
+            (&mut token as *mut endpoint_sec_sys::audit_token_t)
+                .cast::<mach2::vm_types::integer_t>(),
+            &mut count,
+        )
+    };
+    if rc == mach2::kern_return::KERN_SUCCESS {
+        Ok(AuditToken(token))
+    } else {
+        Err(rc)
+    }
+}
+
 /// Record the startup inventory's processes so a child of a process that
 /// predates the sensor can still find its parent. Only processes the inventory
 /// put in the shared cache are seeded, so a seeded key always resolves.
@@ -285,6 +345,21 @@ fn seed_exec_identities(identities: &mut ExecIdentities, processes: &crate::stat
         if processes.get_metadata_by_key(pid, start_time).is_some() {
             identities.seed(ProcessStartKey { pid, start_time });
         }
+    }
+}
+
+/// Translate a file-only Endpoint Security message without locking
+/// [`ExecIdentities`].
+fn build_file_sensor_event(msg: &impl EsMessage) -> Option<RawEvent> {
+    match msg.event()? {
+        EsEvent::Create { destination } => build_create_event(msg, destination?),
+        EsEvent::Unlink { target } => build_unlink_event(msg, &target),
+        EsEvent::Rename {
+            source,
+            destination,
+        } => build_rename_event(msg, &source, destination?),
+        EsEvent::Close { modified, target } => build_close_event(msg, modified, &target),
+        EsEvent::Exec(_) | EsEvent::Exit => None,
     }
 }
 

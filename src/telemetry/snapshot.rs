@@ -612,6 +612,36 @@ pub struct TelemetrySnapshot {
     /// Alert webhook delivery, one entry per configured destination.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alert_webhooks: Vec<super::WebhookSnapshot>,
+    /// Cumulative ETW kernel-buffer losses (`EventsLost` + `RealTimeBuffersLost`
+    /// + `LogBuffersLost`) across all active Windows trace sessions.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub windows_etw_events_lost: u64,
+    /// Cumulative count, total microseconds, and peak microseconds for key
+    /// pipeline stages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stage_timings: Vec<StageTimingSnapshot>,
+    /// Point-in-time resident memory and open descriptor/handle count of the
+    /// agent process when the snapshot was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_resources: Option<SelfResourceSnapshot>,
+}
+
+/// Cumulative latency counters for one hot pipeline stage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageTimingSnapshot {
+    pub stage: String,
+    pub count: u64,
+    pub total_us: u64,
+    pub max_us: u64,
+}
+
+/// Point-in-time self-resource usage of the agent process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfResourceSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rss_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_fds: Option<u64>,
 }
 
 impl TelemetrySnapshot {
@@ -645,6 +675,9 @@ impl TelemetrySnapshot {
             windows_thread_starts: sensors.windows_thread_starts,
             etw_provider_watch: sensors.etw_provider_watch,
             alert_webhooks: probes.webhook_snapshots(),
+            windows_etw_events_lost: sensors.windows_etw_events_lost,
+            stage_timings: super::stage_timing_snapshots(),
+            self_resources: super::sample_self_resources(),
         }
     }
 
@@ -659,17 +692,107 @@ impl TelemetrySnapshot {
             accepted: alert_writer.accepted(),
             dropped: alert_writer.dropped(),
             dropped_channel_closed: 0,
-            high_water_mark: 0,
+            high_water_mark: alert_writer.high_water_mark(),
         });
         snapshot
     }
 
-    /// Total items shed across every channel.
+    /// Total items shed across every bounded channel (including `alert_writer`).
     pub fn total_dropped(&self) -> u64 {
         self.channels
             .iter()
             .map(|channel| channel.dropped)
             .fold(0u64, u64::saturating_add)
+    }
+
+    /// Total events lost at the kernel or inside platform sensors before
+    /// reaching a bounded pipeline channel.
+    pub fn sensor_dropped(&self) -> u64 {
+        let mut total = 0u64;
+
+        let etw_lost = if self.windows_etw_events_lost > 0 {
+            self.windows_etw_events_lost
+        } else {
+            self.windows_thread_starts
+                .as_ref()
+                .map_or(0, |t| t.process_session_events_lost)
+        };
+        total = total.saturating_add(etw_lost);
+
+        if let Some(ebpf) = &self.linux_ebpf {
+            for family in &ebpf.families {
+                let family_loss = family
+                    .kernel_ring_full
+                    .saturating_add(family.kernel_oversized)
+                    .saturating_add(family.kernel_map_full)
+                    .saturating_add(family.kernel_rate_limited)
+                    .saturating_add(family.kernel_read_errors)
+                    .saturating_add(family.short_reads)
+                    .saturating_add(family.userspace_dropped)
+                    .saturating_add(family.unresolved_file_events);
+                total = total.saturating_add(family_loss);
+            }
+            for activity in &ebpf.activity {
+                total = total.saturating_add(activity.map_full);
+            }
+        }
+
+        if let Some(macos) = &self.macos_collectors {
+            if let Some(esf) = &macos.esf {
+                total = total.saturating_add(esf.kernel_dropped);
+            }
+            if let Some(bpf) = &macos.bpf {
+                total = total.saturating_add(bpf.kernel_dropped);
+            }
+        }
+
+        if let Some(etw_decode) = &self.etw_decode {
+            let decode_loss = etw_decode
+                .schema_errors
+                .saturating_add(etw_decode.unsupported_layouts)
+                .saturating_add(etw_decode.fieldless_payloads)
+                .saturating_add(etw_decode.records_unattributed);
+            total = total.saturating_add(decode_loss);
+        }
+
+        for channel in &self.windows_event_log {
+            let log_loss = channel
+                .live_stale
+                .saturating_add(channel.retention_wraps)
+                .saturating_add(channel.decode_errors);
+            total = total.saturating_add(log_loss);
+        }
+
+        if let Some(journal) = &self.linux_journal {
+            let journal_loss = journal
+                .retention_wraps
+                .saturating_add(journal.decode_errors);
+            total = total.saturating_add(journal_loss);
+        }
+
+        total
+    }
+
+    /// Total alerts that failed external delivery (webhooks) after leaving the
+    /// detection pipeline. File-writer drops are counted in [`Self::total_dropped`].
+    pub fn delivery_dropped(&self) -> u64 {
+        self.alert_webhooks
+            .iter()
+            .map(|webhook| {
+                webhook
+                    .failed
+                    .saturating_add(webhook.dropped_queue_full)
+                    .saturating_add(webhook.dropped_oversized)
+                    .saturating_add(webhook.abandoned_at_shutdown)
+            })
+            .fold(0u64, u64::saturating_add)
+    }
+
+    /// Total losses across channels, kernel/sensors, and webhook delivery.
+    pub fn overall_dropped(&self) -> u64 {
+        self.total_dropped()
+            .saturating_add(self.sensor_dropped())
+            .saturating_add(self.delivery_dropped())
     }
 
     /// Total items accepted across every channel.
@@ -781,6 +904,7 @@ pub struct SensorTelemetry {
     pub macos_collectors: Option<super::MacosCollectorSnapshot>,
     pub windows_event_log: Vec<super::EventLogSnapshot>,
     pub linux_journal: Option<super::LinuxJournalSnapshot>,
+    pub windows_etw_events_lost: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -936,6 +1060,9 @@ mod tests {
             windows_thread_starts: None,
             etw_provider_watch: None,
             alert_webhooks: Vec::new(),
+            windows_etw_events_lost: 0,
+            stage_timings: Vec::new(),
+            self_resources: None,
         }
     }
 
@@ -947,6 +1074,34 @@ mod tests {
         for (channel, expected) in snapshot.channels.iter().zip(ChannelId::ALL) {
             assert_eq!(channel.channel, expected.as_str());
         }
+        assert!(snapshot
+            .self_resources
+            .as_ref()
+            .and_then(|r| r.rss_bytes)
+            .is_some_and(|rss| rss > 0));
+    }
+
+    #[test]
+    fn overall_dropped_includes_channel_sensor_and_delivery_losses() {
+        let mut snap = snapshot(vec![channel("sensor_events", 100, 3)]);
+        snap.windows_etw_events_lost = 7;
+        snap.alert_webhooks.push(crate::telemetry::WebhookSnapshot {
+            name: "siem".to_string(),
+            target: "https://siem.example".to_string(),
+            capacity: 128,
+            high_water_mark: 10,
+            queued: 10,
+            delivered: 5,
+            failed: 2,
+            retries: 4,
+            dropped_queue_full: 1,
+            dropped_oversized: 1,
+            abandoned_at_shutdown: 1,
+        });
+        assert_eq!(snap.total_dropped(), 3);
+        assert_eq!(snap.sensor_dropped(), 7);
+        assert_eq!(snap.delivery_dropped(), 5);
+        assert_eq!(snap.overall_dropped(), 15);
     }
 
     #[test]

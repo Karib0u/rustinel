@@ -203,12 +203,38 @@ fn parse_metadata_impl(path: &Path, file: &File) -> Option<PeMetadata> {
 /// This is deliberately separate from [`parse_metadata`]: artifact consumers
 /// must not reopen an executable after the resolver has established its file
 /// identity and read the shared bytes.
+#[allow(dead_code)]
 pub(crate) fn parse_metadata_bytes(bytes: &[u8]) -> Option<PeMetadata> {
     let pe = match PE::parse(bytes) {
         Ok(pe) => pe,
         Err(_) => return None,
     };
     extract_version_info(&pe)
+}
+
+/// Parse PE version metadata directly from an already-open, identity-validated
+/// file handle without copying the whole image into a heap `Vec<u8>`.
+///
+/// Checks the `MZ` DOS magic first so non-PE files return immediately without
+/// creating a mapping, then resets the file cursor to offset 0 for any
+/// subsequent streaming consumer on the same handle.
+#[cfg(windows)]
+pub(crate) fn parse_metadata_from_file(file: &mut File) -> Option<PeMetadata> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut magic = [0u8; 2];
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return None;
+    }
+    let is_mz = file.read_exact(&mut magic).is_ok() && magic == *b"MZ";
+    let _ = file.seek(SeekFrom::Start(0));
+    if !is_mz {
+        return None;
+    }
+    // SAFETY: the mapping is read-only and dropped before this function
+    // returns. `goblin::pe::PE::parse` reads through bounds-checked slices.
+    let mmap = unsafe { Mmap::map(&*file) }.ok()?;
+    parse_metadata_bytes(&mmap)
 }
 
 /// Extract version info from Goblin's unified PE32/PE32+ representation.

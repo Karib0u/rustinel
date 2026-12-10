@@ -65,7 +65,7 @@ impl EsfSequences {
     pub(crate) fn observe(
         &mut self,
         counters: &mut EsfSnapshot,
-        event_type: String,
+        event_type: &str,
         sequence: Option<u64>,
         global: Option<u64>,
     ) {
@@ -73,12 +73,19 @@ impl EsfSequences {
         counters.kernel_dropped = counters
             .kernel_dropped
             .saturating_add(sequence_gap(&mut self.global, global));
-        let previous = self.event_types.entry(event_type.clone()).or_default();
-        let dropped = counters
-            .kernel_dropped_by_event_type
-            .entry(event_type)
-            .or_default();
-        *dropped = dropped.saturating_add(sequence_gap(previous, sequence));
+        let previous = if let Some(existing) = self.event_types.get_mut(event_type) {
+            existing
+        } else {
+            self.event_types.entry(event_type.to_string()).or_default()
+        };
+        let gap = sequence_gap(previous, sequence);
+        if let Some(dropped) = counters.kernel_dropped_by_event_type.get_mut(event_type) {
+            *dropped = dropped.saturating_add(gap);
+        } else {
+            counters
+                .kernel_dropped_by_event_type
+                .insert(event_type.to_string(), gap);
+        }
     }
 }
 
@@ -145,9 +152,9 @@ mod tests {
             kernel_dropped: u64::MAX - 1,
             kernel_dropped_by_event_type: BTreeMap::from([("exec".into(), u64::MAX - 1)]),
         };
-        tracker.observe(&mut counters, "exec".into(), Some(0), Some(0));
-        tracker.observe(&mut counters, "exec".into(), Some(u64::MAX), Some(u64::MAX));
-        tracker.observe(&mut counters, "exec".into(), Some(u64::MAX), Some(u64::MAX));
+        tracker.observe(&mut counters, "exec", Some(0), Some(0));
+        tracker.observe(&mut counters, "exec", Some(u64::MAX), Some(u64::MAX));
+        tracker.observe(&mut counters, "exec", Some(u64::MAX), Some(u64::MAX));
         assert_eq!(counters.received, u64::MAX);
         assert_eq!(counters.kernel_dropped, u64::MAX);
         assert_eq!(counters.kernel_dropped_by_event_type["exec"], u64::MAX);
@@ -165,7 +172,7 @@ mod tests {
             ("exec", Some(12), Some(23)),
             ("exec", Some(15), Some(28)),
         ] {
-            tracker.observe(&mut counters, kind.into(), seq, global);
+            tracker.observe(&mut counters, kind, seq, global);
         }
         assert_eq!(counters.kernel_dropped, 5);
         assert_eq!(counters.kernel_dropped_by_event_type["exec"], 3);

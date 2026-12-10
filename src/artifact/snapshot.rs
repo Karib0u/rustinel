@@ -1,8 +1,10 @@
 //! Resolver counters, the telemetry snapshot built from them, and the handle
 //! that lets doctor and rule reload reach the running resolver.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +16,7 @@ use super::written_file::WRITTEN_FILE_QUEUE_CAPACITY;
 use super::ARTIFACT_QUEUE_CAPACITY;
 use crate::stages::admission::{AdmissionCounters, ADMISSION_BUDGET};
 use crate::stages::deferred::{DeferredCounters, DEFERRED_DETECTION_BUDGET};
+use crate::utils::file_identity::FileIdentity;
 
 /// Resolver/store state persisted in the telemetry snapshot read by doctor.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,12 +129,124 @@ pub(super) struct ResolverCounters {
     pub(super) signature_slow: AtomicU64,
 }
 
+/// Deduplicates concurrent cache-miss resolutions of the same `FileIdentity`.
+///
+/// The first worker for an identity becomes the leader and computes/caches its
+/// consumers; concurrent followers wait on the leader's condition variable
+/// (bounded by their own deadline) and then reload from [`ArtifactStores`].
+type InFlightSignal = Arc<(Mutex<bool>, Condvar)>;
+
+#[derive(Default)]
+pub(super) struct InFlightRegistry {
+    active: Mutex<HashMap<FileIdentity, InFlightSignal>>,
+}
+
+pub(super) enum InFlightOutcome {
+    Leader(InFlightGuard),
+    Waited,
+    TimedOut,
+}
+
+pub(super) struct InFlightGuard {
+    state: Arc<ResolverState>,
+    written_files: bool,
+    identity: FileIdentity,
+    signal: InFlightSignal,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut active = self
+            .state
+            .in_flight(self.written_files)
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if active
+            .get(&self.identity)
+            .is_some_and(|existing| Arc::ptr_eq(existing, &self.signal))
+        {
+            active.remove(&self.identity);
+        }
+        drop(active);
+
+        let mut done = self
+            .signal
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *done = true;
+        self.signal.1.notify_all();
+    }
+}
+
+impl InFlightRegistry {
+    pub(super) fn acquire(
+        state: &Arc<ResolverState>,
+        written_files: bool,
+        identity: &FileIdentity,
+        deadline_at: Instant,
+    ) -> InFlightOutcome {
+        let existing = {
+            let mut active = state
+                .in_flight(written_files)
+                .active
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(signal) = active.get(identity) {
+                Some(Arc::clone(signal))
+            } else {
+                let signal = Arc::new((Mutex::new(false), Condvar::new()));
+                active.insert(identity.clone(), Arc::clone(&signal));
+                return InFlightOutcome::Leader(InFlightGuard {
+                    state: Arc::clone(state),
+                    written_files,
+                    identity: identity.clone(),
+                    signal,
+                });
+            }
+        };
+
+        if let Some(signal) = existing {
+            let mut done = signal
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            while !*done {
+                let remaining = deadline_at.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return InFlightOutcome::TimedOut;
+                }
+                let (guard, timeout) = signal
+                    .1
+                    .wait_timeout(done, remaining)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                done = guard;
+                if timeout.timed_out() && !*done {
+                    return InFlightOutcome::TimedOut;
+                }
+            }
+        }
+        InFlightOutcome::Waited
+    }
+}
+
 pub(super) struct ResolverState {
     pub(super) counters: ResolverCounters,
     pub(super) stores: Mutex<ArtifactStores>,
+    pub(super) in_flight_images: InFlightRegistry,
+    pub(super) in_flight_written_files: InFlightRegistry,
 }
 
 impl ResolverState {
+    pub(super) fn in_flight(&self, written_files: bool) -> &InFlightRegistry {
+        if written_files {
+            &self.in_flight_written_files
+        } else {
+            &self.in_flight_images
+        }
+    }
+
     pub(super) fn record_drop(&self, kind: ArtifactKind) {
         let counter = match kind {
             ArtifactKind::ProcessImage => &self.counters.process_image_dropped,
@@ -145,6 +260,8 @@ impl ResolverState {
         Self {
             counters: ResolverCounters::default(),
             stores: Mutex::new(ArtifactStores::new(ARTIFACT_STORE_CAPACITY)),
+            in_flight_images: InFlightRegistry::default(),
+            in_flight_written_files: InFlightRegistry::default(),
         }
     }
 

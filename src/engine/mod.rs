@@ -246,9 +246,13 @@ impl Engine {
         process_start_key: Option<ProcessStartKey>,
         pass: DetectionPass,
     ) -> Vec<SigmaAlert> {
+        let eval_started = Instant::now();
         let deferred_rules = self.store.deferred();
-        let (selected, correlations) = {
-            let mut state = self.store.lock();
+        // Evaluate stateless detection rules under a shared read lock so
+        // admission and deferred passes never block each other. Only take the
+        // exclusive write lock when correlation state actually needs work.
+        let (admission, deferred, selected, correlating, front_due) = {
+            let state = self.store.read();
             let mut admission = Vec::new();
             let mut deferred = Vec::new();
             let mut seen = HashSet::new();
@@ -296,26 +300,45 @@ impl Engine {
                 selected.extend(self.select_detections(&deferred));
             }
 
-            // Correlation only advances on detections, so with no correlation
-            // rules there is nothing to buffer, and an event without
-            // detections can skip the buffer when nothing is queued ahead.
             let correlating = state.engine.correlation_rule_count() > 0;
-            let skip_buffer = !correlating
-                || (pass == DetectionPass::All
-                    && admission.is_empty()
-                    && deferred.is_empty()
-                    && state.pending.is_empty());
+            let front_due = state
+                .pending
+                .front()
+                .is_some_and(|head| head.complete || head.evaluate_by <= eval_started);
+            (admission, deferred, selected, correlating, front_due)
+        };
+
+        // Correlation only advances on detections, so with no correlation
+        // rules there is nothing to buffer, and a complete event with no
+        // detections never needs to enter the reorder buffer — even when
+        // earlier deferred-pass events are still pending.
+        let skip_buffer = !correlating
+            || (pass == DetectionPass::All && admission.is_empty() && deferred.is_empty());
+
+        let correlations = if skip_buffer && !front_due {
+            Vec::new()
+        } else {
+            let mut state = self.store.lock();
             if !skip_buffer {
                 let key = correlation_event_key(event);
                 match pass {
-                    DetectionPass::All => state.pending.push_back(store::PendingCorrelation {
-                        key,
-                        event: event.clone(),
-                        process_start_key,
-                        passes: vec![admission, deferred],
-                        complete: true,
-                        evaluate_by: Instant::now(),
-                    }),
+                    DetectionPass::All => {
+                        let mut passes = Vec::new();
+                        if !admission.is_empty() {
+                            passes.push(admission);
+                        }
+                        if !deferred.is_empty() {
+                            passes.push(deferred);
+                        }
+                        state.push_pending(store::PendingCorrelation {
+                            key,
+                            event: event.clone(),
+                            process_start_key,
+                            passes,
+                            complete: true,
+                            evaluate_by: Instant::now(),
+                        });
+                    }
                     DetectionPass::Admission => {
                         let early = state.early_deferred.remove(&key).and_then(|entry| {
                             if entry.received_at.elapsed() >= store::CORRELATION_REORDER_BUDGET {
@@ -326,28 +349,37 @@ impl Engine {
                             }
                         });
                         let complete = early.is_some();
-                        let mut passes = vec![admission];
-                        if let Some(early) = early {
-                            passes.push(early.detections);
+                        let mut passes = Vec::new();
+                        if !admission.is_empty() {
+                            passes.push(admission);
                         }
-                        state.pending.push_back(store::PendingCorrelation {
-                            key,
-                            event: event.clone(),
-                            process_start_key,
-                            passes,
-                            complete,
-                            evaluate_by: Instant::now()
-                                .checked_add(store::CORRELATION_REORDER_BUDGET)
-                                .unwrap_or_else(Instant::now),
-                        });
+                        if let Some(early) = early {
+                            if !early.detections.is_empty() {
+                                passes.push(early.detections);
+                            }
+                        }
+                        // If both passes already completed with zero
+                        // detections, nothing needs to enter the buffer.
+                        if !(complete && passes.is_empty()) {
+                            state.push_pending(store::PendingCorrelation {
+                                key,
+                                event: event.clone(),
+                                process_start_key,
+                                passes,
+                                complete,
+                                evaluate_by: Instant::now()
+                                    .checked_add(store::CORRELATION_REORDER_BUDGET)
+                                    .unwrap_or_else(Instant::now),
+                            });
+                        }
                     }
                     DetectionPass::Deferred => {
                         if !state.expired.remove(&key) {
-                            if let Some(entry) =
-                                state.pending.iter_mut().find(|entry| entry.key == key)
-                            {
+                            if let Some(entry) = state.get_pending_mut(&key) {
                                 if !entry.complete {
-                                    entry.passes.push(deferred);
+                                    if !deferred.is_empty() {
+                                        entry.passes.push(deferred);
+                                    }
                                     entry.complete = true;
                                 }
                             } else {
@@ -377,8 +409,7 @@ impl Engine {
                 }
             }
 
-            let correlations = Self::drain_correlations(&mut state, Instant::now(), false);
-            (selected, correlations)
+            Self::drain_correlations(&mut state, Instant::now(), false)
         };
 
         let mut alerts = Vec::with_capacity(selected.len() + correlations.len());
@@ -389,6 +420,10 @@ impl Engine {
             });
         }
         alerts.extend(self.correlation_alerts(correlations));
+        crate::telemetry::record_stage_duration(
+            crate::telemetry::StageId::SigmaEval,
+            eval_started.elapsed(),
+        );
         alerts
     }
 
@@ -402,6 +437,20 @@ impl Engine {
     }
 
     pub(crate) fn flush_due_with_origins(&self, now: Instant) -> Vec<SigmaAlert> {
+        {
+            let state = self.store.read();
+            let has_due_pending = state
+                .pending
+                .front()
+                .is_some_and(|head| head.complete || head.evaluate_by <= now);
+            let has_expired_early = state.early_deferred.values().any(|entry| {
+                now.saturating_duration_since(entry.received_at)
+                    >= store::CORRELATION_REORDER_BUDGET
+            });
+            if !has_due_pending && !has_expired_early {
+                return Vec::new();
+            }
+        }
         let correlations = {
             let mut state = self.store.lock();
             Self::evict_early_deferred(&mut state, now);
@@ -441,7 +490,7 @@ impl Engine {
             if !front.complete && !forced {
                 break;
             }
-            let entry = state.pending.pop_front().expect("front exists");
+            let entry = state.pop_pending().expect("front exists");
             if forced {
                 tracing::warn!(
                     target: "engine",
@@ -1698,6 +1747,26 @@ correlation:
         );
         correlating.evaluate_event_pass(&other, DetectionPass::All);
         assert!(correlating.store.lock().pending.is_empty());
+
+        // Even while an earlier deferred-pass event sits in `pending`, benign
+        // `DetectionPass::All` events must never enter or grow the buffer.
+        let mut waiting = other.clone();
+        waiting.ingest_seq = 1;
+        correlating.evaluate_event_pass(&waiting, DetectionPass::Admission);
+        assert_eq!(correlating.store.lock().pending.len(), 1);
+        for seq in 2..=100 {
+            let mut benign = other.clone();
+            benign.ingest_seq = seq;
+            correlating.evaluate_event_pass(&benign, DetectionPass::All);
+        }
+        assert_eq!(correlating.store.lock().pending.len(), 1);
+        correlating.evaluate_event_pass(&waiting, DetectionPass::Deferred);
+        {
+            let state = correlating.store.lock();
+            assert!(state.pending.is_empty());
+            assert!(state.pending_index.is_empty());
+        }
+
         let alerts = correlating.evaluate_event_pass(&whoami, DetectionPass::All);
         assert!(alerts.iter().any(|alert| alert.rule_name == "One Whoami"));
     }

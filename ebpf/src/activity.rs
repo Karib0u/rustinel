@@ -58,12 +58,18 @@ pub fn handle_ia32_file_exit(ctx: TracePointContext) -> u32 {
 #[inline(always)]
 unsafe fn try_count_ia32_file_exit(ctx: &TracePointContext) -> Result<u32, i64> {
     let id_offset = core::ptr::read_volatile(&ACTIVITY_OFFSETS.syscall_id) as usize;
-    let ret_offset = core::ptr::read_volatile(&ACTIVITY_OFFSETS.syscall_ret) as usize;
     if !ia32_file_syscall(ctx.read_at::<i64>(id_offset)?) {
         return Ok(0);
     }
 
+    let ret_offset = core::ptr::read_volatile(&ACTIVITY_OFFSETS.syscall_ret) as usize;
     let ret = ctx.read_at::<i64>(ret_offset)?;
+    // Skip failed calls before reading `current->thread_info.status` via BPF
+    // helpers, since `ia32_successful_exit` requires `ret >= 0`.
+    if ret < 0 {
+        return Ok(0);
+    }
+
     let task = bpf_get_current_task();
     let status_offset = core::ptr::read_volatile(&ACTIVITY_OFFSETS.ia32_status);
     let status =

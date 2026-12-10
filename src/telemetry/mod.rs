@@ -75,8 +75,8 @@ pub use snapshot::{
     EtwProviderWatchSnapshot, FileAttributionSnapshot, FileRundownSnapshot,
     LinuxActivityProcessSnapshot, LinuxActivitySnapshot, LinuxEbpfFamilySnapshot,
     LinuxEbpfFeatureSnapshot, LinuxEbpfSnapshot, ProcessAccessSnapshot, ProcessCommandLineSnapshot,
-    RegistrySnapshot, SensorEventCategorySnapshot, SensorTelemetry, SnapshotRead,
-    TelemetrySnapshot, ThreadStartSnapshot, SNAPSHOT_FILE_NAME,
+    RegistrySnapshot, SelfResourceSnapshot, SensorEventCategorySnapshot, SensorTelemetry,
+    SnapshotRead, StageTimingSnapshot, TelemetrySnapshot, ThreadStartSnapshot, SNAPSHOT_FILE_NAME,
 };
 pub(crate) use snapshot::{spawn_reporter, write_final_snapshot};
 
@@ -94,6 +94,169 @@ const DROP_WARN_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Process start, used for the snapshot's uptime.
 static PROCESS_START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// Hot pipeline stages whose wall-clock evaluation/wait latency is tracked via
+/// relaxed atomics for `telemetry.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageId {
+    SigmaEval,
+    IocEval,
+    AdmissionWait,
+    ArtifactResolve,
+}
+
+impl StageId {
+    const ALL: [Self; 4] = [
+        Self::SigmaEval,
+        Self::IocEval,
+        Self::AdmissionWait,
+        Self::ArtifactResolve,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::SigmaEval => 0,
+            Self::IocEval => 1,
+            Self::AdmissionWait => 2,
+            Self::ArtifactResolve => 3,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::SigmaEval => "sigma_eval",
+            Self::IocEval => "ioc_eval",
+            Self::AdmissionWait => "admission_wait",
+            Self::ArtifactResolve => "artifact_resolve",
+        }
+    }
+}
+
+struct StageTimingCounters {
+    count: AtomicU64,
+    total_us: AtomicU64,
+    max_us: AtomicU64,
+}
+
+impl StageTimingCounters {
+    const fn new() -> Self {
+        Self {
+            count: AtomicU64::new(0),
+            total_us: AtomicU64::new(0),
+            max_us: AtomicU64::new(0),
+        }
+    }
+
+    fn record(&self, elapsed: Duration) {
+        let us = elapsed.as_micros().min(u64::MAX as u128) as u64;
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.total_us.fetch_add(us, Ordering::Relaxed);
+        self.max_us.fetch_max(us, Ordering::Relaxed);
+    }
+}
+
+static STAGE_TIMINGS: [StageTimingCounters; 4] = [
+    StageTimingCounters::new(),
+    StageTimingCounters::new(),
+    StageTimingCounters::new(),
+    StageTimingCounters::new(),
+];
+
+/// Record one duration observation for a hot pipeline stage.
+pub fn record_stage_duration(stage: StageId, elapsed: Duration) {
+    STAGE_TIMINGS[stage.index()].record(elapsed);
+}
+
+pub(crate) fn stage_timing_snapshots() -> Vec<StageTimingSnapshot> {
+    StageId::ALL
+        .into_iter()
+        .filter_map(|stage| {
+            let counters = &STAGE_TIMINGS[stage.index()];
+            let count = counters.count.load(Ordering::Relaxed);
+            (count > 0).then(|| StageTimingSnapshot {
+                stage: stage.as_str().to_string(),
+                count,
+                total_us: counters.total_us.load(Ordering::Relaxed),
+                max_us: counters.max_us.load(Ordering::Relaxed),
+            })
+        })
+        .collect()
+}
+
+/// Sample the running agent's own resident memory and open descriptor/handle
+/// count once per snapshot interval. Never called on the event hot path.
+pub(crate) fn sample_self_resources() -> Option<SelfResourceSnapshot> {
+    let rss_bytes = sample_rss_bytes();
+    let open_fds = sample_open_fds();
+    (rss_bytes.is_some() || open_fds.is_some()).then_some(SelfResourceSnapshot {
+        rss_bytes,
+        open_fds,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn sample_rss_bytes() -> Option<u64> {
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let resident_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    // SAFETY: `sysconf(_SC_PAGESIZE)` has no memory-safety preconditions.
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    (page_size > 0).then(|| resident_pages.saturating_mul(page_size as u64))
+}
+
+#[cfg(target_os = "linux")]
+fn sample_open_fds() -> Option<u64> {
+    let count = std::fs::read_dir("/proc/self/fd").ok()?.count() as u64;
+    Some(count)
+}
+
+#[cfg(target_os = "macos")]
+fn sample_rss_bytes() -> Option<u64> {
+    use libproc::proc_pid::pidinfo;
+    use libproc::task_info::TaskInfo;
+
+    let info = pidinfo::<TaskInfo>(std::process::id() as i32, 0).ok()?;
+    Some(info.pti_resident_size)
+}
+
+#[cfg(target_os = "macos")]
+fn sample_open_fds() -> Option<u64> {
+    let count = std::fs::read_dir("/dev/fd").ok()?.count() as u64;
+    Some(count)
+}
+
+#[cfg(windows)]
+fn sample_rss_bytes() -> Option<u64> {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: `GetCurrentProcess()` returns the valid pseudo-handle for this
+    // process and `counters` is writable with byte length `size`.
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size).is_ok() };
+    ok.then_some(counters.WorkingSetSize as u64)
+}
+
+#[cfg(windows)]
+fn sample_open_fds() -> Option<u64> {
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+
+    let mut count = 0u32;
+    // SAFETY: `GetCurrentProcess()` returns the valid pseudo-handle for this
+    // process and `count` is a valid writable `u32`.
+    let ok = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count).is_ok() };
+    ok.then_some(count as u64)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn sample_rss_bytes() -> Option<u64> {
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn sample_open_fds() -> Option<u64> {
+    None
+}
 
 /// A bounded channel in the event pipeline that can shed load.
 ///
@@ -244,77 +407,59 @@ fn sensor_event_category(category: EventCategory) -> (usize, &'static str) {
     }
 }
 
-fn sensor_event_category_snapshots() -> Vec<SensorEventCategorySnapshot> {
-    [
-        EventCategory::Process,
-        EventCategory::Network,
-        EventCategory::File,
-        EventCategory::Registry,
-        EventCategory::Dns,
-        EventCategory::ImageLoad,
-        EventCategory::DriverLoad,
-        EventCategory::Scripting,
-        EventCategory::PowerShellModule,
-        EventCategory::Wmi,
-        EventCategory::Service,
-        EventCategory::Task,
-        EventCategory::Security,
-        EventCategory::PowerShellClassicStart,
-        EventCategory::Defender,
-        EventCategory::Application,
-        EventCategory::AuthLog,
-        EventCategory::RemoteThread,
-        EventCategory::ProcessAccess,
-    ]
-    .into_iter()
-    .filter_map(|category| {
-        let (index, name) = sensor_event_category(category);
-        let counters = &SENSOR_EVENT_CATEGORIES[index];
-        let accepted = counters.accepted.load(Ordering::Relaxed);
-        let dropped = counters.dropped.load(Ordering::Relaxed);
-        (accepted > 0 || dropped > 0).then(|| SensorEventCategorySnapshot {
-            category: name.to_string(),
-            accepted,
-            dropped,
-        })
-    })
-    .collect()
-}
+const ALL_EVENT_CATEGORIES: [EventCategory; 19] = [
+    EventCategory::Process,
+    EventCategory::Network,
+    EventCategory::File,
+    EventCategory::Registry,
+    EventCategory::Dns,
+    EventCategory::ImageLoad,
+    EventCategory::DriverLoad,
+    EventCategory::Scripting,
+    EventCategory::PowerShellModule,
+    EventCategory::Wmi,
+    EventCategory::Service,
+    EventCategory::Task,
+    EventCategory::Security,
+    EventCategory::PowerShellClassicStart,
+    EventCategory::Defender,
+    EventCategory::Application,
+    EventCategory::AuthLog,
+    EventCategory::RemoteThread,
+    EventCategory::ProcessAccess,
+];
 
-/// Cumulative `sensor_events` drops per category, for loss alerting.
-///
-/// `windefend` and `application` share one counter, so they are reported as one
-/// entry. Categories that never dropped are omitted.
-pub(crate) fn sensor_event_drop_totals() -> Vec<(&'static str, u64)> {
-    (0..SENSOR_EVENT_CATEGORIES.len())
-        .filter_map(|index| {
-            let dropped = SENSOR_EVENT_CATEGORIES[index]
-                .dropped
-                .load(Ordering::Relaxed);
-            (dropped > 0).then(|| (sensor_event_category_label(index), dropped))
+fn sensor_event_category_snapshots() -> Vec<SensorEventCategorySnapshot> {
+    ALL_EVENT_CATEGORIES
+        .into_iter()
+        .filter_map(|category| {
+            let (index, name) = sensor_event_category(category);
+            let counters = &SENSOR_EVENT_CATEGORIES[index];
+            let accepted = counters.accepted.load(Ordering::Relaxed);
+            let dropped = counters.dropped.load(Ordering::Relaxed);
+            (accepted > 0 || dropped > 0).then(|| SensorEventCategorySnapshot {
+                category: name.to_string(),
+                accepted,
+                dropped,
+            })
         })
         .collect()
 }
 
-fn sensor_event_category_label(index: usize) -> &'static str {
-    const LABELS: [&str; 15] = [
-        "process",
-        "network",
-        "file",
-        "registry",
-        "dns",
-        "image_load",
-        "scripting",
-        "powershell_module",
-        "wmi",
-        "service",
-        "task",
-        "security",
-        "powershell_classic_start",
-        "windefend_application",
-        "driver_load",
-    ];
-    LABELS[index]
+/// Cumulative `sensor_events` drops per category, for loss alerting.
+///
+/// Categories that never dropped are omitted.
+pub(crate) fn sensor_event_drop_totals() -> Vec<(&'static str, u64)> {
+    ALL_EVENT_CATEGORIES
+        .into_iter()
+        .filter_map(|category| {
+            let (index, name) = sensor_event_category(category);
+            let dropped = SENSOR_EVENT_CATEGORIES[index]
+                .dropped
+                .load(Ordering::Relaxed);
+            (dropped > 0).then_some((name, dropped))
+        })
+        .collect()
 }
 
 /// Atomic accounting for one bounded channel.
@@ -670,6 +815,35 @@ mod tests {
                 warnings[0].contains(field),
                 "missing {field}: {}",
                 warnings[0]
+            );
+        }
+    }
+
+    #[test]
+    fn every_sensor_event_category_reports_its_own_drop_label() {
+        let mut seen_indices = std::collections::HashSet::new();
+        let mut seen_names = std::collections::HashSet::new();
+        for category in ALL_EVENT_CATEGORIES {
+            let (index, name) = sensor_event_category(category);
+            assert!(
+                index < SENSOR_EVENT_CATEGORIES.len(),
+                "category {name} index {index} out of bounds"
+            );
+            assert!(seen_indices.insert(index), "duplicate index {index}");
+            assert!(seen_names.insert(name), "duplicate name {name}");
+            SENSOR_EVENT_CATEGORIES[index]
+                .dropped
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        assert_eq!(seen_indices.len(), SENSOR_EVENT_CATEGORIES.len());
+
+        let totals: std::collections::HashMap<&'static str, u64> =
+            sensor_event_drop_totals().into_iter().collect();
+        for category in ALL_EVENT_CATEGORIES {
+            let (_, name) = sensor_event_category(category);
+            assert!(
+                totals.get(name).copied().unwrap_or(0) >= 1,
+                "missing drop total for category {name}"
             );
         }
     }

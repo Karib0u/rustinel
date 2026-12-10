@@ -179,7 +179,13 @@ impl IocEngine {
             return Vec::new();
         }
 
-        self.match_observables(&event.observables())
+        let started = std::time::Instant::now();
+        let matches = self.match_observables(&event.observables());
+        crate::telemetry::record_stage_duration(
+            crate::telemetry::StageId::IocEval,
+            started.elapsed(),
+        );
+        matches
     }
 
     fn has_event_indicators(&self) -> bool {

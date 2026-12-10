@@ -26,7 +26,9 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use tracing::{debug, info, warn};
 use windows::core::{GUID, PCWSTR};
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA};
+use windows::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_WMI_INSTANCE_NOT_FOUND,
+};
 use windows::Win32::System::Diagnostics::Etw::{
     ControlTraceW, EnumerateTraceGuidsEx, TraceGuidQueryInfo, TraceQueryInformation,
     TraceSystemTraceEnableFlagsInfo, CONTROLTRACE_HANDLE, EVENT_TRACE_CONTROL_QUERY,
@@ -65,7 +67,11 @@ pub(super) struct ExpectedProvider {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Observed {
     NotEnabled,
-    Enabled { level: u8, keywords: u64 },
+    Enabled {
+        level: u8,
+        keywords: u64,
+        match_all_keywords: u64,
+    },
 }
 
 /// The session-wide view the kernel gives of a running session.
@@ -75,6 +81,12 @@ pub(super) struct SessionInfo {
     pub(super) enable_flags: u32,
 }
 
+/// Outcome of querying one ETW session by name.
+enum SessionQuery {
+    Running(SessionInfo),
+    NotRunning,
+}
+
 /// One `TRACE_ENABLE_INFO` row of a provider query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct EnableInfo {
@@ -82,6 +94,7 @@ pub(super) struct EnableInfo {
     pub(super) level: u8,
     pub(super) logger_id: u16,
     pub(super) keywords: u64,
+    pub(super) match_all_keywords: u64,
 }
 
 /// A difference between expected and observed, ready to alert on.
@@ -95,8 +108,14 @@ pub(super) struct Change {
 
 /// Compare one provider's expectation with what its session reports.
 pub(super) fn compare(expected: &ExpectedProvider, observed: Observed) -> Option<Change> {
-    let describe = |level: u8, keywords: u64| format!("level {level}, keywords 0x{keywords:X}");
-    let want = describe(expected.level, expected.keywords);
+    let describe = |level: u8, keywords: u64, match_all_keywords: u64| {
+        if match_all_keywords == 0 {
+            format!("level {level}, keywords 0x{keywords:X}")
+        } else {
+            format!("level {level}, keywords 0x{keywords:X}, match_all 0x{match_all_keywords:X}")
+        }
+    };
+    let want = describe(expected.level, expected.keywords, 0);
     match observed {
         Observed::NotEnabled => Some(Change {
             kind: "provider_disabled",
@@ -104,27 +123,31 @@ pub(super) fn compare(expected: &ExpectedProvider, observed: Observed) -> Option
             observed: "not enabled".to_string(),
             detail: "the provider is no longer enabled on the session".to_string(),
         }),
-        Observed::Enabled { level, keywords } => {
+        Observed::Enabled {
+            level,
+            keywords,
+            match_all_keywords,
+        } => {
             // For manifest providers, both 0 and u64::MAX enable all keywords.
             let normalize = |mask| if mask == 0 { u64::MAX } else { mask };
             // The keyword mask is the stronger signal, so it is named first
-            // when both moved.
-            let kind = if normalize(keywords) != normalize(expected.keywords) {
-                "keywords_changed"
+            // when multiple fields moved. Rustinel always configures
+            // MatchAllKeyword = 0, so a nonzero mask filters out events even
+            // when level and MatchAnyKeyword look unchanged.
+            let (kind, detail) = if normalize(keywords) != normalize(expected.keywords) {
+                ("keywords_changed", "the keyword mask was changed")
+            } else if match_all_keywords != 0 {
+                ("keywords_changed", "the match-all keyword mask was changed")
             } else if level != expected.level {
-                "level_changed"
+                ("level_changed", "the level was changed")
             } else {
                 return None;
             };
             Some(Change {
                 kind,
                 expected: want,
-                observed: describe(level, keywords),
-                detail: if kind == "keywords_changed" {
-                    "the keyword mask was changed".to_string()
-                } else {
-                    "the level was changed".to_string()
-                },
+                observed: describe(level, keywords, match_all_keywords),
+                detail: detail.to_string(),
             })
         }
     }
@@ -144,6 +167,16 @@ fn compare_classic(session: &'static str, flags: u32) -> Option<Change> {
     })
 }
 
+fn classic_session_stopped(session: &'static str) -> Change {
+    let wanted = EVENT_TRACE_FLAG_PROCESS.0;
+    Change {
+        kind: "provider_disabled",
+        expected: format!("flags 0x{wanted:X}"),
+        observed: "not running".to_string(),
+        detail: format!("the classic kernel session {session} is no longer running"),
+    }
+}
+
 /// Pick this session's row out of a provider query.
 pub(super) fn observe(rows: &[EnableInfo], logger_id: u16) -> Observed {
     rows.iter()
@@ -151,6 +184,7 @@ pub(super) fn observe(rows: &[EnableInfo], logger_id: u16) -> Observed {
         .map(|row| Observed::Enabled {
             level: row.level,
             keywords: row.keywords,
+            match_all_keywords: row.match_all_keywords,
         })
         .unwrap_or(Observed::NotEnabled)
 }
@@ -187,6 +221,7 @@ pub(super) fn parse_guid_info(buffer: &[u8]) -> Vec<EnableInfo> {
                 level: row[4],
                 logger_id: u16::from_le_bytes(row[6..8].try_into().unwrap()),
                 keywords: u64::from_le_bytes(row[16..24].try_into().unwrap()),
+                match_all_keywords: u64::from_le_bytes(row[24..32].try_into().unwrap()),
             });
         }
         if next == 0 {
@@ -204,7 +239,7 @@ struct PropertiesBuffer {
 }
 
 /// Look up a running session by name.
-pub(super) fn query_session(session_name: &str) -> Result<SessionInfo> {
+fn query_session(session_name: &str) -> Result<SessionQuery> {
     let name: Vec<u16> = session_name
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -230,6 +265,9 @@ pub(super) fn query_session(session_name: &str) -> Result<SessionInfo> {
             EVENT_TRACE_CONTROL_QUERY,
         )
     };
+    if status == ERROR_WMI_INSTANCE_NOT_FOUND {
+        return Ok(SessionQuery::NotRunning);
+    }
     if status.is_err() {
         bail!("ControlTraceW(QUERY) failed for session '{session_name}': {status:?}");
     }
@@ -260,10 +298,10 @@ pub(super) fn query_session(session_name: &str) -> Result<SessionInfo> {
         enable_flags
     };
     // The logger ID is the low word of the session handle.
-    Ok(SessionInfo {
+    Ok(SessionQuery::Running(SessionInfo {
         logger_id: (handle & 0xFFFF) as u16,
         enable_flags,
-    })
+    }))
 }
 
 /// Every session's enablement of `guid`.
@@ -408,9 +446,18 @@ fn check_once(
         let info = match sessions.get(provider.session) {
             Some(info) => *info,
             None => match query_session(provider.session) {
-                Ok(info) => {
+                Ok(SessionQuery::Running(info)) => {
                     sessions.insert(provider.session, info);
                     info
+                }
+                Ok(SessionQuery::NotRunning) => {
+                    debug!(
+                        session = provider.session,
+                        "ETW provider check skipped: session is not running"
+                    );
+                    counters.query_errors.fetch_add(1, Ordering::Relaxed);
+                    failed = true;
+                    continue;
                 }
                 Err(err) => {
                     debug!("ETW provider check skipped: {err:#}");
@@ -440,17 +487,30 @@ fn check_once(
     }
 
     if let Some(classic) = classic {
+        let marker = ExpectedProvider {
+            session: classic.session,
+            name: CLASSIC_SESSION_PROVIDER,
+            guid: GUID::zeroed(),
+            level: 0,
+            keywords: 0,
+            captured_data: false,
+        };
         match query_session(classic.session) {
-            Ok(info) => {
-                let marker = ExpectedProvider {
-                    session: classic.session,
-                    name: CLASSIC_SESSION_PROVIDER,
-                    guid: GUID::zeroed(),
-                    level: 0,
-                    keywords: 0,
-                    captured_data: false,
-                };
+            Ok(SessionQuery::Running(info)) => {
                 let change = compare_classic(classic.session, info.enable_flags);
+                reporter.record(
+                    classic.session,
+                    CLASSIC_SESSION_PROVIDER,
+                    "classic-process".to_string(),
+                    change,
+                    &marker,
+                );
+            }
+            Ok(SessionQuery::NotRunning) => {
+                // Stopping the classic session externally leaves the manifest
+                // process session running while stripping creation-time command
+                // lines and SIDs, so treat its disappearance as tampering.
+                let change = Some(classic_session_stopped(classic.session));
                 reporter.record(
                     classic.session,
                     CLASSIC_SESSION_PROVIDER,
@@ -519,7 +579,7 @@ mod tests {
         }
     }
 
-    fn buffer(rows: &[(u32, u8, u16, u64)]) -> Vec<u8> {
+    fn buffer(rows: &[(u32, u8, u16, u64, u64)]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend(1u32.to_le_bytes());
         out.extend(0u32.to_le_bytes());
@@ -527,7 +587,7 @@ mod tests {
         out.extend((rows.len() as u32).to_le_bytes());
         out.extend(0u32.to_le_bytes());
         out.extend(0u32.to_le_bytes());
-        for &(enabled, level, logger, keywords) in rows {
+        for &(enabled, level, logger, keywords, match_all) in rows {
             out.extend(enabled.to_le_bytes());
             out.push(level);
             out.push(0);
@@ -535,20 +595,32 @@ mod tests {
             out.extend(0u32.to_le_bytes());
             out.extend(0u32.to_le_bytes());
             out.extend(keywords.to_le_bytes());
-            out.extend(0u64.to_le_bytes());
+            out.extend(match_all.to_le_bytes());
         }
         out
     }
 
     #[test]
     fn parses_enable_rows_and_picks_the_session() {
-        let rows = parse_guid_info(&buffer(&[(1, 4, 7, 0x7101), (1, 5, 9, 0x20)]));
+        let rows = parse_guid_info(&buffer(&[
+            (1, 4, 7, 0x7101, 0),
+            (1, 5, 9, 0x20, 0xDEAD_BEEF),
+        ]));
         assert_eq!(rows.len(), 2);
         assert_eq!(
             observe(&rows, 7),
             Observed::Enabled {
                 level: 4,
-                keywords: 0x7101
+                keywords: 0x7101,
+                match_all_keywords: 0,
+            }
+        );
+        assert_eq!(
+            observe(&rows, 9),
+            Observed::Enabled {
+                level: 5,
+                keywords: 0x20,
+                match_all_keywords: 0xDEAD_BEEF,
             }
         );
         assert_eq!(observe(&rows, 3), Observed::NotEnabled);
@@ -556,13 +628,13 @@ mod tests {
 
     #[test]
     fn a_disabled_row_is_not_enabled() {
-        let rows = parse_guid_info(&buffer(&[(0, 4, 7, 0x7101)]));
+        let rows = parse_guid_info(&buffer(&[(0, 4, 7, 0x7101, 0)]));
         assert_eq!(observe(&rows, 7), Observed::NotEnabled);
     }
 
     #[test]
     fn truncated_buffers_do_not_panic() {
-        let full = buffer(&[(1, 4, 7, 0x7101)]);
+        let full = buffer(&[(1, 4, 7, 0x7101, 0)]);
         for len in 0..full.len() {
             let _ = parse_guid_info(&full[..len]);
         }
@@ -573,6 +645,7 @@ mod tests {
         let observed = Observed::Enabled {
             level: 4,
             keywords: 0x7101,
+            match_all_keywords: 0,
         };
         assert_eq!(compare(&expected(), observed), None);
     }
@@ -585,9 +658,24 @@ mod tests {
             let observed = Observed::Enabled {
                 level: provider.level,
                 keywords: reported,
+                match_all_keywords: 0,
             };
             assert_eq!(compare(&provider, observed), None);
         }
+    }
+
+    #[test]
+    fn nonzero_match_all_keyword_is_a_tamper_change() {
+        let provider = expected();
+        let observed = Observed::Enabled {
+            level: provider.level,
+            keywords: provider.keywords,
+            match_all_keywords: u64::MAX,
+        };
+        let change = compare(&provider, observed).unwrap();
+        assert_eq!(change.kind, "keywords_changed");
+        assert!(change.observed.contains("match_all 0xFFFFFFFFFFFFFFFF"));
+        assert!(change.detail.contains("match-all"));
     }
 
     #[test]
@@ -598,6 +686,7 @@ mod tests {
             let observed = Observed::Enabled {
                 level: provider.level,
                 keywords: 0x10,
+                match_all_keywords: 0,
             };
             let change = compare(&provider, observed).unwrap();
             assert_eq!(change.kind, "keywords_changed");
@@ -614,6 +703,7 @@ mod tests {
             Observed::Enabled {
                 level: 4,
                 keywords: 0x1,
+                match_all_keywords: 0,
             },
         )
         .unwrap();
@@ -624,6 +714,7 @@ mod tests {
             Observed::Enabled {
                 level: 2,
                 keywords: 0x7101,
+                match_all_keywords: 0,
             },
         )
         .unwrap();
@@ -638,6 +729,9 @@ mod tests {
             compare_classic("s", 0).unwrap().kind,
             "kernel_flags_changed"
         );
+        let stopped = classic_session_stopped("rustinel-etw-classic");
+        assert_eq!(stopped.kind, "provider_disabled");
+        assert_eq!(stopped.observed, "not running");
     }
 
     #[test]

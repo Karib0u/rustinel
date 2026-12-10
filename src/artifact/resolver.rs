@@ -15,7 +15,7 @@ use tracing::{debug, info};
 use super::arrival::{ArrivalMeasure, ArrivalMeasurer, Measured, Submit};
 use super::io_pool::IoPool;
 use super::job::{ArtifactJob, ResolveError, ResolvePlan, PE_MAX_READ_BYTES};
-use super::snapshot::ResolverState;
+use super::snapshot::{InFlightOutcome, InFlightRegistry, ResolverState};
 use super::stores::StoredParts;
 #[cfg(target_os = "linux")]
 use super::target::open_linux_process_path;
@@ -24,13 +24,15 @@ use super::target::{
 };
 use super::written_file::{written_file_qualifies, WrittenFileSettler, WRITTEN_FILE_SETTLE_DELAY};
 use super::{
-    parse_imphash_bytes, parse_pe_metadata_bytes, verify_signature, Artifact, ArtifactOpener,
+    parse_imphash_bytes, parse_pe_metadata_file, verify_signature, Artifact, ArtifactOpener,
     ArtifactRuntime, PeMetadata, SignatureVerdict, SIGNATURE_SLOW,
 };
 use crate::ioc::{ComputedHashes, HashAccumulator, HashRequirements};
 use crate::scanner::ScanError;
+use crate::stages::admission::{PeSender, ADMISSION_BUDGET};
 use crate::state::HostState;
 use crate::utils::file_identity;
+use crate::vocab::ProcessStartKey;
 
 pub(super) const ARTIFACT_IO_ISOLATION_LIMIT: usize = 4;
 
@@ -92,6 +94,11 @@ impl ArtifactResolver {
         // Each queue owns its slots. A blocked written-file open or scan
         // cannot delay images, even when every written-file slot is occupied.
         let mut pool = IoPool::new("artifact-io", ARTIFACT_IO_ISOLATION_LIMIT);
+        // Dedicated fast PE metadata pool for the image queue so slow
+        // Authenticode or YARA work occupying all `pool` slots cannot stall
+        // admission's 100 ms PE budget.
+        let mut pe_pool =
+            (!written_files).then(|| IoPool::new("artifact-pe", ARTIFACT_IO_ISOLATION_LIMIT));
         let mut latest_deadline = Instant::now();
         let timer = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -118,7 +125,13 @@ impl ArtifactResolver {
                 }
             }
             if let Some(job) = settling.pop_ready(now) {
-                self.dispatch_job(job, &open, &mut pool, &mut latest_deadline);
+                self.dispatch_job(
+                    job,
+                    &open,
+                    &mut pool,
+                    pe_pool.as_mut(),
+                    &mut latest_deadline,
+                );
                 continue;
             }
             let wake_at = [
@@ -169,11 +182,20 @@ impl ArtifactResolver {
                 // debounce deadline, and vanished targets can free their slots.
                 self.submit_arrival(job, arrivals, &mut settling);
             } else {
-                self.dispatch_job(job, &open, &mut pool, &mut latest_deadline);
+                self.dispatch_job(
+                    job,
+                    &open,
+                    &mut pool,
+                    pe_pool.as_mut(),
+                    &mut latest_deadline,
+                );
             }
         }
         // In-flight work gets until its own deadline. A thread still blocked
         // in the OS after that is detached: a deadline cannot cancel it.
+        if let Some(pe_pool) = pe_pool.as_ref() {
+            pe_pool.wait_idle(latest_deadline);
+        }
         pool.wait_idle(latest_deadline);
         info!(target: "artifact", "Artifact resolver worker stopped");
     }
@@ -275,6 +297,7 @@ impl ArtifactResolver {
         mut job: ArtifactJob,
         open: &ArtifactOpener,
         pool: &mut IoPool,
+        pe_pool: Option<&mut IoPool>,
         latest_deadline: &mut Instant,
     ) {
         let eligible_at = if job.target.kind == ArtifactKind::WrittenFile {
@@ -291,9 +314,52 @@ impl ArtifactResolver {
         if self.resolve_from_store(&mut job) {
             return;
         }
-        let Some(slot) = pool.acquire(deadline_at) else {
-            self.drop_late(job.target.kind);
-            return;
+        let slot = if let Some(slot) = pool.try_acquire() {
+            slot
+        } else {
+            // All main I/O slots are occupied (for example by slow Authenticode
+            // verification or large YARA scans). Offload PE metadata onto the
+            // fast PE pool so admission does not stall behind them.
+            if job.plan.needs.pe_metadata && job.pe_ready.is_some() {
+                if let Some(pe_pool) = pe_pool {
+                    if let Some(pe_slot) = pe_pool.try_acquire() {
+                        if let Some(pe_tx) = job.pe_ready.take() {
+                            let pe_deadline = job
+                                .enqueued_at
+                                .checked_add(ADMISSION_BUDGET)
+                                .unwrap_or(deadline_at)
+                                .min(deadline_at);
+                            let resolver = self.clone();
+                            let open_pe = Arc::clone(open);
+                            let target = job.target.clone();
+                            let plan = job.plan.clone();
+                            let process_start_key = job.process_start_key;
+                            if pe_pool
+                                .submit(pe_slot, move || {
+                                    resolver.resolve_pe_fast(
+                                        &target,
+                                        &plan,
+                                        pe_deadline,
+                                        process_start_key,
+                                        pe_tx,
+                                        |path| open_pe(path),
+                                    );
+                                })
+                                .is_ok()
+                            {
+                                *latest_deadline = (*latest_deadline).max(pe_deadline);
+                            }
+                        } else {
+                            pe_pool.release(pe_slot);
+                        }
+                    }
+                }
+            }
+            let Some(slot) = pool.acquire(deadline_at) else {
+                self.drop_late(job.target.kind);
+                return;
+            };
+            slot
         };
         if Instant::now() >= deadline_at {
             pool.release(slot);
@@ -318,6 +384,93 @@ impl ArtifactResolver {
                 debug!(target: "artifact", %error, "Could not isolate artifact I/O");
             }
         }
+    }
+
+    /// Resolve PE version metadata alone on the dedicated fast pool when the
+    /// main I/O pool is saturated by slower consumers.
+    fn resolve_pe_fast<F>(
+        &self,
+        target: &ArtifactTarget,
+        plan: &ResolvePlan,
+        deadline_at: Instant,
+        process_start_key: Option<ProcessStartKey>,
+        pe_tx: PeSender,
+        open: F,
+    ) where
+        F: FnOnce(&Path) -> io::Result<File>,
+    {
+        if Instant::now() >= deadline_at {
+            return;
+        }
+        let mut prepared = target.clone();
+        if self.prepare_process_target(&mut prepared).is_err() {
+            return;
+        }
+        let Ok(mut file) = open(&prepared.path) else {
+            return;
+        };
+        let Some(identity) = file_identity::from_file(&file) else {
+            return;
+        };
+        if prepared
+            .expected
+            .as_ref()
+            .is_some_and(|expected| !expected.matches(&identity))
+        {
+            return;
+        }
+        if self.validate_process_target(&prepared).is_err() {
+            return;
+        }
+        let Ok(meta) = file.metadata() else {
+            return;
+        };
+        let size = meta.len();
+        if size > PE_MAX_READ_BYTES || size > plan.max_read_bytes {
+            let _ = pe_tx.try_send(None);
+            return;
+        }
+        let mut artifact = Artifact {
+            identity: Some(identity.clone()),
+            ..Artifact::default()
+        };
+        let mut missing = super::ArtifactNeeds {
+            pe_metadata: true,
+            ..super::ArtifactNeeds::default()
+        };
+        {
+            let mut stores = self
+                .state
+                .stores
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            stores.load(&identity, plan, &mut artifact, &mut missing);
+        }
+        if missing.pe_metadata {
+            artifact.pe_metadata = parse_pe_metadata_file(&mut file);
+            if file_identity::from_file(&file).as_ref() != Some(&identity) {
+                return;
+            }
+            self.state
+                .stores
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(
+                    identity,
+                    plan,
+                    &artifact,
+                    StoredParts {
+                        pe: true,
+                        imphash: false,
+                    },
+                );
+        }
+        if let (Some(key), Some(metadata)) = (process_start_key, artifact.pe_metadata.as_ref()) {
+            self.host_state
+                .processes
+                .enrich_pe_metadata(key.pid, key.start_time, metadata);
+        }
+        let _ = pe_tx.try_send(artifact.pe_metadata);
     }
 
     fn drop_late(&self, kind: ArtifactKind) {
@@ -382,6 +535,7 @@ impl ArtifactResolver {
     where
         F: FnOnce(&Path) -> io::Result<File>,
     {
+        let started = Instant::now();
         let target = job.target.clone();
         let plan = job.plan.clone();
         match self.resolve_until_with_opener(
@@ -415,6 +569,10 @@ impl ArtifactResolver {
                 );
             }
         }
+        crate::telemetry::record_stage_duration(
+            crate::telemetry::StageId::ArtifactResolve,
+            started.elapsed(),
+        );
     }
 
     #[cfg(test)]
@@ -633,19 +791,113 @@ impl ArtifactResolver {
                 .fetch_add(1, Ordering::Relaxed);
             return Ok(artifact);
         }
-        self.state
-            .counters
-            .cache_misses
-            .fetch_add(1, Ordering::Relaxed);
 
-        if missing.pe_metadata && size > PE_MAX_READ_BYTES {
-            missing.pe_metadata = false;
-            self.publish_pe(job, None);
+        // Parse and publish PE version metadata directly from the handle BEFORE
+        // singleflight waiting or slower consumers, so admission's 100 ms PE
+        // budget never stalls behind another worker's Authenticode or YARA scan.
+        let mut recorded_miss = false;
+        if missing.pe_metadata {
+            if size > PE_MAX_READ_BYTES {
+                missing.pe_metadata = false;
+                self.publish_pe(job, None);
+                self.state
+                    .counters
+                    .oversized
+                    .fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.state
+                    .counters
+                    .cache_misses
+                    .fetch_add(1, Ordering::Relaxed);
+                recorded_miss = true;
+                artifact.pe_metadata = parse_pe_metadata_file(&mut file);
+                if file_identity::from_file(&file).as_ref() != Some(&identity) {
+                    self.state
+                        .counters
+                        .identity_mismatch
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Err(ResolveError::Identity);
+                }
+                missing.pe_metadata = false;
+                self.state
+                    .stores
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(
+                        identity.clone(),
+                        plan,
+                        &artifact,
+                        StoredParts {
+                            pe: true,
+                            imphash: false,
+                        },
+                    );
+                self.publish_pe(job, artifact.pe_metadata.clone());
+            }
+            if missing.deferred_fields_ready() {
+                job.publish_deferred(&artifact);
+            }
+            if Instant::now() >= deadline_at {
+                self.record_deadline(deadline_recorded);
+                return Err(ResolveError::Deadline(plan.deadline));
+            }
+            if missing.is_empty() {
+                return Ok(artifact);
+            }
+        }
+
+        // Singleflight (isolated per queue so slow written-file scans never
+        // delay image resolution): if another worker in this queue is already
+        // resolving this exact `FileIdentity`, wait for it and reload from the
+        // shared stores instead of duplicating reads, hashing, Authenticode,
+        // and YARA.
+        let written_files = target.kind == ArtifactKind::WrittenFile;
+        let _in_flight_guard = loop {
+            match InFlightRegistry::acquire(&self.state, written_files, &identity, deadline_at) {
+                InFlightOutcome::Leader(guard) => break guard,
+                InFlightOutcome::TimedOut => {
+                    self.record_deadline(deadline_recorded);
+                    return Err(ResolveError::Deadline(plan.deadline));
+                }
+                InFlightOutcome::Waited => {
+                    {
+                        let mut stores = self
+                            .state
+                            .stores
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        stores.load(&identity, plan, &mut artifact, &mut missing);
+                    }
+                    if plan.needs.pe_metadata && !missing.pe_metadata {
+                        self.publish_pe(job, artifact.pe_metadata.clone());
+                    }
+                    if missing.deferred_fields_ready() {
+                        job.publish_deferred(&artifact);
+                    }
+                    if missing.is_empty() {
+                        if !recorded_miss {
+                            self.state
+                                .counters
+                                .cache_hits
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
+                        return Ok(artifact);
+                    }
+                    if Instant::now() >= deadline_at {
+                        self.record_deadline(deadline_recorded);
+                        return Err(ResolveError::Deadline(plan.deadline));
+                    }
+                }
+            }
+        };
+
+        if !recorded_miss {
             self.state
                 .counters
-                .oversized
+                .cache_misses
                 .fetch_add(1, Ordering::Relaxed);
         }
+
         if (missing.hashes.md5 || missing.hashes.sha1 || missing.hashes.sha256)
             && size > plan.hash_max_bytes
         {
@@ -685,7 +937,7 @@ impl ArtifactResolver {
 
         // Digests alone never need the whole file in memory: hash it in
         // chunks from this same handle.
-        let needs_bytes = missing.pe_metadata || missing.imphash || missing.yara;
+        let needs_bytes = missing.imphash || missing.yara;
         let mut bytes = Vec::new();
         let mut streamed = None;
         if !needs_bytes {
@@ -700,7 +952,7 @@ impl ArtifactResolver {
                 )?);
             }
         } else {
-            bytes.reserve(size.min(1024 * 1024) as usize);
+            bytes.reserve(size.min(plan.max_read_bytes) as usize);
             (&mut file)
                 .take(plan.max_read_bytes.saturating_add(1))
                 .read_to_end(&mut bytes)
@@ -732,33 +984,6 @@ impl ArtifactResolver {
         if Instant::now() >= deadline_at {
             self.record_deadline(deadline_recorded);
             return Err(ResolveError::Deadline(plan.deadline));
-        }
-
-        if missing.pe_metadata {
-            artifact.pe_metadata = parse_pe_metadata_bytes(&bytes);
-            // Cache and publish before the slower consumers run, so a missed
-            // admission budget still warms the next start of this image.
-            self.state
-                .stores
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(
-                    identity.clone(),
-                    plan,
-                    &artifact,
-                    StoredParts {
-                        pe: true,
-                        imphash: false,
-                    },
-                );
-            self.publish_pe(job, artifact.pe_metadata.clone());
-            if !missing.needs_digest_read() && !missing.signature {
-                job.publish_deferred(&artifact);
-            }
-            if Instant::now() >= deadline_at {
-                self.record_deadline(deadline_recorded);
-                return Err(ResolveError::Deadline(plan.deadline));
-            }
         }
         if missing.hashes.md5 || missing.hashes.sha1 || missing.hashes.sha256 {
             let computed = streamed
