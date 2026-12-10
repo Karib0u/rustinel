@@ -2,6 +2,9 @@
 # Include memory-safety advisories in transitive dependencies.
 unsound = "all"
 yanked = "deny"
+# These exceptions do not expire. Re-check them whenever yara-x, rsigma-* or chrono
+# is upgraded: cargo-deny warns "advisory was not encountered" once one no longer
+# applies, and that entry should then be removed.
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "rsa is pulled transitively by yara-x. No fixed rsa release is available, and rustinel does not use yara-x for attacker observable private key RSA operations." },
     { id = "RUSTSEC-2025-0141", reason = "bincode is pulled transitively by yara-x. This is tracked as an upstream maintenance advisory until yara-x removes or replaces it." },
