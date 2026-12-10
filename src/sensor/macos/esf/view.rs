@@ -250,10 +250,17 @@ impl EsMessage for Message {
                     _ => None,
                 }),
             },
-            Event::NotifyClose(close) => EsEvent::Close {
-                modified: close.modified(),
-                target: file(&close.target()),
-            },
+            Event::NotifyClose(close) => {
+                // Most close notifications are read-only; drop them before
+                // copying the target path and `stat` metadata.
+                if !close.modified() {
+                    return None;
+                }
+                EsEvent::Close {
+                    modified: true,
+                    target: file(&close.target()),
+                }
+            }
             _ => return None,
         })
     }

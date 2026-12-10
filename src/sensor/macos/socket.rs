@@ -6,12 +6,14 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
+use libproc::bsd_info::BSDInfo;
 use libproc::file_info::{pidfdinfo, ListFDs, ProcFDType};
 use libproc::net_info::{InSIAddr, SocketFDInfo, SocketInfoKind};
-use libproc::proc_pid::{listpidinfo, pidpath};
+use libproc::proc_pid::{listpidinfo, pidinfo, pidpath};
 use libproc::processes::{pids_by_type, ProcFilter};
 
-const MAX_FDS: usize = 1024;
+const DEFAULT_MAX_FDS: usize = 1024;
+const MAX_FDS_CAP: usize = 32_768;
 pub(super) const INVENTORY_TTL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -44,6 +46,7 @@ struct SocketRecord {
 #[derive(Default)]
 pub(super) struct SocketTable {
     owners: HashMap<(Protocol, u16), Vec<SocketRecord>>,
+    paths: HashMap<i32, Option<String>>,
 }
 
 impl SocketTable {
@@ -92,9 +95,20 @@ impl SocketOwnerCache {
 
     pub fn find_socket_owner(&mut self, flow: Flow) -> Option<SocketOwner> {
         let pid = self.owner_pid(flow, Instant::now(), scan_sockets)?;
+        let image = self
+            .table
+            .as_mut()
+            .and_then(|(_, table)| {
+                table
+                    .paths
+                    .entry(pid)
+                    .or_insert_with(|| pidpath(pid).ok())
+                    .clone()
+            })
+            .or_else(|| pidpath(pid).ok());
         Some(SocketOwner {
             pid: pid as u32,
-            image: pidpath(pid).ok(),
+            image,
         })
     }
 
@@ -126,7 +140,12 @@ fn scan_sockets() -> Option<SocketTable> {
             continue;
         }
         let pid = pid as i32;
-        let Ok(fds) = listpidinfo::<ListFDs>(pid, MAX_FDS) else {
+        // Size the FD buffer from the process's actual descriptor table so
+        // browsers, IDEs, and runtimes with >1,024 open FDs are not truncated.
+        let fd_limit = pidinfo::<BSDInfo>(pid, 0)
+            .map(|info| (info.pbi_nfiles as usize).clamp(DEFAULT_MAX_FDS, MAX_FDS_CAP))
+            .unwrap_or(DEFAULT_MAX_FDS);
+        let Ok(fds) = listpidinfo::<ListFDs>(pid, fd_limit) else {
             continue;
         };
         for fd in fds {
