@@ -33,7 +33,7 @@ use registry::split_registry_path;
 use threat::attack_fields;
 use user::apply_user_fields;
 
-const ECS_VERSION: &str = "9.5.0";
+const ECS_VERSION: &str = "9.6.0";
 const EVENT_MODULE: &str = "edr";
 
 /// What a loss alert tells the receiver, by the stage that lost the events.
