@@ -906,16 +906,16 @@ unsafe fn try_handle_open_exit(ctx: &TracePointContext, ret_offset: usize) -> Re
     if ret >= 0 {
         let fd = ret as i32;
         // Check the existing pending map first so ordinary read-only opens do
-        // not pay for the task -> fdtable -> file -> inode pointer walk.
-        let pending_kind = FILE_PENDING.get(&tid).map(|pending| pending.kind);
-        if matches!(
-            pending_kind,
-            Some(FILE_KIND_CREATE) | Some(FILE_KIND_CHANGE)
-        ) {
-            let _ = try_capture_open_identity(fd, pending_kind.unwrap_or(0));
+        // not pay for the task -> fdtable -> file -> inode pointer walk or a
+        // second lookup in `emit_pending_file_event`.
+        let Some(pending_kind) = FILE_PENDING.get(&tid).map(|pending| pending.kind) else {
+            return Ok(0);
+        };
+        if matches!(pending_kind, FILE_KIND_CREATE | FILE_KIND_CHANGE) {
+            let _ = try_capture_open_identity(fd, pending_kind);
         }
         let pid = (bpf_get_current_pid_tgid() >> 32) as u32;
-        if matches!(pending_kind, Some(FILE_KIND_DIR_OPEN)) {
+        if pending_kind == FILE_KIND_DIR_OPEN {
             if let Some(pending) = FILE_PENDING.get_ptr_mut(&tid) {
                 let token = bpf_ktime_get_ns() | 1;
                 let state = TrackedDirFd {

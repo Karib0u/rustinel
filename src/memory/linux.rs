@@ -50,6 +50,13 @@ fn parse_maps_line(line: &str) -> Option<MapsEntry> {
 fn classify_region(path: Option<&str>) -> MemoryRegionKind {
     match path {
         None | Some("" | "[heap]" | "[stack]") => MemoryRegionKind::Private,
+        // `prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, ...)` renames private
+        // anonymous mappings to `[anon:<name>]`, and thread stacks appear as
+        // `[stack:<tid>]`. Keep them in `Private` so renaming a VMA cannot
+        // hide an anonymous payload from YARA memory scanning.
+        Some(p) if (p.starts_with("[anon:") || p.starts_with("[stack:")) && p.ends_with(']') => {
+            MemoryRegionKind::Private
+        }
         Some(p) if p.starts_with('[') => MemoryRegionKind::Other,
         Some(p) if crate::utils::process::is_memfd_image(p) => MemoryRegionKind::Image,
         Some(_) => MemoryRegionKind::Mapped,
@@ -263,7 +270,15 @@ mod tests {
 
     #[test]
     fn classify_region_includes_heap_and_stack_as_private() {
-        for path in [None, Some(""), Some("[heap]"), Some("[stack]")] {
+        for path in [
+            None,
+            Some(""),
+            Some("[heap]"),
+            Some("[stack]"),
+            Some("[stack:1234]"),
+            Some("[anon:payload]"),
+            Some("[anon:glibc: malloc]"),
+        ] {
             assert_eq!(classify_region(path), MemoryRegionKind::Private);
         }
         for path in ["/usr/bin/program", "/tmp/data with spaces", "/dev/shm/data"] {
@@ -275,6 +290,7 @@ mod tests {
             "[vvar_vclock]",
             "[vsyscall]",
             "[unknown]",
+            "[anon_shmem:shared]",
         ] {
             assert_eq!(classify_region(Some(path)), MemoryRegionKind::Other);
         }
