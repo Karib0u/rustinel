@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release-gating checks against the real Linux and Windows capture sensors."""
+"""Release-gating checks against the real Linux, Windows, and macOS capture sensors."""
 
 import argparse
 import json
@@ -229,13 +229,79 @@ def assert_windows(events, expected):
     ), f"no normalized 5861 binding with consumer command: {bindings}"
 
 
+def run_macos_cases(expected, root):
+    sleep = Path(shutil.which("sleep") or "/bin/sleep").resolve()
+    absolute_cwd = Path.cwd().resolve()
+    absolute = subprocess.Popen([str(sleep), "3"])
+
+    sh = Path("/bin/sh")
+    exec_parent = subprocess.Popen(
+        [str(sh), "-c", f'"{sleep}" 3 & echo $!; wait'],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert exec_parent.stdout is not None
+    child_pid_line = exec_parent.stdout.readline().strip()
+    assert child_pid_line.isdigit(), f"unexpected child pid output: {child_pid_line!r}"
+    exec_child_pid = int(child_pid_line)
+
+    marker = root / f"esf-file-{uuid.uuid4()}.txt"
+    marker.write_text("rustinel-macos-contract\n", encoding="utf-8")
+
+    expected.update(
+        {
+            "absolute": (absolute.pid, sleep, absolute_cwd, os.getpid()),
+            "exec_parent": (exec_child_pid, exec_parent.pid, sleep),
+            "file": marker.resolve(),
+        }
+    )
+    assert absolute.wait(timeout=10) == 0, "absolute sleep fixture failed"
+    assert exec_parent.wait(timeout=10) == 0, "exec_parent sleep fixture failed"
+
+
+def assert_macos(events, expected):
+    pid, image, cwd, seeded_parent_pid = expected["absolute"]
+    event = process_event(events, pid)
+    fields = event["fields"]
+    assert Path(fields["Image"]).resolve(strict=True) == image, event
+    assert Path(fields["CurrentDirectory"]).resolve() == cwd, event
+    user = fields.get("User", "")
+    assert user and not user.isdigit(), event
+    assert fields.get("Signed") == "true", event
+    assert fields.get("SignatureStatus") == "valid", event
+    assert fields.get("IsPlatformBinary") is True, event
+    assert fields.get("ParentProcessId") == str(seeded_parent_pid), event
+    assert fields.get("ParentImage"), event
+
+    child_pid, parent_pid, child_image = expected["exec_parent"]
+    parent_event = process_event(events, parent_pid)
+    child_event = process_event(events, child_pid)
+    child_fields = child_event["fields"]
+    assert Path(child_fields["Image"]).resolve(strict=True) == child_image, child_event
+    assert child_fields.get("ParentProcessId") == str(parent_pid), child_event
+    assert (
+        Path(child_fields["ParentImage"]).resolve()
+        == Path(parent_event["fields"]["Image"]).resolve()
+    ), (parent_event, child_event)
+
+    marker = expected["file"]
+    file_matches = [
+        ev
+        for ev in events
+        if ev.get("category") == "File"
+        and ev.get("fields", {}).get("TargetFilename")
+        and Path(ev["fields"]["TargetFilename"]).resolve() == marker
+    ]
+    assert file_matches, f"no captured File event for {marker}"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
     args = parser.parse_args()
     binary = args.binary.resolve()
-    if sys.platform not in ("linux", "win32"):
-        parser.error("the native capture contract suite supports Linux and Windows")
+    if sys.platform not in ("linux", "win32", "darwin"):
+        parser.error("the native capture contract suite supports Linux, Windows, and macOS")
 
     with tempfile.TemporaryDirectory(prefix="rustinel-capture-contract-") as directory:
         root = Path(directory)
@@ -245,6 +311,8 @@ def main():
         try:
             if sys.platform == "linux":
                 run_linux_cases(expected, root)
+            elif sys.platform == "darwin":
+                run_macos_cases(expected, root)
             else:
                 run_windows_case(expected)
             time.sleep(3)
@@ -258,6 +326,8 @@ def main():
         events = [json.loads(line) for line in payload.read_text(encoding="utf-8").splitlines()]
         if sys.platform == "linux":
             assert_linux(events, expected)
+        elif sys.platform == "darwin":
+            assert_macos(events, expected)
         else:
             assert_windows(events, expected)
         print(f"native capture contract passed: {len(events)} events")
