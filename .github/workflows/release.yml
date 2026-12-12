@@ -443,6 +443,11 @@ jobs:
           echo "RUSTINEL_ENGINE_BIN=$binary" >> "$GITHUB_ENV"
         shell: bash
 
+      - name: Run native capture contract (macOS)
+        if: matrix.platform == 'macos'
+        run: sudo -E python3 tests/native_capture_contract.py --binary "$RUSTINEL_ENGINE_BIN"
+        shell: bash
+
       - name: Exclude workspace from Defender (Windows, for EICAR)
         if: matrix.platform == 'windows'
         run: Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction SilentlyContinue

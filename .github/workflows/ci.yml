@@ -416,6 +416,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked --verbose
+      - name: Test native capture contract assertions
+        run: python3 tests/test_native_capture_contract.py
       - name: Test process termination against a spawned child
         run: |
           cargo build --locked --example memory_target
@@ -685,7 +687,16 @@ jobs:
 
   atomic-macos:
     name: Atomic (macOS)
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.skip_atomics }}
+    # Run signed macOS atomics on main pushes and same-repo PRs (fork PRs do not
+    # have access to the Apple signing secrets).
+    if: >-
+      ${{
+        !inputs.skip_atomics &&
+        (
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+        )
+      }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -748,6 +759,10 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/rustinel.provisionprofile"
           security delete-keychain "$RUNNER_TEMP/rustinel-signing.keychain-db" 2>/dev/null || true
+
+      - name: Run native capture contract (macOS)
+        shell: bash
+        run: sudo -E python3 tests/native_capture_contract.py --binary "$RUNNER_TEMP/Rustinel.app/Contents/MacOS/rustinel"
 
       - name: Read shared atomic rules pin
         id: rules-pin
