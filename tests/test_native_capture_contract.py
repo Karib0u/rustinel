@@ -107,7 +107,7 @@ class MacosContractTests(unittest.TestCase):
                     "User": "root",
                     "Signed": "true",
                     "SignatureStatus": "valid",
-                    "IsPlatformBinary": "true",
+                    "IsPlatformBinary": True,
                     "ParentProcessId": "200",
                     "ParentImage": "/usr/bin/python3",
                 },

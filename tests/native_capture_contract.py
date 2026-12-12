@@ -269,7 +269,7 @@ def assert_macos(events, expected):
     assert user and not user.isdigit(), event
     assert fields.get("Signed") == "true", event
     assert fields.get("SignatureStatus") == "valid", event
-    assert fields.get("IsPlatformBinary") == "true", event
+    assert fields.get("IsPlatformBinary") is True, event
     assert fields.get("ParentProcessId") == str(seeded_parent_pid), event
     assert fields.get("ParentImage"), event
 
