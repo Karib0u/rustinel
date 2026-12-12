@@ -33,7 +33,6 @@
 6. Set `windows.etw_process_access = true` to collect OpenProcess attempts.
    See the [process access field contract](field-availability.md#process-access).
 
-macOS support is experimental.
 Detailed gaps are in [Limitations](limitations.md).
 
 ## Telemetry that is missing

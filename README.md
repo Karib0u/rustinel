@@ -59,7 +59,7 @@ irm https://rustinel.io/install.ps1 | iex
 Set-Location rustinel; .\rustinel.exe run
 ```
 
-**macOS** (experimental) needs Full Disk Access first, see [macOS permissions](https://docs.rustinel.io/macos-permissions/):
+**macOS** needs Full Disk Access first, see [macOS permissions](https://docs.rustinel.io/macos-permissions/):
 
 ```bash
 curl -fsSL https://rustinel.io/install.sh | sh
@@ -90,7 +90,7 @@ See [Test rules with replay](https://docs.rustinel.io/replay/).
 | --- | --- | --- | --- |
 | Windows 10/11, Server 2016+ | ETW + Windows Event Log | Process, image load, network, file, registry, DNS, PowerShell, WMI, service, task, Security audit events | Stable |
 | Linux 5.8+ | eBPF | Process, network, file, DNS | Stable |
-| macOS 11+ | Endpoint Security + `/dev/bpf` | Process, file, network, DNS | Experimental |
+| macOS 11+ (Apple Silicon; Intel best-effort) | Endpoint Security + `/dev/bpf` | Process, file, network, DNS | Stable |
 
 Details: [Platform coverage](https://docs.rustinel.io/coverage/) and [Limitations](https://docs.rustinel.io/limitations/).
 
