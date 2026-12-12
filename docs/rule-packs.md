@@ -14,7 +14,7 @@ Use `rustinel rules` to change or update it.
 | Hunting | Noisier leads for analysts. | Windows |
 
 Packs are cumulative: Advanced includes Essential, and Hunting includes Advanced.
-Load one pack per endpoint. macOS packs are experimental.
+Load one pack per endpoint.
 
 Content releases are independent of engine releases.
 Each pack declares its minimum engine version, and Rustinel checks compatibility before installation.

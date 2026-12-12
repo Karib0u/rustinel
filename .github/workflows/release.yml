@@ -729,7 +729,7 @@ jobs:
             sudo ./rustinel run
             ```
 
-            macOS support is experimental. Grant Full Disk Access before the first run: https://docs.rustinel.io/macos-permissions/
+            On macOS, grant Full Disk Access before the first run: https://docs.rustinel.io/macos-permissions/
 
             **Windows (elevated PowerShell)**
 
