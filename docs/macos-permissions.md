@@ -1,6 +1,5 @@
 # macOS permissions
 
-macOS support is experimental.
 Rustinel uses Apple's Endpoint Security framework, which needs three things:
 
 1. **Root.**

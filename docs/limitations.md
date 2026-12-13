@@ -195,8 +195,6 @@ Fields each platform never fills are listed in [Field availability](field-availa
 
 ## macOS
 
-macOS support is experimental.
-
 - **Only process and file events come from Endpoint Security.**
   No image load, script, WMI, service, or task equivalents, and no `file_change`.
 - **Network and DNS come from packet capture.**
