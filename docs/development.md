@@ -129,6 +129,13 @@ scripts/macos/package-app.sh \
 
 Grant the bundle Full Disk Access, then run `sudo ./target/release/Rustinel.app/Contents/MacOS/rustinel run`.
 
+To run the same native capture contract check used in CI and releases:
+
+```bash
+sudo python3 tests/native_capture_contract.py \
+  --binary "$PWD/target/release/Rustinel.app/Contents/MacOS/rustinel"
+```
+
 `scripts/macos/test-bpf-lifecycle.sh` builds and signs the bundle, then checks interface reconcile, restart, and removal with a live test and a `feth` interface; it needs root and a Terminal with Full Disk Access.
 
 On a SIP-disabled test Mac, `--adhoc` replaces `--profile` and `--identity`.
@@ -273,7 +280,7 @@ CI runs the [rustinel-rules](https://github.com/Karib0u/rustinel-rules) atomic s
 Release tags run it against every release artifact.
 The Linux and Windows checks are required on pull requests; a missing alert or an engine startup failure blocks merging.
 The JSON report contains failed trigger output, and CI uploads it with the engine output and logs even when the suite fails.
-Signed macOS atomics run on pushes to `main` and for release artifacts.
+Signed macOS atomics and the macOS native capture contract run on same-repo pull requests, pushes to `main`, and release artifacts (fork pull requests skip them because signing secrets are unavailable).
 
 Both [CI](https://github.com/Karib0u/rustinel/blob/main/.github/workflows/ci.yml) and [release](https://github.com/Karib0u/rustinel/blob/main/.github/workflows/release.yml) read one reviewed commit from `.github/atomic-rules-ref`, taken from the rules repository's `main` branch.
 To update it deliberately:

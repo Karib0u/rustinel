@@ -80,5 +80,90 @@ class LinuxContractTests(unittest.TestCase):
         self.assertEqual((fixture_root / "relative" / "sleep").resolve(strict=True), multicall)
 
 
+@unittest.skipUnless(os.name == "posix", "requires POSIX paths")
+class MacosContractTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name).resolve()
+        self.sleep = self.root / "sleep"
+        self.sleep.touch()
+        self.shell = self.root / "bash"
+        self.shell.touch()
+        self.marker = self.root / "esf-file-marker.txt"
+        self.marker.write_text("ok\n", encoding="utf-8")
+        self.expected = {
+            "absolute": (201, self.sleep, self.root, 200),
+            "exec_parent": (203, 202, self.sleep),
+            "file": self.marker,
+        }
+        self.events = [
+            {
+                "category": "Process",
+                "fields": {
+                    "ProcessId": "201",
+                    "Image": str(self.sleep),
+                    "CurrentDirectory": str(self.root),
+                    "User": "root",
+                    "Signed": "true",
+                    "SignatureStatus": "valid",
+                    "IsPlatformBinary": True,
+                    "ParentProcessId": "200",
+                    "ParentImage": "/usr/bin/python3",
+                },
+            },
+            {
+                "category": "Process",
+                "fields": {
+                    "ProcessId": "202",
+                    "Image": str(self.shell),
+                },
+            },
+            {
+                "category": "Process",
+                "fields": {
+                    "ProcessId": "203",
+                    "Image": str(self.sleep),
+                    "ParentProcessId": "202",
+                    "ParentImage": str(self.shell),
+                },
+            },
+            {
+                "category": "File",
+                "fields": {
+                    "TargetFilename": str(self.marker),
+                },
+            },
+        ]
+
+    def test_valid_macos_events_pass(self):
+        contract.assert_macos(self.events, self.expected)
+
+    def test_numeric_uid_user_is_rejected(self):
+        self.events[0]["fields"]["User"] = "0"
+        with self.assertRaises(AssertionError):
+            contract.assert_macos(self.events, self.expected)
+
+    def test_missing_signing_metadata_is_rejected(self):
+        self.events[0]["fields"]["Signed"] = "false"
+        with self.assertRaises(AssertionError):
+            contract.assert_macos(self.events, self.expected)
+
+    def test_missing_seeded_parent_image_is_rejected(self):
+        self.events[0]["fields"]["ParentImage"] = ""
+        with self.assertRaises(AssertionError):
+            contract.assert_macos(self.events, self.expected)
+
+    def test_wrong_exec_parent_image_is_rejected(self):
+        self.events[2]["fields"]["ParentImage"] = str(self.sleep)
+        with self.assertRaises(AssertionError):
+            contract.assert_macos(self.events, self.expected)
+
+    def test_missing_file_event_is_rejected(self):
+        self.events.pop()
+        with self.assertRaises(AssertionError):
+            contract.assert_macos(self.events, self.expected)
+
+
 if __name__ == "__main__":
     unittest.main()
