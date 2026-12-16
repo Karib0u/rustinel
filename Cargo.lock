@@ -3212,16 +3212,18 @@ dependencies = [
 
 [[package]]
 name = "rsigma-eval"
-version = "0.28.0"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76a27b6ce0614d006dd7b87ab7798bb2d96aefeafdfebe09122db25a33170084"
+checksum = "01d34e07b3a8f1ef95b293f060b37e653bfb2e94820f98ca323fe6dfea54d9b5"
 dependencies = [
  "ahash",
  "aho-corasick",
  "base64 0.23.1",
  "chrono",
  "flate2",
+ "hashbrown 0.17.1",
  "ipnet",
+ "libc",
  "log",
  "regex",
  "regex-syntax",
@@ -3235,24 +3237,25 @@ dependencies = [
 
 [[package]]
 name = "rsigma-ir"
-version = "0.28.0"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db9b04bd50e6d7b207e34bc7109fa0d3e22eaa4c000de71bd4680fbb1402b18d"
+checksum = "5ec721202bf90ba9d6c81114798fa520c802d65e8203b2b5278e8e15840bfab6"
 dependencies = [
  "base64 0.23.1",
  "ciborium",
  "rsigma-parser",
  "serde",
  "serde_json",
+ "stacker",
  "thiserror 2.0.21",
  "yaml_serde",
 ]
 
 [[package]]
 name = "rsigma-parser"
-version = "0.28.0"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6534cbbaedd1bc87b678095ec85f589517abbf25b356230a656cc0dc6a63cce9"
+checksum = "5efb63e96bd24e6105f807caae4df292fa294692e0733e38d52c1baf7806e5bb"
 dependencies = [
  "fancy-regex",
  "globset",
@@ -3934,7 +3937,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
