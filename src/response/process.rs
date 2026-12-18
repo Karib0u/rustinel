@@ -82,6 +82,20 @@ impl ProcessTarget {
         Ok(target)
     }
 
+    /// Reject a process born after the alerted one was already running.
+    pub(super) fn ensure_started_by(&self, latest_start: Option<u64>) -> Result<(), String> {
+        let Some(latest_start) = latest_start else {
+            return Ok(());
+        };
+        match self.identity.start_time {
+            Some(start_time) if start_time <= latest_start => Ok(()),
+            Some(start_time) => Err(format!(
+                "process started at {start_time}, after the alerted process was seen at {latest_start}"
+            )),
+            None => Err("process start time could not be queried".to_string()),
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn ensure_live(&self) -> Result<(), String> {
         let mut pollfd = libc::pollfd {

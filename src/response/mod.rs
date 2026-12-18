@@ -42,6 +42,9 @@ struct ResponseTask {
     pid: Option<u32>,
     image: Option<String>,
     identity: Option<ProcessIdentity>,
+    /// Latest start time the live process may have, when the alert has no
+    /// birth time to compare exactly. Set on Linux only, in `/proc` ticks.
+    latest_start: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -150,6 +153,7 @@ impl ResponseEngine {
             pid,
             image,
             identity: extract_process_identity(alert),
+            latest_start: extract_latest_start(alert),
         };
 
         if let Err(err) =
@@ -392,7 +396,11 @@ fn handle_task_with_hook(
                 command_line_hash: None,
             });
 
-            match ProcessTarget::open(&expected_identity) {
+            let target = ProcessTarget::open(&expected_identity).and_then(|target| {
+                target.ensure_started_by(task.latest_start)?;
+                Ok(target)
+            });
+            match target {
                 Ok(mut target) => {
                     after_validation(&mut pid, &mut target);
                     match target.terminate() {
@@ -576,6 +584,9 @@ fn extract_process_identity(alert: &Alert) -> Option<ProcessIdentity> {
         EventFields::ProcessCreation(f) => (
             parse_pid(f.process_id.as_deref()),
             f.image.clone(),
+            #[cfg(target_os = "linux")]
+            f.linux_identity.kernel_start_boottime.map(proc_start_ticks),
+            #[cfg(not(target_os = "linux"))]
             f.process_start_time,
             f.command_line.as_deref(),
         ),
@@ -590,6 +601,10 @@ fn extract_process_identity(alert: &Alert) -> Option<ProcessIdentity> {
                 .process_context
                 .as_ref()
                 .and_then(|ctx| ctx.image.clone()),
+            // A Linux context has no birth time: see `extract_latest_start`.
+            #[cfg(target_os = "linux")]
+            None,
+            #[cfg(not(target_os = "linux"))]
             alert
                 .event
                 .process_context
@@ -609,6 +624,35 @@ fn extract_process_identity(alert: &Alert) -> Option<ProcessIdentity> {
         start_time,
         command_line_hash: command_line.map(hash_command_line),
     })
+}
+
+/// Bound the live process's start time when a Linux alert has no birth time.
+///
+/// On Linux `process_start_time` is when the sensor saw the process exec, fork
+/// or appear in the startup inventory. It is never the birth time, but the
+/// process was alive then, so anything born later has reused its PID.
+#[cfg(target_os = "linux")]
+fn extract_latest_start(alert: &Alert) -> Option<u64> {
+    let observed_ns = match &alert.event.fields {
+        EventFields::ProcessCreation(f) if f.linux_identity.kernel_start_boottime.is_some() => None,
+        EventFields::ProcessCreation(f) => f.process_start_time,
+        _ => alert.event.process_context.as_ref()?.process_start_time,
+    };
+    observed_ns.map(proc_start_ticks)
+}
+
+/// Other platforms report the native start time, which is compared exactly.
+#[cfg(not(target_os = "linux"))]
+fn extract_latest_start(_alert: &Alert) -> Option<u64> {
+    None
+}
+
+/// Convert sensor nanoseconds since boot to `/proc/<pid>/stat` ticks. A value
+/// that cannot be converted becomes 0, so the identity check rejects the
+/// process instead of skipping the comparison.
+#[cfg(target_os = "linux")]
+fn proc_start_ticks(boot_time_ns: u64) -> u64 {
+    crate::utils::process::linux_boot_time_ns_to_start_ticks(boot_time_ns).unwrap_or(0)
 }
 
 fn parse_pid(value: Option<&str>) -> Option<u32> {
@@ -809,6 +853,7 @@ mod tests {
                     pid: Some(4242),
                     image: Some(protected_images().remove(0)),
                     identity: None,
+                    latest_start: None,
                 },
                 true,
                 9999,
@@ -912,6 +957,7 @@ mod tests {
                 pid: Some(identity.pid),
                 image: Some(identity.image.clone()),
                 identity: Some(identity),
+                latest_start: None,
             }
         }
 
@@ -920,6 +966,13 @@ mod tests {
                 self.child.try_wait().expect("child status").is_none(),
                 "response killed a child that should survive"
             );
+        }
+
+        #[cfg(target_os = "linux")]
+        fn assert_running_after_response(&mut self) {
+            // SIGKILL is asynchronous, so give a wrong kill time to show.
+            std::thread::sleep(Duration::from_millis(100));
+            self.assert_running();
         }
 
         fn wait_for_exit(&mut self) {
@@ -1034,6 +1087,138 @@ mod tests {
         assert!(validated, "original identity was validated");
         original.wait_for_exit();
         replacement.assert_running();
+    }
+
+    /// Nanoseconds since boot inside the given `/proc` start tick, off the tick
+    /// boundary as real kernel timestamps are.
+    #[cfg(target_os = "linux")]
+    fn boot_ns_within_tick(ticks: u64) -> u64 {
+        // SAFETY: sysconf takes an integer name and has no pointer arguments.
+        let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).expect("clock ticks");
+        let tick_ns = 1_000_000_000 / hz;
+        ticks * tick_ns + tick_ns / 3
+    }
+
+    /// Sends an alert through intake and the worker's task handler.
+    #[cfg(target_os = "linux")]
+    fn respond_to_alert(mut alert: Alert) {
+        let (tx, mut rx) = mpsc::channel(1);
+        let engine = ResponseEngine {
+            config: Arc::new(ArcSwap::from(config(true, vec![]))),
+            self_pid: std::process::id(),
+            tx,
+        };
+        alert.severity = AlertSeverity::Critical;
+        engine.handle_alert(&alert);
+        let task = rx.try_recv().expect("queued response task");
+        handle_task(task, true, std::process::id(), &[], &[]);
+    }
+
+    /// A process start as the eBPF sensor reports it: both times are
+    /// nanoseconds since boot, and the exec follows the birth.
+    #[cfg(target_os = "linux")]
+    fn process_start_alert(
+        child: &ResponseChild,
+        birth_ticks: Option<u64>,
+        exec_ticks: u64,
+    ) -> Alert {
+        let identity = child.task().identity.expect("child identity");
+        let mut alert = test_process_alert(Some(&identity.pid.to_string()), Some(&identity.image));
+        let EventFields::ProcessCreation(fields) = &mut alert.event.fields else {
+            unreachable!("test alert is a process start");
+        };
+        fields.linux_identity.kernel_start_boottime = birth_ticks.map(boot_ns_within_tick);
+        fields.process_start_time = Some(boot_ns_within_tick(exec_ticks));
+        alert
+    }
+
+    /// An alert whose only identity is the attached process context, which has
+    /// the exec time but no birth time.
+    #[cfg(target_os = "linux")]
+    fn process_context_alert(child: &ResponseChild, exec_ticks: u64) -> Alert {
+        let identity = child.task().identity.expect("child identity");
+        let mut alert = test_process_alert(None, None);
+        alert.event.fields = EventFields::Generic(Default::default());
+        alert.event.process_context = Some(
+            serde_json::from_value(serde_json::json!({
+                "ProcessId": identity.pid.to_string(),
+                "Image": identity.image,
+                "ProcessStartTime": boot_ns_within_tick(exec_ticks),
+            }))
+            .expect("process context"),
+        );
+        alert
+    }
+
+    #[cfg(target_os = "linux")]
+    fn child_birth_ticks(child: &ResponseChild) -> u64 {
+        let identity = child.task().identity.expect("child identity");
+        identity.start_time.expect("child start time")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn response_terminates_linux_process_start_alert() {
+        let mut child = ResponseChild::spawn();
+        let birth = child_birth_ticks(&child);
+        respond_to_alert(process_start_alert(&child, Some(birth), birth + 3));
+        child.wait_for_exit();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn response_rejects_linux_process_start_alert_for_another_birth_time() {
+        let mut child = ResponseChild::spawn();
+        let birth = child_birth_ticks(&child);
+        for other in [birth - 1, birth + 1] {
+            respond_to_alert(process_start_alert(&child, Some(other), birth + 3));
+            child.assert_running_after_response();
+        }
+    }
+
+    // Without a measured birth time, a process born after the sensor saw the
+    // alerted one is a PID reuse. One born before it can still be the same.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn response_without_birth_time_rejects_linux_process_born_after_exec() {
+        for alert in [
+            (|child, exec| process_start_alert(child, None, exec))
+                as fn(&ResponseChild, u64) -> Alert,
+            process_context_alert,
+        ] {
+            let mut child = ResponseChild::spawn();
+            let birth = child_birth_ticks(&child);
+            respond_to_alert(alert(&child, birth - 1));
+            child.assert_running_after_response();
+            respond_to_alert(alert(&child, birth + 3));
+            child.wait_for_exit();
+        }
+    }
+
+    // Windows and macOS sensors report the same native start time that the live
+    // query returns, so it must reach the identity check unconverted.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn native_start_time_is_compared_unconverted() {
+        let start_time = 133_800_000_123_456_789;
+        let mut alert = test_process_alert(Some("4242"), Some("/tmp/sample"));
+        let EventFields::ProcessCreation(fields) = &mut alert.event.fields else {
+            unreachable!("test alert is a process start");
+        };
+        fields.process_start_time = Some(start_time);
+        let identity = extract_process_identity(&alert).expect("identity");
+        assert_eq!(identity.start_time, Some(start_time));
+
+        let mut alert = test_process_alert(None, None);
+        alert.event.fields = EventFields::Generic(Default::default());
+        alert.event.process_context = Some(
+            serde_json::from_value(serde_json::json!({
+                "ProcessId": "4242", "Image": "/tmp/sample", "ProcessStartTime": start_time
+            }))
+            .expect("process context"),
+        );
+        let identity = extract_process_identity(&alert).expect("identity");
+        assert_eq!(identity.start_time, Some(start_time));
     }
 
     #[cfg(target_os = "linux")]
