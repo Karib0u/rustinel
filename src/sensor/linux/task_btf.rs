@@ -22,6 +22,7 @@ pub struct TaskPlans {
     pub plans: [ReadPlan; FIELD_COUNT],
     pub warnings: Vec<(String, String)>,
     pub ia32_status_offset: Result<u32>,
+    pub exec_file: Result<super::exec_file_abi::ExecFileOffsets>,
 }
 
 impl TaskPlans {
@@ -44,6 +45,10 @@ impl TaskPlans {
                     Ok(btf) => btf.ia32_status_offset(),
                     Err(error) => Err(anyhow!("{error:#}")),
                 }
+            },
+            exec_file: match &btf {
+                Ok(btf) => btf.exec_file_offsets(),
+                Err(error) => Err(anyhow!("{error:#}")),
             },
         };
         for (index, name) in FIELD_NAMES.iter().enumerate() {
@@ -414,8 +419,41 @@ impl Btf {
                     "expected pointer-to-pointer to {name}"
                 );
             }
+            FileFieldType::BytePointer => {
+                ensure!(ty.kind == 2, "expected byte pointer");
+                self.scalar(self.ty(ty.size_type)?, 1)?;
+            }
+            FileFieldType::Struct(name) => ensure!(
+                ty.kind == 4 && ty.name == name,
+                "expected embedded struct {name}"
+            ),
         }
         Ok(offset)
+    }
+
+    /// Layout for resolving the executed file, or an error when any part of it
+    /// differs from what the exec probe walks.
+    fn exec_file_offsets(&self) -> Result<super::exec_file_abi::ExecFileOffsets> {
+        use FileFieldType::{BytePointer, Pointer, Scalar, Struct};
+        Ok(super::exec_file_abi::ExecFileOffsets {
+            enabled: 1,
+            task_mm: self.file_field("task_struct", &["mm"], Pointer("mm_struct"))?,
+            mm_exe_file: self.file_field("mm_struct", &["exe_file"], Pointer("file"))?,
+            file_inode: self.file_field("file", &["f_inode"], Pointer("inode"))?,
+            file_mnt: self.file_field("file", &["f_path", "mnt"], Pointer("vfsmount"))?,
+            file_dentry: self.file_field("file", &["f_path", "dentry"], Pointer("dentry"))?,
+            inode_mode: self.file_field("inode", &["i_mode"], Scalar(2))?,
+            inode_nlink: self.file_field("inode", &["i_nlink"], Scalar(4))?,
+            dentry_parent: self.file_field("dentry", &["d_parent"], Pointer("dentry"))?,
+            dentry_hash_len: self.file_field("dentry", &["d_name", "hash_len"], Scalar(8))?,
+            dentry_name: self.file_field("dentry", &["d_name", "name"], BytePointer)?,
+            mount_mnt: self.file_field("mount", &["mnt"], Struct("vfsmount"))?,
+            mount_root: self.file_field("mount", &["mnt", "mnt_root"], Pointer("dentry"))?,
+            mount_parent: self.file_field("mount", &["mnt_parent"], Pointer("mount"))?,
+            mount_mountpoint: self.file_field("mount", &["mnt_mountpoint"], Pointer("dentry"))?,
+            mount_ns: self.file_field("mount", &["mnt_ns"], Pointer("mnt_namespace"))?,
+            mnt_ns_inum: self.file_field("mnt_namespace", &["ns", "inum"], Scalar(4))?,
+        })
     }
 
     fn function_parameter(&self, function: &str, parameter: &str, pointee: &str) -> Result<usize> {
@@ -685,6 +723,8 @@ enum FileFieldType {
     Scalar(u32),
     Pointer(&'static str),
     PointerToPointer(&'static str),
+    BytePointer,
+    Struct(&'static str),
 }
 
 fn dentry_program(prefix: &'static str, index: usize) -> Result<&'static str> {
@@ -1207,5 +1247,145 @@ mod file_identity_tests {
         }
         let layout = FileIdentityLayout::load().expect("running kernel file identity layout");
         assert_eq!(layout.offsets.enabled, 1);
+    }
+}
+
+#[cfg(test)]
+mod exec_file_tests {
+    use super::*;
+
+    const MOUNT: usize = 13;
+    const DENTRY: usize = 10;
+
+    /// The structures the exec probe walks, with the unions recent kernels wrap
+    /// around `f_path`, `d_name` and `i_nlink`.
+    fn fixture() -> Btf {
+        let scalar = |size| Type {
+            kind: 1,
+            size_type: size,
+            int_encoding: size * 8,
+            ..Type::default()
+        };
+        let pointer = |target| Type {
+            kind: 2,
+            size_type: target,
+            ..Type::default()
+        };
+        let member = |name: &str, ty, offset: u32| Member {
+            name: name.into(),
+            ty,
+            bits: offset * 8,
+            bitfield: false,
+        };
+        let composite = |name: &str, kind, size, members| Type {
+            name: name.into(),
+            kind,
+            size_type: size,
+            members,
+            ..Type::default()
+        };
+        Btf {
+            types: vec![
+                Type::default(),
+                scalar(1),                                          // 1
+                scalar(2),                                          // 2
+                scalar(4),                                          // 3
+                scalar(8),                                          // 4
+                pointer(1),                                         // 5
+                composite("", 5, 4, vec![member("i_nlink", 3, 0)]), // 6
+                composite(
+                    "inode",
+                    4,
+                    600,
+                    vec![member("i_mode", 2, 0), member("", 6, 72)],
+                ), // 7
+                pointer(7),                                         // 8
+                composite(
+                    "qstr",
+                    4,
+                    16,
+                    vec![member("hash_len", 4, 0), member("name", 5, 8)],
+                ), // 9
+                composite(
+                    "dentry",
+                    4,
+                    192,
+                    vec![member("d_parent", 11, 24), member("d_name", 9, 32)],
+                ), // 10
+                pointer(10),                                        // 11
+                composite("vfsmount", 4, 32, vec![member("mnt_root", 11, 0)]), // 12
+                composite(
+                    "mount",
+                    4,
+                    320,
+                    vec![
+                        member("mnt_parent", 14, 16),
+                        member("mnt_mountpoint", 11, 24),
+                        member("mnt", 12, 32),
+                        member("mnt_ns", 17, 224),
+                    ],
+                ), // 13
+                pointer(13),                                        // 14
+                composite("ns_common", 4, 24, vec![member("inum", 3, 16)]), // 15
+                composite("mnt_namespace", 4, 128, vec![member("ns", 15, 8)]), // 16
+                pointer(16),                                        // 17
+                pointer(12),                                        // 18
+                composite(
+                    "path",
+                    4,
+                    16,
+                    vec![member("mnt", 18, 0), member("dentry", 11, 8)],
+                ), // 19
+                composite("", 5, 16, vec![member("f_path", 19, 0)]), // 20
+                composite(
+                    "file",
+                    4,
+                    184,
+                    vec![member("f_inode", 8, 32), member("", 20, 64)],
+                ), // 21
+                pointer(21),                                        // 22
+                composite("mm_struct", 4, 1400, vec![member("exe_file", 22, 936)]), // 23
+                pointer(23),                                        // 24
+                composite("task_struct", 4, 9000, vec![member("mm", 24, 2336)]), // 25
+            ],
+        }
+    }
+
+    #[test]
+    fn exec_file_offsets_follow_kernel_btf() {
+        let offsets = fixture().exec_file_offsets().unwrap();
+        assert_eq!(offsets.enabled, 1);
+        assert_eq!((offsets.task_mm, offsets.mm_exe_file), (2336, 936));
+        assert_eq!((offsets.file_mnt, offsets.file_dentry), (64, 72));
+        assert_eq!((offsets.inode_mode, offsets.inode_nlink), (0, 72));
+        assert_eq!((offsets.dentry_hash_len, offsets.dentry_name), (32, 40));
+        assert_eq!((offsets.mount_mnt, offsets.mount_root), (32, 32));
+        assert_eq!((offsets.mount_ns, offsets.mnt_ns_inum), (224, 24));
+    }
+
+    #[test]
+    fn an_unknown_layout_disables_resolution_as_a_whole() {
+        let mut btf = fixture();
+        btf.types[MOUNT].members[0].name = "renamed_parent".into();
+        assert!(btf.exec_file_offsets().is_err());
+        // An embedded vfsmount turned into a pointer would break `mnt - offset`.
+        let mut btf = fixture();
+        btf.types[MOUNT].members[2].ty = 18;
+        assert!(btf.exec_file_offsets().is_err());
+        let mut btf = fixture();
+        btf.types[DENTRY].members[1].bitfield = true;
+        assert!(btf.exec_file_offsets().is_err());
+        assert!(TaskPlans::resolve(Btf::parse(&[])).exec_file.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn running_kernel_exec_file_layout_is_supported() {
+        if std::fs::File::open(BTF_PATH).is_err() {
+            crate::utils::test_skip::skip("/sys/kernel/btf/vmlinux is not readable");
+            return;
+        }
+        let offsets = TaskPlans::load().exec_file.expect("running kernel layout");
+        assert_eq!(offsets.enabled, 1);
     }
 }

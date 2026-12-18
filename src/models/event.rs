@@ -327,6 +327,17 @@ pub struct ProcessContext {
     #[serde(rename = "ParentCommandLine", skip_serializing_if = "Option::is_none")]
     pub parent_command_line: Option<String>,
 
+    /// The paths as invoked, Linux only.
+    #[serde(default, rename = "ExecPath", skip_serializing_if = "Option::is_none")]
+    pub exec_path: Option<String>,
+
+    #[serde(
+        default,
+        rename = "ParentExecPath",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_exec_path: Option<String>,
+
     #[serde(rename = "OriginalFileName", skip_serializing_if = "Option::is_none")]
     pub original_file_name: Option<String>,
 
@@ -448,7 +459,14 @@ impl NormalizedEvent {
                     .as_ref()?
                     .get(usize::from(index))
                     .map(|argument| Value::String(argument)),
-                Field::AuditName => f.image.as_deref().map(Value::String),
+                // The `PATH` record names the file as the caller did; `exe` is
+                // the file that ran.
+                Field::AuditName => f
+                    .exec
+                    .as_ref()
+                    .and_then(|exec| exec.exec_path.as_deref())
+                    .or(f.image.as_deref())
+                    .map(Value::String),
                 Field::AuditEuid => f
                     .linux_identity
                     .effective_user_id
@@ -576,6 +594,17 @@ impl NormalizedEvent {
                 Field::ProcessImage => f.image.as_deref().map(Value::String),
                 Field::ImageSource => f.image_source.as_deref().map(Value::String),
                 Field::ImageTruncated => f.image_truncated.map(Value::Bool),
+                Field::ExecPath => f.exec.as_ref()?.exec_path.as_deref().map(Value::String),
+                Field::ParentExecPath => f
+                    .exec
+                    .as_ref()?
+                    .parent_exec_path
+                    .as_deref()
+                    .map(Value::String),
+                Field::ExecMemfd => f.exec.as_ref()?.exec_file.memfd.map(Value::Bool),
+                Field::ExecUnlinked => f.exec.as_ref()?.exec_file.unlinked.map(Value::Bool),
+                Field::ExecSuid => f.exec.as_ref()?.exec_file.suid.map(Value::Bool),
+                Field::ExecSgid => f.exec.as_ref()?.exec_file.sgid.map(Value::Bool),
                 Field::OriginalFileName => f.original_file_name.as_deref().map(Value::String),
                 Field::Product => f.product.as_deref().map(Value::String),
                 Field::Description => f.description.as_deref().map(Value::String),

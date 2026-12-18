@@ -8,7 +8,8 @@ pub use rustinel_ebpf_common::events::{
     connect_result_is_connection, DnsEvent, FileEvent, FileEventHeader, FileIndexEvent,
     NetworkEvent, ProcessEvent, ARGV_CAPACITY, AT_FDCWD, CONNECT_RESULT_EINPROGRESS,
     CONNECT_RESULT_EINTR, CONNECT_RESULT_OK, DNS_EVENT_QUERY, DNS_EVENT_RESPONSE, DNS_FLAG_TCP,
-    DNS_FLAG_TRUNCATED, DNS_PAYLOAD_CAPACITY, FILE_FLAG_AUX_PATH_TRUNCATED,
+    DNS_FLAG_TRUNCATED, DNS_PAYLOAD_CAPACITY, EXEC_FILE_MEASURED, EXEC_FILE_MEMFD, EXEC_FILE_SGID,
+    EXEC_FILE_SUID, EXEC_FILE_UNLINKED, EXEC_PATH_CAPACITY, FILE_FLAG_AUX_PATH_TRUNCATED,
     FILE_FLAG_PATH_TRUNCATED, FILE_PATH_LEN, PROCESS_IMAGE_CAPACITY,
 };
 pub use rustinel_ebpf_common::events::{EXEC_SYSCALL_EXECVE, EXEC_SYSCALL_EXECVEAT};
@@ -95,6 +96,22 @@ pub trait ProcessEventExt {
     fn kernel_argv(&self) -> Vec<String>;
     /// The exec entry point that staged the argv snapshot.
     fn exec_syscall_name(&self) -> Option<&'static str>;
+    /// The executed file and where its path came from.
+    fn executed_image(&self) -> Option<ExecutedImage>;
+    /// The path as invoked, or `None` when the kernel read of it failed.
+    fn invoked_path(&self) -> Option<String>;
+    /// Measured attributes of the executed file.
+    fn executed_file_flags(&self) -> Option<crate::sensor::ExecutedFileFlags>;
+}
+
+/// `Image` of an exec event, with its provenance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutedImage {
+    pub path: String,
+    /// [`crate::sensor::IMAGE_SOURCE_EXE_FILE`] or
+    /// [`crate::sensor::IMAGE_SOURCE_EXECVE`].
+    pub source: &'static str,
+    pub truncated: bool,
 }
 
 impl ProcessEventExt for ProcessEvent {
@@ -126,6 +143,11 @@ impl ProcessEventExt for ProcessEvent {
             real_user_id: Some(self.uid.to_string()),
             argv: Some(self.kernel_argv()).filter(|argv| !argv.is_empty()),
             exec_syscall: self.exec_syscall_name().map(ToString::to_string),
+            exec_path: self.invoked_path(),
+            exec_file: self
+                .executed_file_flags()
+                .map(Into::into)
+                .unwrap_or_default(),
             ..Default::default()
         }))
     }
@@ -199,6 +221,36 @@ impl ProcessEventExt for ProcessEvent {
             _ => None,
         }
     }
+
+    fn executed_image(&self) -> Option<ExecutedImage> {
+        let resolved = bytes_to_string(&self.image);
+        if !resolved.is_empty() {
+            return Some(ExecutedImage {
+                path: resolved,
+                source: crate::sensor::IMAGE_SOURCE_EXE_FILE,
+                truncated: false,
+            });
+        }
+        Some(ExecutedImage {
+            path: self.invoked_path()?,
+            source: crate::sensor::IMAGE_SOURCE_EXECVE,
+            truncated: self.exec_path_truncated != 0,
+        })
+    }
+
+    fn invoked_path(&self) -> Option<String> {
+        Some(bytes_to_string(&self.exec_path)).filter(|path| !path.is_empty())
+    }
+
+    fn executed_file_flags(&self) -> Option<crate::sensor::ExecutedFileFlags> {
+        let set = |bit| self.exec_flags & bit != 0;
+        set(EXEC_FILE_MEASURED).then(|| crate::sensor::ExecutedFileFlags {
+            memfd: set(EXEC_FILE_MEMFD),
+            unlinked: set(EXEC_FILE_UNLINKED),
+            suid: set(EXEC_FILE_SUID),
+            sgid: set(EXEC_FILE_SGID),
+        })
+    }
 }
 
 fn identity_value(event: &ProcessEvent, field: usize) -> Option<u64> {
@@ -267,12 +319,18 @@ pub mod mapping {
             3 => SensorAction::Fork,
             _ => SensorAction::Start,
         };
+        let image = (action == SensorAction::Start)
+            .then(|| event.executed_image())
+            .flatten();
         RawEvent {
             process_name: (action == SensorAction::Start)
                 .then(|| bytes_to_string(&event.comm))
                 .filter(|name| !name.is_empty()),
             provenance: {
                 let mut provenance = crate::models::Provenance::default();
+                if event.exec_path_truncated != 0 {
+                    provenance.mark("ExecPath", crate::models::Fidelity::Truncated);
+                }
                 if event.args_truncated != 0 && event.kernel_command_line().is_some() {
                     provenance.mark("CommandLine", crate::models::Fidelity::Truncated);
                 }
@@ -308,9 +366,11 @@ pub mod mapping {
                     exec: event.exec_metadata(),
                     parent_process_id_derived: event.parent_pid_derived != 0,
                     windows: Default::default(),
-                    image: (action == SensorAction::Start).then(|| bytes_to_string(&event.image)),
-                    image_source: None,
-                    image_truncated: (event.image_truncated != 0).then_some(true),
+                    image_source: image.as_ref().map(|image| image.source.to_string()),
+                    image_truncated: image
+                        .as_ref()
+                        .and_then(|image| image.truncated.then_some(true)),
+                    image: image.map(|image| image.path),
                     original_file_name: None,
                     product: None,
                     description: None,
@@ -537,7 +597,10 @@ mod tests {
             args_len: 0,
             args_count: 0,
             args_truncated: 0,
-            image_truncated: 0,
+            exec_path: [0u8; EXEC_PATH_CAPACITY],
+            exec_path_truncated: 0,
+            exec_flags: 0,
+            _pad: 0,
             parent_pid_derived: 0,
             exec_syscall: 0,
             args: [0u8; ARGV_CAPACITY],
@@ -586,7 +649,10 @@ mod tests {
             args_len: 0,
             args_count: 0,
             args_truncated: 0,
-            image_truncated: 0,
+            exec_path: [0u8; EXEC_PATH_CAPACITY],
+            exec_path_truncated: 0,
+            exec_flags: 0,
+            _pad: 0,
             parent_pid_derived: 0,
             exec_syscall: 0,
             args: [0u8; ARGV_CAPACITY],

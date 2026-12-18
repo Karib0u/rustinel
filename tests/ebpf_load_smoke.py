@@ -28,6 +28,7 @@ DEGRADATION_MESSAGES = (
     "eBPF hook may miss syscalls on some CPUs",
     "kernel socket tuple unavailable",
     "kernel file identity unavailable",
+    "executed file path unavailable",
     "DNS over read/write is not captured",
     "kernel process identity field disabled",
 )

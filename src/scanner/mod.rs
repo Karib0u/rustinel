@@ -902,10 +902,7 @@ pub(crate) fn capture_process_identity(
         } else if event.normalized().platform == Platform::Linux
             && crate::utils::process::is_memfd_image(image)
         {
-            image
-                .strip_suffix(" (deleted)")
-                .unwrap_or(image)
-                .to_string()
+            crate::utils::process::memfd_link_name(image)
         } else {
             image.to_string()
         },

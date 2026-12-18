@@ -253,6 +253,12 @@ impl From<&Alert> for EcsAlert {
             process_executable: None,
             edr_process_image_source: None,
             edr_process_image_truncated: None,
+            edr_process_exec_path: None,
+            edr_process_parent_exec_path: None,
+            edr_process_exec_flags_memfd: None,
+            edr_process_exec_flags_unlinked: None,
+            edr_process_exec_flags_suid: None,
+            edr_process_exec_flags_sgid: None,
             edr_process_cgroup_id: None,
             edr_process_cgroup_path: None,
             container_id: None,
@@ -385,6 +391,14 @@ impl From<&Alert> for EcsAlert {
                 ecs.process_executable = f.image.clone();
                 ecs.edr_process_image_source = f.image_source.clone();
                 ecs.edr_process_image_truncated = f.image_truncated;
+                if let Some(exec) = &f.exec {
+                    ecs.edr_process_exec_path = exec.exec_path.clone();
+                    ecs.edr_process_parent_exec_path = exec.parent_exec_path.clone();
+                    ecs.edr_process_exec_flags_memfd = exec.exec_file.memfd;
+                    ecs.edr_process_exec_flags_unlinked = exec.exec_file.unlinked;
+                    ecs.edr_process_exec_flags_suid = exec.exec_file.suid;
+                    ecs.edr_process_exec_flags_sgid = exec.exec_file.sgid;
+                }
                 ecs.edr_process_cgroup_id = f.cgroup_id.clone();
                 ecs.edr_process_cgroup_path = f.container.cgroup_path.clone();
                 ecs.container_id = f.container.container_id.clone();
@@ -1062,6 +1076,8 @@ mod tests {
                     process_start_time: None,
                     parent_process_id: Some("100".to_string()),
                     parent_image: Some(r"C:\Windows\System32\services.exe".to_string()),
+                    exec_path: None,
+                    parent_exec_path: None,
                     parent_command_line: Some("services.exe".to_string()),
                     original_file_name: Some("svchost.exe".to_string()),
                     product: Some("Microsoft Windows".to_string()),

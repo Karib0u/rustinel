@@ -13,8 +13,26 @@
 /// userspace loader then falls back to `/proc/<pid>/cmdline`.
 pub const ARGV_CAPACITY: usize = 512;
 
-/// Bytes captured for the executable image, including the NUL terminator.
-pub const PROCESS_IMAGE_CAPACITY: usize = 256;
+/// Bytes captured for the resolved executable path, including the NUL
+/// terminator. A power of two so the verifier can bound the write offset with
+/// a mask. A longer path is not emitted at all.
+pub const PROCESS_IMAGE_CAPACITY: usize = 512;
+
+/// Bytes captured for the path passed to `execve`, including the NUL
+/// terminator. A longer path is cut and flagged.
+pub const EXEC_PATH_CAPACITY: usize = 256;
+
+/// `ProcessEvent::exec_flags`: the executed inode was read, so the other bits
+/// are measurements. Without it they mean nothing.
+pub const EXEC_FILE_MEASURED: u32 = 1 << 0;
+/// The executed file is an anonymous `memfd_create` file.
+pub const EXEC_FILE_MEMFD: u32 = 1 << 1;
+/// The executed file has no name on any filesystem (`i_nlink == 0`).
+pub const EXEC_FILE_UNLINKED: u32 = 1 << 2;
+/// The executed file has the set-user-ID mode bit.
+pub const EXEC_FILE_SUID: u32 = 1 << 3;
+/// The executed file has the set-group-ID mode bit.
+pub const EXEC_FILE_SGID: u32 = 1 << 4;
 
 /// `ProcessEvent::exec_syscall` for `execve(2)`.
 pub const EXEC_SYSCALL_EXECVE: u8 = 1;
@@ -52,23 +70,31 @@ pub struct ProcessEvent {
     pub creator_tgid: u32,
     /// Null-terminated process name (`comm`, up to 15 chars).
     pub comm: [u8; 16],
-    /// Null-terminated executable path (up to 255 bytes).
-    ///
-    /// Empty for exit events.
+    /// Null-terminated path of the file the kernel executed, resolved from
+    /// `mm->exe_file`. Never partial: empty when it could not be resolved in
+    /// full, and for events other than exec.
     pub image: [u8; PROCESS_IMAGE_CAPACITY],
+    /// Null-terminated path as invoked: the `execve` argument, or the
+    /// `/dev/fd/N` name the kernel gives a descriptor exec.
+    ///
+    /// Empty for events other than exec.
+    pub exec_path: [u8; EXEC_PATH_CAPACITY],
     /// Number of valid bytes in `args`. Zero when no argv was captured.
     pub args_len: u16,
     /// Number of argv entries captured in `args`.
     pub args_count: u16,
     /// 1 when argv did not fit the capture limits, 0 when complete.
     pub args_truncated: u8,
-    /// 1 when `image` did not fit its capture buffer, 0 when complete.
-    pub image_truncated: u8,
+    /// 1 when `exec_path` did not fit its capture buffer, 0 when complete.
+    pub exec_path_truncated: u8,
     /// 1 when `CLONE_PARENT` made `parent_pid` a creator approximation.
     pub parent_pid_derived: u8,
     /// Entry point of the exec: [`EXEC_SYSCALL_EXECVE`] or
     /// [`EXEC_SYSCALL_EXECVEAT`], or 0 when no argv snapshot was joined.
     pub exec_syscall: u8,
+    /// `EXEC_FILE_*` bits describing the executed file.
+    pub exec_flags: u32,
+    pub _pad: u32,
     /// Argv captured at `execve` entry, NUL-separated (no trailing NUL
     /// guaranteed). Only the first `args_len` bytes are meaningful.
     ///
@@ -281,16 +307,18 @@ pub struct FileEventHeader {
 
 // Layout asserts. The kernel and userspace now share one definition, so these
 // guard against an accidental edit rather than a drifting copy.
-const _: () = assert!(core::mem::size_of::<ProcessEvent>() == 944);
-// The argv fields were appended after `image`; pin their offsets so a
-// reordering fails the build instead of decoding garbage.
+const _: () = assert!(core::mem::size_of::<ProcessEvent>() == 1464);
+// The argv fields follow the two paths; pin their offsets so a reordering fails the build instead of decoding garbage.
 const _: () = assert!(
-    core::mem::offset_of!(ProcessEvent, args_len) == 424
-        && core::mem::offset_of!(ProcessEvent, args_count) == 426
-        && core::mem::offset_of!(ProcessEvent, args_truncated) == 428
-        && core::mem::offset_of!(ProcessEvent, image_truncated) == 429
-        && core::mem::offset_of!(ProcessEvent, parent_pid_derived) == 430
-        && core::mem::offset_of!(ProcessEvent, args) == 432,
+    core::mem::offset_of!(ProcessEvent, image) == 168
+        && core::mem::offset_of!(ProcessEvent, exec_path) == 680
+        && core::mem::offset_of!(ProcessEvent, args_len) == 936
+        && core::mem::offset_of!(ProcessEvent, args_count) == 938
+        && core::mem::offset_of!(ProcessEvent, args_truncated) == 940
+        && core::mem::offset_of!(ProcessEvent, exec_path_truncated) == 941
+        && core::mem::offset_of!(ProcessEvent, parent_pid_derived) == 942
+        && core::mem::offset_of!(ProcessEvent, exec_flags) == 944
+        && core::mem::offset_of!(ProcessEvent, args) == 952,
     "ProcessEvent argv fields moved"
 );
 // `ret` and `protocol` took over slots that used to be explicit padding, so a

@@ -382,6 +382,14 @@ where
                         provenance.mark_derived("ParentImage");
                         provenance.inherit(&parent.provenance, "Image", "ParentImage");
                     }
+                    if let Some(exec_path) = parent.exec_path {
+                        fields
+                            .exec
+                            .get_or_insert_with(Default::default)
+                            .parent_exec_path = Some(exec_path);
+                        provenance.mark_derived("ParentExecPath");
+                        provenance.inherit(&parent.provenance, "ExecPath", "ParentExecPath");
+                    }
                     if fields.parent_command_line.is_none() {
                         if let Some(command_line) = parent.command_line {
                             fields.parent_command_line = Some(command_line);
@@ -421,6 +429,11 @@ where
                             parent_start_time: parent
                                 .and_then(|key| NonZeroU64::new(key.start_time)),
                             parent_image: fields.parent_image.clone(),
+                            exec_path: fields.exec.as_ref().and_then(|exec| exec.exec_path.clone()),
+                            parent_exec_path: fields
+                                .exec
+                                .as_ref()
+                                .and_then(|exec| exec.parent_exec_path.clone()),
                             parent_command_line: fields.parent_command_line.clone(),
                             original_filename: fields.original_file_name.clone(),
                             product: fields.product.clone(),
@@ -759,6 +772,8 @@ where
                 process_start_time: Some(meta.creation_time),
                 parent_process_id: meta.parent_pid.map(|value| value.to_string()),
                 parent_image: meta.parent_image,
+                exec_path: meta.exec_path,
+                parent_exec_path: meta.parent_exec_path,
                 parent_command_line: meta.parent_command_line,
                 original_file_name: meta.original_filename,
                 product: meta.product,
@@ -807,6 +822,8 @@ fn mark_process_context_provenance(
         ("ProcessStartTime", context.process_start_time.is_some()),
         ("ParentProcessId", context.parent_process_id.is_some()),
         ("ParentImage", context.parent_image.is_some()),
+        ("ExecPath", context.exec_path.is_some()),
+        ("ParentExecPath", context.parent_exec_path.is_some()),
         ("ParentCommandLine", context.parent_command_line.is_some()),
         ("OriginalFileName", context.original_file_name.is_some()),
         ("Product", context.product.is_some()),

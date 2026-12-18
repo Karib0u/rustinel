@@ -236,6 +236,24 @@ impl Sensor for EbpfSensor {
             }
         };
 
+        match &task_plans.exec_file {
+            Ok(exec_file) => {
+                Array::<_, super::exec_file_abi::ExecFileOffsets>::try_from(
+                    bpf.map_mut("EXEC_FILE_OFFSETS")
+                        .context("missing executed file offsets map")?,
+                )?
+                .set(0, exec_file, 0)?;
+                bpf.counters()
+                    .record_hook("executed_image", "runtime_btf", true, None);
+            }
+            Err(error) => {
+                let reason = format!("{error:#}");
+                bpf.counters()
+                    .record_hook("executed_image", "runtime_btf", false, Some(&reason));
+                warn!(%reason, "executed file path unavailable; Image falls back to the invoked path");
+            }
+        }
+
         // ── Attach programs ──────────────────────────────────────────────────
 
         attach_tracepoint(&mut bpf, "handle_exec", "sched", "sched_process_exec")?;
@@ -851,26 +869,22 @@ fn drain_dns_ring(
 
 // ── Event builders ───────────────────────────────────────────────────────────
 
-/// Use only the filename carried by the exec tracepoint in the ring drain.
-/// Any path canonicalization belongs in bounded downstream enrichment.
-fn resolve_exec_image(raw_filename: &str, raw_truncated: bool) -> Option<(String, bool)> {
-    (!raw_filename.is_empty()).then(|| (raw_filename.to_string(), raw_truncated))
-}
-
 fn build_process_event_with_clock(
     ev: &ProcessEvent,
     time_converter: BootTimeConverter,
 ) -> Option<RawEvent> {
     match ev.kind {
         PROCESS_EVENT_EXEC => {
-            let (image, image_truncated) =
-                resolve_exec_image(&bytes_to_string(&ev.image), ev.image_truncated != 0)?;
+            let image = ev.executed_image()?;
 
             let event_time = time_converter.system_time(ev.event_time_ns);
             Some(RawEvent {
                 process_name: Some(bytes_to_string(&ev.comm)).filter(|name| !name.is_empty()),
                 provenance: {
                     let mut provenance = crate::models::Provenance::default();
+                    if ev.exec_path_truncated != 0 {
+                        provenance.mark("ExecPath", crate::models::Fidelity::Truncated);
+                    }
                     if ev.args_truncated != 0 && ev.kernel_command_line().is_some() {
                         provenance.mark("CommandLine", crate::models::Fidelity::Truncated);
                     }
@@ -897,7 +911,7 @@ fn build_process_event_with_clock(
                     // Kept out of the Sigma-facing field view for compatibility;
                     // the sensor-minted lifetime remains routing metadata above.
                     process_start_time: None,
-                    image: Some(image),
+                    image: Some(image.path),
                     command_line: ev.kernel_command_line(),
                     parent_image: None,
                     parent_command_line: None,
@@ -918,8 +932,10 @@ fn build_process_event_with_clock(
                         parent_process_id_derived: ev.parent_pid_derived != 0,
                         argv: ev.kernel_argv(),
                         exec_syscall: ev.exec_syscall_name(),
-                        image_source: Some("execve".to_string()),
-                        image_truncated: image_truncated.then_some(true),
+                        image_source: Some(image.source.to_string()),
+                        image_truncated: image.truncated.then_some(true),
+                        exec_path: ev.invoked_path(),
+                        exec_file: ev.executed_file_flags(),
                     })),
                 }),
             })
@@ -966,6 +982,8 @@ fn build_process_event_with_clock(
                     exec_syscall: None,
                     image_source: None,
                     image_truncated: None,
+                    exec_path: None,
+                    exec_file: None,
                 })),
             }),
         }),
@@ -1014,6 +1032,8 @@ fn build_process_event_with_clock(
                     exec_syscall: None,
                     image_source: None,
                     image_truncated: None,
+                    exec_path: None,
+                    exec_file: None,
                 })),
             }),
         }),
@@ -1723,7 +1743,7 @@ mod tests {
     use crate::models::{CanonicalEvent, EventFields};
     use crate::normalizer::Normalizer;
     use crate::sensor::linux::events::{
-        ARGV_CAPACITY, DNS_PAYLOAD_CAPACITY, FILE_FLAG_AUX_PATH_TRUNCATED,
+        ARGV_CAPACITY, DNS_PAYLOAD_CAPACITY, EXEC_PATH_CAPACITY, FILE_FLAG_AUX_PATH_TRUNCATED,
         FILE_FLAG_PATH_TRUNCATED, FILE_PATH_LEN,
     };
     use crate::sensor::linux::paths::AT_FDCWD;
@@ -1780,7 +1800,10 @@ mod tests {
             args_len: 0,
             args_count: 0,
             args_truncated: 0,
-            image_truncated: 0,
+            exec_path: [0u8; EXEC_PATH_CAPACITY],
+            exec_path_truncated: 0,
+            exec_flags: 0,
+            _pad: 0,
             parent_pid_derived: 0,
             exec_syscall: 0,
             args: [0u8; ARGV_CAPACITY],
@@ -2066,7 +2089,7 @@ mod tests {
 
     #[test]
     fn build_process_exec_event_keeps_relative_kernel_image() {
-        let raw = raw_process_event(PROCESS_EVENT_EXEC, std::process::id(), "./rustinel");
+        let raw = unresolved_exec_event(std::process::id(), "./rustinel");
 
         let event = build_process_event(&raw).expect("process exec should build");
         match event.payload {
@@ -2160,43 +2183,136 @@ mod tests {
         assert!(event.kernel_command_line().is_none());
     }
 
-    #[test]
-    fn resolve_exec_image_uses_only_the_kernel_filename() {
-        assert_eq!(
-            resolve_exec_image("./malware", false),
-            Some(("./malware".to_string(), false))
-        );
-        assert_eq!(
-            resolve_exec_image("/usr/bin/bash", false),
-            Some(("/usr/bin/bash".to_string(), false))
-        );
-        assert_eq!(resolve_exec_image("", false), None);
+    /// An exec event whose file could not be resolved in the kernel.
+    fn unresolved_exec_event(pid: u32, exec_path: &str) -> ProcessEvent {
+        let mut raw = raw_process_event(PROCESS_EVENT_EXEC, pid, "");
+        raw.exec_path = fixed(exec_path);
+        raw
+    }
+
+    fn normalized_exec(raw: &ProcessEvent) -> crate::models::NormalizedEvent {
+        test_normalizer()
+            .normalize(&build_process_event(raw).expect("exec should build"))
+            .expect("exec should normalize")
     }
 
     #[test]
-    fn resolve_exec_image_marks_a_truncated_kernel_filename() {
-        assert_eq!(
-            resolve_exec_image("/very/long/prefix", true),
-            Some(("/very/long/prefix".to_string(), true))
-        );
-    }
+    fn image_is_the_executed_file_and_exec_path_the_invoked_one() {
+        use crate::sensor::linux::events::{
+            EXEC_FILE_MEASURED, EXEC_FILE_MEMFD, EXEC_FILE_SUID, EXEC_FILE_UNLINKED,
+        };
+        for (image, exec_path, flags, set) in [
+            ("/usr/bin/bash", "/tmp/x.sh", 0, None),
+            ("/usr/bin/python3.12", "/usr/bin/python3", 0, None),
+            (
+                "/usr/lib/systemd/systemd-executor",
+                "/proc/self/fd/15",
+                0,
+                None,
+            ),
+            (
+                "/usr/bin/passwd",
+                "passwd",
+                EXEC_FILE_SUID,
+                Some("ExecSuid"),
+            ),
+            (
+                "/tmp/gone",
+                "./gone",
+                EXEC_FILE_UNLINKED,
+                Some("ExecUnlinked"),
+            ),
+            (
+                "memfd:payload",
+                "/dev/fd/3",
+                EXEC_FILE_MEMFD,
+                Some("ExecMemfd"),
+            ),
+        ] {
+            let mut raw = raw_process_event(PROCESS_EVENT_EXEC, DEAD_PID, image);
+            raw.exec_path = fixed(exec_path);
+            raw.exec_flags = EXEC_FILE_MEASURED | flags;
 
-    #[test]
-    fn build_process_event_marks_an_overlong_raw_image_fallback() {
-        let image = format!("/{}", "deep/".repeat(64));
-        let mut raw = raw_process_event(PROCESS_EVENT_EXEC, u32::MAX, &image);
-        raw.image_truncated = 1;
-
-        let event = build_process_event(&raw).expect("raw image should build an event");
-        match event.payload {
-            RawPayload::Process(fields) => {
-                assert_eq!(fields.image.as_deref().map(str::len), Some(255));
-                let RawProcessPlatform::Linux(source) = *fields.platform else {
-                    panic!("expected Linux process facts")
-                };
-                assert_eq!(source.image_truncated, Some(true));
+            let event = normalized_exec(&raw);
+            assert_eq!(event.get_field("Image"), Some(image));
+            assert_eq!(event.get_field("ImageSource"), Some("exe_file"));
+            assert_eq!(event.get_field("ImageTruncated"), None);
+            assert_eq!(event.get_field("ExecPath"), Some(exec_path));
+            for field in ["ExecMemfd", "ExecUnlinked", "ExecSuid", "ExecSgid"] {
+                let expected = if Some(field) == set { "true" } else { "false" };
+                assert_eq!(event.get_field(field), Some(expected), "{image}: {field}");
             }
-            other => panic!("unexpected payload: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn an_unresolved_file_falls_back_to_the_invoked_path() {
+        let event = normalized_exec(&unresolved_exec_event(DEAD_PID, "/proc/self/fd/3"));
+        assert_eq!(event.get_field("Image"), Some("/proc/self/fd/3"));
+        assert_eq!(event.get_field("ImageSource"), Some("execve"));
+        assert_eq!(event.get_field("ExecPath"), Some("/proc/self/fd/3"));
+        // Not measured is not the same as false.
+        for field in ["ExecMemfd", "ExecUnlinked", "ExecSuid", "ExecSgid"] {
+            assert_eq!(event.get_field(field), None, "{field}");
+        }
+
+        // Neither path: nothing identifies the execution.
+        assert!(build_process_event(&unresolved_exec_event(DEAD_PID, "")).is_none());
+    }
+
+    #[test]
+    fn a_cut_invoked_path_truncates_image_only_when_image_fell_back() {
+        use crate::models::Fidelity;
+        let long = format!("/{}", "deep/".repeat(64));
+        let mut raw = unresolved_exec_event(DEAD_PID, &long);
+        raw.exec_path_truncated = 1;
+
+        let event = normalized_exec(&raw);
+        assert_eq!(event.get_field("Image").map(str::len), Some(255));
+        assert_eq!(event.get_field("ImageTruncated"), Some("true"));
+        assert!(event.provenance.has("Image", Fidelity::Truncated));
+        assert!(event.provenance.has("ExecPath", Fidelity::Truncated));
+
+        raw.image = fixed(&long);
+        let event = normalized_exec(&raw);
+        assert_eq!(event.get_field("Image"), Some(long.as_str()));
+        assert_eq!(event.get_field("ImageTruncated"), None);
+        assert!(!event.provenance.has("Image", Fidelity::Truncated));
+        assert!(event.provenance.has("ExecPath", Fidelity::Truncated));
+    }
+
+    #[test]
+    fn children_carry_both_paths_of_their_parent() {
+        let host = Arc::new(HostState::default());
+        let normalizer = Normalizer::new(Arc::clone(&host));
+        let mut parent = raw_process_event(PROCESS_EVENT_EXEC, 5000, "memfd:payload");
+        parent.exec_path = fixed("/proc/self/fd/3");
+        parent.process_start_time = 10;
+        normalizer
+            .normalize(&build_process_event(&parent).unwrap())
+            .unwrap();
+
+        // A fork that never execs still names its parent to its own children.
+        let mut fork = raw_process_event(PROCESS_EVENT_FORK, 5001, "");
+        fork.parent_pid = 5000;
+        fork.parent_process_start_time = 10;
+        fork.process_start_time = 20;
+        assert!(host
+            .canonicalize(build_process_event(&fork).unwrap())
+            .is_none());
+
+        for (pid, start) in [(5000, 10), (5001, 20)] {
+            let mut child = raw_process_event(PROCESS_EVENT_EXEC, 5002, "/usr/bin/id");
+            child.exec_path = fixed("/bin/id");
+            child.parent_pid = pid;
+            child.parent_process_start_time = start;
+            child.process_start_time = 30;
+            let event = normalizer
+                .normalize(&build_process_event(&child).unwrap())
+                .unwrap();
+            assert_eq!(event.get_field("ParentImage"), Some("memfd:payload"));
+            assert_eq!(event.get_field("ParentExecPath"), Some("/proc/self/fd/3"));
+            assert_eq!(event.get_field("ExecPath"), Some("/bin/id"));
         }
     }
 

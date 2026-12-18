@@ -114,8 +114,34 @@ pub struct ExecMetadata {
     /// `execve` or `execveat`: the entry point that staged the argv snapshot.
     #[serde(rename = "ExecSyscall", skip_serializing_if = "Option::is_none")]
     pub exec_syscall: Option<String>,
+    /// The path as invoked, Linux only: the `execve` argument, or `/dev/fd/N`
+    /// for a descriptor exec. `Image` is the file it led to.
+    #[serde(rename = "ExecPath", skip_serializing_if = "Option::is_none")]
+    pub exec_path: Option<String>,
+    #[serde(rename = "ParentExecPath", skip_serializing_if = "Option::is_none")]
+    pub parent_exec_path: Option<String>,
+    #[serde(flatten, default)]
+    pub exec_file: ExecFileMetadata,
     #[serde(skip)]
     pub(crate) file_identity: Option<crate::utils::file_identity::FileIdentity>,
+}
+
+/// Attributes of the executed file, measured on its inode at exec, Linux only.
+/// Absent means the kernel read was unavailable, not false.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecFileMetadata {
+    /// An anonymous `memfd_create` file.
+    #[serde(rename = "ExecMemfd", skip_serializing_if = "Option::is_none")]
+    pub memfd: Option<bool>,
+    /// No name on any filesystem: a memfd, a deleted binary, or `O_TMPFILE`.
+    #[serde(rename = "ExecUnlinked", skip_serializing_if = "Option::is_none")]
+    pub unlinked: Option<bool>,
+    /// The set-user-ID mode bit.
+    #[serde(rename = "ExecSuid", skip_serializing_if = "Option::is_none")]
+    pub suid: Option<bool>,
+    /// The set-group-ID mode bit.
+    #[serde(rename = "ExecSgid", skip_serializing_if = "Option::is_none")]
+    pub sgid: Option<bool>,
 }
 
 /// Linux kernel process identity measured at the event, when available.
@@ -233,8 +259,9 @@ pub struct ProcessCreationFields {
     #[serde(rename = "Image", skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
 
-    /// Legacy Sysmon compatibility marker: `execve` for the kernel filename,
-    /// or `proc` in older recordings. General fidelity lives on the event.
+    /// Where `Image` came from on Linux: `exe_file` for the executed file
+    /// resolved in the kernel, `execve` for the invoked path it falls back to,
+    /// or `proc` for a relative invoked path resolved through `/proc`.
     #[serde(rename = "ImageSource", skip_serializing_if = "Option::is_none")]
     pub image_source: Option<String>,
     /// True when the sensor had to cut the end off `Image`.

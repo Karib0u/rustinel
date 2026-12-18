@@ -151,10 +151,10 @@ A file create, modify, delete, or rename stands for `SYSCALL` and `PATH`.
 | `type` | The record types of the event. A rule value matches when it equals any of them. |
 | `SYSCALL` | `execve` or `execveat` on an exec, taken from the argv snapshot at syscall entry. |
 | `a0` to `a7` | The captured argv entries of an `EXECVE` record, with their boundaries kept. |
-| `exe` | The executable path of the process. |
+| `exe` | The file the kernel executed, as in `Image`. |
 | `comm` | The short task name. |
 | `euid` | The effective user ID. |
-| `name` | The executed path, or the file path of a file event. A rename carries its source and target. |
+| `name` | The path as invoked, as in `ExecPath`, or the file path of a file event. A rename carries its source and target. |
 | `nametype` | `CREATE`, `DELETE`, or `NORMAL` for a file event. A rename carries `DELETE` and `CREATE`. |
 
 `a0` to `a7` are argv entries, never raw syscall arguments, and are never split out of `CommandLine`.
@@ -177,7 +177,7 @@ Rustinel maps those names to canonical event accessors after collection, so sens
 | Process creation | `GrandparentImage`, `GrandparentCommandLine`, `AncestorImages` |
 | Process, Windows only | `OriginalFileName`, `Product`, `Description`, `Company`, `FileVersion`, `Hashes`, `Imphash` |
 | Image load, Windows only | `ImageLoaded`, `Image`, `ProcessId`, `OriginalFileName`, `Product`, `Description`, `Company`, `FileVersion`, `Hashes`, `Imphash`, `Signed`, `Signature`, `SignatureStatus` |
-| Process, Linux only | `ImageTruncated`, `CgroupId`, `CgroupPath`, `ContainerId`, `ContainerRuntime` |
+| Process, Linux only | `ExecPath`, `ParentExecPath`, `ExecMemfd`, `ExecUnlinked`, `ExecSuid`, `ExecSgid`, `ImageSource`, `ImageTruncated`, `CgroupId`, `CgroupPath`, `ContainerId`, `ContainerRuntime` |
 | Process, macOS only | `PreExecImage`, `Script`, `Signed`, `SignatureStatus`, `SigningId`, `TeamId`, `CdHash`, `CodeSigningFlags`, `IsPlatformBinary` |
 | Network | `DestinationIp`, `DestinationPort`, `DestinationHostname`, `SourceIp`, `SourcePort`, `Protocol`, `Initiated` |
 | File | `TargetFilename`, `SourceFilename` (rename), `Image`, `ProcessId`, `User`, `PathTruncated` |
@@ -202,8 +202,7 @@ Things that differ from Sysmon:
   Linux drops names its DNS parser rejects, such as a label over 63 bytes, and a name cut off by the capture (`QueryTruncated` is `true`) carries no derived field.
 - **`Initiated`** is `'true'` for outgoing and `'false'` for accepted connections, on Windows and Linux.
   On Linux, accepted connections and `SourceIp`, `SourcePort`, and `Protocol` need kernel BTF; without it only outgoing connections are seen. macOS cannot tell the direction, so the field is absent there and matches neither value.
-- **Linux `Image`** is the path passed to `execve()`.
-  It may be relative, and is cut at 255 bytes, in which case `ImageTruncated` is `true`.
+- **Linux `Image`** is the file the kernel executed, and `ExecPath` is the path it was invoked with, see [Linux process fields](linux-process-fields.md).
 - **Linux `CommandLine`** is cut at 512 bytes, 32 arguments, or 127 bytes per argument.
 - **Linux file paths** are cut at 511 bytes.
   `PathTruncated` names the side that was cut (`target`, `source`, or both).
@@ -213,7 +212,7 @@ Things that differ from Sysmon:
   Namespace membership alone does not identify a container: `nsenter` without a cgroup change keeps the caller's cgroup attribution.
   A host process has `CgroupPath` and no `ContainerId`.
   An event without `CgroupPath` is unresolved, not a host process, so select host processes with `CgroupPath|exists: true` and exclude `ContainerId|exists: true`.
-- **`ParentImage` and `ParentCommandLine`** on Linux and macOS come from Rustinel's process cache.
+- **`ParentImage`, `ParentExecPath`, and `ParentCommandLine`** on Linux and macOS come from Rustinel's process cache.
   They are absent when Rustinel never saw the parent or has evicted it.
 - **`Hashes` and `Imphash`** are computed by Rustinel from the image file, not by the kernel, and rules on them run in a [deferred pass](detection.md#deferred-pass).
   `Hashes` lists only the algorithms loaded rules name, in Sysmon's order.

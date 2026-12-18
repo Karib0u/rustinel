@@ -225,8 +225,8 @@ The agent writes a [heartbeat file](agent-health.md#heartbeat) and [`agent::life
 | `edr.security` | Windows | The full decoded Security event, with Windows field names. Identity, address, process, and service values are also copied to ECS fields |
 | `edr.auth_log` | Linux | The full [authentication record](linux-auth-log.md), with its Sigma field names. User, address, process, and service values are also copied to ECS fields. `user.name` is the person acting for sudo and su, and the account logged into otherwise |
 | `edr.process.windows_metadata` | Windows | Where the command line came from, the raw SID, and the session ID |
-| `edr.process.image_source` | Linux | `execve`: the path as passed to `execve()` |
-| `edr.process.image_truncated` | Linux | `true` when the executable path was cut |
+| `edr.process.image_source`, `edr.process.image_truncated` | Linux | Where `process.executable` came from. `exe_file`: the executed file, resolved in the kernel. `execve`: the path as invoked, when it could not be resolved, with `image_truncated` set to `true` if it was cut. `proc`: a relative invoked path completed from `/proc` |
+| `edr.process.exec_path`, `edr.process.parent.exec_path`, `edr.process.exec_flags.*` | Linux | The path the process, or its parent, was invoked with, and the `memfd`, `unlinked`, `suid`, and `sgid` attributes of the executed file. See [Linux process fields](linux-process-fields.md) |
 | `edr.file.path_truncated` | Linux | Which side of a file path was cut |
 | `edr.dns.query_truncated` | Linux | `true` when the DNS message was cut short and the name ends where the capture did |
 | `edr.process.real_user_id`, `edr.process.real_group_id` | Linux | Real credentials |

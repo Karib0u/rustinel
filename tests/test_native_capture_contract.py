@@ -31,23 +31,52 @@ class LinuxContractTests(unittest.TestCase):
             "absolute": (101, self.image, self.root),
             "relative": (102, self.image, self.cwd),
             "fork": (103, 104, Path(contract.sys.executable).resolve()),
+            "executed": {
+                "memfd": (105, "memfd:x", "/proc/self/fd/3"),
+                "unlinked": (106, "/tmp/removed", "/proc/self/fd/4"),
+                "script": (107, "/usr/bin/dash", "/tmp/probe.sh"),
+            },
         }
         self.events = [
-            self.event(101, Image=str(self.image), CurrentDirectory=str(self.root)),
-            self.event(102, Image="./sleep", CurrentDirectory=str(self.cwd)),
+            self.event(
+                101,
+                Image=str(self.image),
+                ExecPath=str(self.image),
+                CurrentDirectory=str(self.root),
+            ),
+            self.event(
+                102, Image=str(self.image), ExecPath="./sleep", CurrentDirectory=str(self.cwd)
+            ),
             self.event(103, ParentProcessId="104", ParentImage=str(self.expected["fork"][2])),
         ]
+        for name, (pid, image, exec_path) in self.expected["executed"].items():
+            self.events.append(
+                self.event(
+                    pid,
+                    Image=image,
+                    ImageSource="exe_file",
+                    ExecPath=exec_path,
+                    ExecMemfd=name == "memfd",
+                    ExecUnlinked=name != "script",
+                )
+            )
 
     @staticmethod
     def event(pid, **fields):
         return {"category": "Process", "fields": {"ProcessId": str(pid), **fields}}
 
-    def test_relative_image_resolves_from_child_directory(self):
+    def test_resolved_images_and_invoked_paths_pass(self):
         contract.assert_linux(self.events, self.expected)
 
-    def test_enriched_absolute_image_is_also_valid(self):
-        self.events[1]["fields"]["Image"] = str(self.image)
-        contract.assert_linux(self.events, self.expected)
+    def test_invoked_path_in_image_is_rejected(self):
+        self.events[1]["fields"]["Image"] = "./sleep"
+        with self.assertRaises(AssertionError):
+            contract.assert_linux(self.events, self.expected)
+
+    def test_descriptor_path_in_image_is_rejected(self):
+        self.events[3]["fields"]["Image"] = "/proc/self/fd/3"
+        with self.assertRaises(AssertionError):
+            contract.assert_linux(self.events, self.expected)
 
     def test_wrong_image_is_rejected(self):
         other = self.cwd / "other"

@@ -1049,6 +1049,34 @@ detection:
     }
 
     #[test]
+    fn auditd_exe_is_the_executed_file_and_name_the_invoked_path() {
+        let engine = engine_with_rule(
+            Platform::Linux,
+            r#"title: Script Run From Tmp
+logsource:
+  product: linux
+  service: auditd
+detection:
+  selection:
+    type: PATH
+    name|startswith: /tmp/
+    exe|endswith: /bash
+  condition: selection
+"#,
+        );
+        let mut event = process_event(Platform::Linux, "/usr/bin/bash", "/tmp/x.sh");
+        // Recordings made before `ExecPath` carry only the image.
+        assert!(engine.check_event(&event).is_empty());
+        if let EventFields::ProcessCreation(fields) = &mut event.fields {
+            fields.exec = Some(Box::new(crate::models::ExecMetadata {
+                exec_path: Some("/tmp/x.sh".to_string()),
+                ..Default::default()
+            }));
+        }
+        assert_eq!(engine.check_event(&event).len(), 1);
+    }
+
+    #[test]
     fn auditd_exe_selects_exec_and_file_processes() {
         let engine = engine_with_rule(
             Platform::Linux,

@@ -21,6 +21,8 @@ fn epoch_secs(time: SystemTime) -> u64 {
 pub struct ProcessMetadata {
     pub provenance: crate::models::Provenance,
     pub image_name: String,
+    /// Path as invoked, when the sensor reports it apart from the image.
+    pub exec_path: Option<String>,
     pub command_line: Option<String>,
     pub user: Option<String>,
     /// Platform-native process execution identity paired with the PID.
@@ -31,6 +33,8 @@ pub struct ProcessMetadata {
     pub parent_start_time: Option<NonZeroU64>,
     /// Parent process image name (enriched at creation time)
     pub parent_image: Option<String>,
+    /// Parent process invoked path (enriched at creation time)
+    pub parent_exec_path: Option<String>,
     /// Parent process command line (enriched at creation time)
     pub parent_command_line: Option<String>,
     /// PE metadata: Original filename from version info
@@ -161,12 +165,14 @@ impl ProcessCache {
             ProcessMetadata {
                 provenance,
                 image_name: image,
+                exec_path: None,
                 command_line: cmd,
                 user,
                 creation_time,
                 parent_pid,
                 parent_start_time: None,
                 parent_image,
+                parent_exec_path: None,
                 parent_command_line,
                 original_filename,
                 product,
@@ -229,9 +235,13 @@ impl ProcessCache {
         };
 
         let parent_image = parent.image_name.clone();
+        let parent_exec_path = parent.exec_path.clone();
         let parent_command_line = parent.command_line.clone();
         let mut provenance = parent.provenance.clone();
         provenance.mark_derived("Image");
+        if parent.exec_path.is_some() {
+            provenance.mark_derived("ExecPath");
+        }
         if parent.command_line.is_some() {
             provenance.mark_derived("CommandLine");
         }
@@ -243,6 +253,7 @@ impl ProcessCache {
                 parent_pid: Some(parent_pid),
                 parent_start_time: NonZeroU64::new(parent_creation_time),
                 parent_image: Some(parent_image),
+                parent_exec_path,
                 parent_command_line,
                 provenance,
                 ..parent

@@ -128,6 +128,8 @@ fn fork_event(pid: u32) -> rustinel::sensor::RawEvent {
                 exec_syscall: None,
                 image_source: None,
                 image_truncated: None,
+                exec_path: None,
+                exec_file: None,
             })),
         }),
     }

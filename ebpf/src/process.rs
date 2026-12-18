@@ -5,6 +5,10 @@
 //! `sched_process_fork` records parentage before reparenting can occur, and
 //! `sched_process_exit` emits cache-maintenance stop events from the same ring.
 //!
+//! The exec tracepoint only carries the path the caller passed to `execve`,
+//! which can be a script, a symlink, or `/proc/self/fd/N`. The file the kernel
+//! actually executed is resolved by [`crate::exec_file`]; both are emitted.
+//!
 //! Command lines are captured in the kernel rather than read from
 //! `/proc/<pid>/cmdline`, which a short-lived process can outrun. The argv
 //! vector only exists in userspace memory while `execve` is still running, so
@@ -41,8 +45,8 @@ use aya_ebpf::{
 };
 
 use crate::events::{
-    event_metadata, ProcessEvent, ARGV_CAPACITY, EXEC_SYSCALL_EXECVE, EXEC_SYSCALL_EXECVEAT,
-    PROCESS_IMAGE_CAPACITY,
+    event_metadata, ProcessEvent, ARGV_CAPACITY, EXEC_PATH_CAPACITY, EXEC_SYSCALL_EXECVE,
+    EXEC_SYSCALL_EXECVEAT, PROCESS_IMAGE_CAPACITY,
 };
 use crate::telemetry::{record_map_full, record_ring_full, record_submitted, PROCESS_FAMILY};
 
@@ -87,10 +91,10 @@ unsafe fn tracepoint_offset(value: *const u32) -> usize {
 
 /// Ring buffer shared with the userspace loader for process events.
 ///
-/// The 944-byte event leaves room for more than 2,200 queued events, including
-/// the measured 1,600-event burst that motivated the image-path fallback.
+/// The 1464-byte event leaves room for more than 2,800 queued events, including
+/// the measured 1,600-event burst that sized this buffer.
 #[map]
-pub static PROCESS_RING: RingBuf = RingBuf::with_byte_size(2 * 1024 * 1024, 0);
+pub static PROCESS_RING: RingBuf = RingBuf::with_byte_size(4 * 1024 * 1024, 0);
 
 /// Current execution identity by thread-group ID.
 #[map]
@@ -285,15 +289,7 @@ unsafe fn try_handle_exec(ctx: &TracePointContext) -> Result<u32, i64> {
     let str_len = (data_loc >> 16) as usize;
     let fname_ptr = (ctx.as_ptr() as usize + str_offset) as *const u8;
 
-    // Read comm and image into local buffers, then copy into ring-buffer entry.
-    // Keep buffers small enough to stay within the 512-byte BPF stack limit —
-    // `args` is copied straight from map memory for the same reason.
     let comm = bpf_get_current_comm().unwrap_or([0u8; 16]);
-    let mut image = [0u8; PROCESS_IMAGE_CAPACITY];
-
-    // Read null-terminated executable path from kernel tracepoint data.
-    // Ignore errors — an empty image is still a useful process event.
-    let _ = bpf_probe_read_kernel_str_bytes(fname_ptr, &mut image);
 
     let (event_time_ns, source_seq) = event_metadata();
     let process_start_time = if PROCESS_START_TIMES.insert(&pid, &event_time_ns, 0).is_ok() {
@@ -319,8 +315,13 @@ unsafe fn try_handle_exec(ctx: &TracePointContext) -> Result<u32, i64> {
     crate::task_identity::capture(core::ptr::addr_of_mut!((*event).identity));
     attach_fork_relationship(event, pid);
     (*event).comm = comm;
-    (*event).image = image;
-    (*event).image_truncated = (str_len > image.len()) as u8;
+    // Both paths are written straight into the ring entry: they do not fit the
+    // 512-byte BPF stack. A failed read leaves an empty path, and the event is
+    // still useful.
+    (*event).exec_path = [0u8; EXEC_PATH_CAPACITY];
+    let _ = bpf_probe_read_kernel_str_bytes(fname_ptr, &mut (*event).exec_path);
+    (*event).exec_path_truncated = (str_len > EXEC_PATH_CAPACITY) as u8;
+    crate::exec_file::capture(event);
     (*event).exec_syscall = 0;
 
     attach_pending_argv(event, old_pid);
@@ -428,10 +429,13 @@ unsafe fn try_handle_fork(ctx: &TracePointContext) -> Result<u32, i64> {
     (*event).creator_tgid = relationship.creator_tgid;
     (*event).comm = bpf_get_current_comm().unwrap_or([0u8; 16]);
     (*event).image = [0u8; PROCESS_IMAGE_CAPACITY];
+    (*event).exec_path = [0u8; EXEC_PATH_CAPACITY];
+    (*event).exec_flags = 0;
+    (*event)._pad = 0;
     (*event).args_len = 0;
     (*event).args_count = 0;
     (*event).args_truncated = 0;
-    (*event).image_truncated = 0;
+    (*event).exec_path_truncated = 0;
     (*event).parent_pid_derived = relationship.parent_pid_derived;
     (*event).exec_syscall = 0;
 
@@ -632,10 +636,13 @@ unsafe fn try_handle_exit(_ctx: &TracePointContext) -> Result<u32, i64> {
     (*event).creator_tgid = 0;
     (*event).comm = comm;
     (*event).image = [0u8; PROCESS_IMAGE_CAPACITY];
+    (*event).exec_path = [0u8; EXEC_PATH_CAPACITY];
+    (*event).exec_flags = 0;
+    (*event)._pad = 0;
     (*event).args_len = 0;
     (*event).args_count = 0;
     (*event).args_truncated = 0;
-    (*event).image_truncated = 0;
+    (*event).exec_path_truncated = 0;
     (*event).parent_pid_derived = 0;
     (*event).exec_syscall = 0;
 
