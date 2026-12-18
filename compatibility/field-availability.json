@@ -19228,6 +19228,71 @@
       "action": "start",
       "provider": "ebpf",
       "source": "execve tracepoints",
+      "field": "ExecPath",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the exec tracepoint supplied the invoked path"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "process_creation",
+      "event_id": 1,
+      "action": "start",
+      "provider": "ebpf",
+      "source": "execve tracepoints",
+      "field": "ExecMemfd",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "runtime BTF resolves the executed file and the kernel read succeeds"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "process_creation",
+      "event_id": 1,
+      "action": "start",
+      "provider": "ebpf",
+      "source": "execve tracepoints",
+      "field": "ExecUnlinked",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "runtime BTF resolves the executed file and the kernel read succeeds"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "process_creation",
+      "event_id": 1,
+      "action": "start",
+      "provider": "ebpf",
+      "source": "execve tracepoints",
+      "field": "ExecSuid",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "runtime BTF resolves the executed file and the kernel read succeeds"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "process_creation",
+      "event_id": 1,
+      "action": "start",
+      "provider": "ebpf",
+      "source": "execve tracepoints",
+      "field": "ExecSgid",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "runtime BTF resolves the executed file and the kernel read succeeds"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "process_creation",
+      "event_id": 1,
+      "action": "start",
+      "provider": "ebpf",
+      "source": "execve tracepoints",
       "field": "ProcessId",
       "since": null,
       "availability": "always"
@@ -19384,7 +19449,7 @@
       "field": "ImageTruncated",
       "since": "1.6.0",
       "availability": "conditional",
-      "reason": "the raw exec filename exceeded the kernel capture buffer"
+      "reason": "Image fell back to the invoked path and that path exceeded the kernel capture buffer"
     },
     {
       "view": "sysmon",
@@ -19424,6 +19489,19 @@
       "since": null,
       "availability": "conditional",
       "reason": "measured at fork or available from process state"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "process_creation",
+      "event_id": 1,
+      "action": "start",
+      "provider": "ebpf",
+      "source": "execve tracepoints",
+      "field": "ParentExecPath",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the parent's exec was observed, or it was forked from a process whose exec was"
     },
     {
       "view": "sysmon",

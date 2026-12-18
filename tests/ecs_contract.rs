@@ -52,8 +52,43 @@ fn alert(category: EventCategory, event_id: u16, opcode: u8, fields: EventFields
 }
 
 #[test]
+fn linux_executed_file_maps_to_ecs_beside_the_invoked_path() {
+    let fixture = TestNormalizer::new();
+    let mut event = process_start_event(Platform::Linux);
+    let RawPayload::Process(fields) = &mut event.payload else {
+        panic!("expected process payload");
+    };
+    fields.image = Some("memfd:payload".to_string());
+    let rustinel::sensor::RawProcessPlatform::Linux(platform) = fields.platform.as_mut() else {
+        panic!("expected Linux process facts");
+    };
+    platform.image_source = Some("exe_file".to_string());
+    platform.exec_path = Some("/proc/self/fd/3".to_string());
+    platform.exec_file = Some(rustinel::sensor::ExecutedFileFlags {
+        memfd: true,
+        unlinked: true,
+        ..Default::default()
+    });
+
+    let normalized = fixture
+        .normalizer
+        .normalize(&event)
+        .expect("normalize Linux process start");
+    let mut alert = alert(EventCategory::Process, 1, 1, normalized.fields);
+    alert.event.platform = Platform::Linux;
+    alert.event.provider = "ebpf".to_string();
+    let json = ecs_json(&alert);
+    assert_ecs_field_eq(&json, "process.executable", "memfd:payload");
+    assert_ecs_field_eq(&json, "edr.process.exec_path", "/proc/self/fd/3");
+    assert_ecs_field_eq(&json, "edr.process.exec_flags.memfd", true);
+    assert_ecs_field_eq(&json, "edr.process.exec_flags.unlinked", true);
+    assert_ecs_field_eq(&json, "edr.process.exec_flags.suid", false);
+    assert_ecs_field_eq(&json, "edr.process.exec_flags.sgid", false);
+}
+
+#[test]
 fn linux_process_image_source_survives_normalization_and_maps_to_ecs() {
-    for source in ["proc", "execve"] {
+    for source in ["proc", "execve", "exe_file"] {
         let fixture = TestNormalizer::new();
         let mut event = process_start_event(Platform::Linux);
         let RawPayload::Process(fields) = &mut event.payload else {

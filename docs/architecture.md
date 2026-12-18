@@ -99,9 +99,9 @@ Test modules are not part of the graph.
    YARA memory scanning remains a separate worker by design: it reads a live process keyed by process identity, after a delay, under one budget shared across regions.
    Artifact selection checks loaded consumers before querying a Linux process.
    Linux binaries, including descriptor-path, memfd, and deleted executables, resolve through `/proc/<pid>/exe`, with an executable identity captured before queueing and process lifetime checks around the open.
-   Scripts resolve through `/proc/<pid>/root` for absolute paths or `/proc/<pid>/cwd` for relative paths, so scanning reads the script rather than its interpreter.
-   Script and symlink path traversal runs in an isolated I/O slot under the artifact deadline, never on admission.
-   Without a sensor-provided script identity, that worker captures the file identity before the read.
+   When the exec probe could not resolve the executed file, `Image` is the invoked path, which can name a script or a symlink.
+   Such a path resolves through `/proc/<pid>/root` when absolute or `/proc/<pid>/cwd` when relative, in an isolated I/O slot under the artifact deadline, never on admission.
+   Without a sensor-provided identity, that worker captures the file identity before the read.
    These paths use `openat2` with `RESOLVE_IN_ROOT` to keep absolute symlinks inside the process root.
    Ordinary process images keep their original path for allowlisting and alerts.
    If the process is unavailable, a pathname fallback requires a sensor-confirmed match with the agent's mount namespace.
@@ -177,6 +177,8 @@ eBPF programs attach to tracepoints for exec, exit, fork, file syscalls, and DNS
 File syscall tracepoints remain the event source; optional BTF-planned probes add inode and device identity without changing path or completion semantics.
 Hook availability and struct offsets are discovered at startup from tracefs and BTF; nothing depends on the build machine's kernel.
 A missing hook degrades only its feature.
+The exec probe reads `current->mm->exe_file` and rebuilds its path by walking dentries and mounts up to the root of the mount namespace, with a bounded number of steps.
+The walk yields a complete path or nothing, and userspace falls back to the path the tracepoint carried, which is also emitted as `ExecPath`.
 `CurrentDirectory` is read from `/proc/<pid>/cwd` after the event leaves the ring reader, and kept only when the BTF process identity still matches the live process.
 The loader refuses an object whose event ABI does not match.
 

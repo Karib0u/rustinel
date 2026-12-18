@@ -128,16 +128,23 @@ Fields each platform never fills are listed in [Field availability](field-availa
   If it cannot, for example at the open-file limit, `doctor` reports the hook as `(per-CPU)` under `linux_ebpf_file_capability` and file events made on the uncovered CPUs are missed.
   CPUs brought online after startup are not covered until Rustinel restarts.
 - **Long values are cut.**
-  `Image` at 255 bytes, `CommandLine` at 512 bytes, 32 arguments, or 127 bytes per argument, and file paths at 511 bytes.
+  `ExecPath` at 255 bytes, `CommandLine` at 512 bytes, 32 arguments, or 127 bytes per argument, and file paths at 511 bytes.
   Cutting removes the end, which is what `|endswith` and extension indicators match, see [Fields](sigma.md#fields).
-- **`Image` is the path given to `execve()`**, so it can be relative.
-  A process that rewrites its own arguments reports the originals.
+- **`Image` can fall back to the invoked path.**
+  Rustinel resolves the executed file in the kernel, which needs BTF, a path of at most 511 bytes and about 60 directories, and a file that is still reachable from a mount namespace.
+  Otherwise `Image` is the path given to `execve()`, which can be relative, and `ImageSource` is `execve`.
+- **Silent: a rule on a script or symlink path in `Image` does not match.**
+  `Image` is the interpreter or the symlink target, so match those paths with [`ExecPath`](linux-process-fields.md).
+- **Silent: running a script does not scan the script.**
+  YARA and hash indicators check the executed file, which is the interpreter.
+  A script is scanned when it is [written](detection.md#yara), and path indicators still match it through `ExecPath`.
+- **A process that rewrites its own arguments reports the originals.**
 - **Process artifact scans need a readable process context.**
   YARA file and hash IOC scans can miss a container process that exits before resolution or whose `/proc` entries cannot be read.
   Artifact resolver failures are counted in [doctor](doctor.md).
-- **Scripts need a file snapshot.**
-  Without a sensor-provided file identity, the artifact worker measures script identity when it resolves the path.
-  A script changed before this snapshot can be scanned as its later version.
+- **Fallback paths need a file snapshot.**
+  When `Image` fell back to a script or symlink path, the artifact worker measures file identity when it resolves that path.
+  A file changed before this snapshot can be scanned as its later version.
   A removed file or a change after the snapshot can prevent scanning.
 - **Relative scripts use the process's live working directory.**
   A changed directory can prevent scanning the original script.

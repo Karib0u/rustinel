@@ -195,6 +195,42 @@ pub struct EcsAlert {
         skip_serializing_if = "Option::is_none"
     )]
     pub edr_process_image_truncated: Option<bool>,
+    /// Path as invoked, when `process.executable` is the file it led to.
+    #[serde(
+        rename = "edr.process.exec_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edr_process_exec_path: Option<String>,
+    /// Path the parent process was invoked with.
+    #[serde(
+        rename = "edr.process.parent.exec_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edr_process_parent_exec_path: Option<String>,
+    /// The executed file is an anonymous memfd.
+    #[serde(
+        rename = "edr.process.exec_flags.memfd",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edr_process_exec_flags_memfd: Option<bool>,
+    /// The executed file has no name on any filesystem.
+    #[serde(
+        rename = "edr.process.exec_flags.unlinked",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edr_process_exec_flags_unlinked: Option<bool>,
+    /// The executed file has the set-user-ID mode bit.
+    #[serde(
+        rename = "edr.process.exec_flags.suid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edr_process_exec_flags_suid: Option<bool>,
+    /// The executed file has the set-group-ID mode bit.
+    #[serde(
+        rename = "edr.process.exec_flags.sgid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edr_process_exec_flags_sgid: Option<bool>,
 
     /// Kernel cgroup identifier measured for a Linux process exec.
     #[serde(
@@ -840,6 +876,12 @@ impl EcsAlert {
         }
         if ecs.process_parent_command_line.is_none() {
             ecs.process_parent_command_line = context.parent_command_line.clone();
+        }
+        if ecs.edr_process_exec_path.is_none() {
+            ecs.edr_process_exec_path = context.exec_path.clone();
+        }
+        if ecs.edr_process_parent_exec_path.is_none() {
+            ecs.edr_process_parent_exec_path = context.parent_exec_path.clone();
         }
         if ecs.process_parent_pid.is_none() {
             ecs.process_parent_pid = parse_u64(&context.parent_process_id);

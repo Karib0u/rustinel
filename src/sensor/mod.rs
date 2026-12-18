@@ -29,8 +29,9 @@ mod windows_thread;
 pub use crate::models::event_actions::{self, SensorNormalization};
 pub use crate::vocab::{Platform, ProcessStartKey, SensorAction};
 pub use process::{
-    RawLinuxProcess, RawLinuxProcessIdentity, RawMacOsExec, RawMacOsProcess, RawProcessEvent,
-    RawProcessPlatform, RawUserId, RawWindowsProcess,
+    ExecutedFileFlags, RawLinuxProcess, RawLinuxProcessIdentity, RawMacOsExec, RawMacOsProcess,
+    RawProcessEvent, RawProcessPlatform, RawUserId, RawWindowsProcess, IMAGE_SOURCE_EXECVE,
+    IMAGE_SOURCE_EXE_FILE,
 };
 
 use std::time::SystemTime;

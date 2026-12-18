@@ -61,7 +61,7 @@ pub type Observables<'a> = SmallVec<[Observable<'a>; 8]>;
 ///
 /// | Event | Observables |
 /// | --- | --- |
-/// | Process | `Image`, `ParentImage`, `TargetImage`; paths, hosts, and IPs in `CommandLine` operands |
+/// | Process | `Image`, `ParentImage`, `ExecPath`, `ParentExecPath`, `TargetImage`; paths, hosts, and IPs in `CommandLine` operands |
 /// | Process access | `SourceImage`, `TargetImage` |
 /// | File | `TargetFilename`, `SourceFilename` |
 /// | Registry | Absolute paths, hosts, and IPs in `Details` |
@@ -86,6 +86,16 @@ pub fn extract(event: &NormalizedEvent) -> Observables<'_> {
         EventFields::ProcessCreation(f) => {
             push_path(&mut out, f.image.as_deref());
             push_path(&mut out, f.parent_image.as_deref());
+            // The image of a script is its interpreter, so the script itself is
+            // only offered through the path it was invoked with.
+            if let Some(exec) = &f.exec {
+                for (invoked, image) in [
+                    (&exec.exec_path, &f.image),
+                    (&exec.parent_exec_path, &f.parent_image),
+                ] {
+                    push_path(&mut out, invoked.as_deref().filter(|_| invoked != image));
+                }
+            }
             push_path(&mut out, f.target_image.as_deref());
             if let Some(command_line) = f.command_line.as_deref() {
                 let kind = Text::CommandLine {
@@ -284,6 +294,31 @@ mod tests {
                 "path:/usr/bin/chmod",
                 "path:/usr/bin/bash",
                 "path:/tmp/malware"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_script_is_offered_through_the_path_it_was_invoked_with() {
+        let mut fields = process_fields("/usr/bin/bash", "/tmp/dropper.sh", None);
+        fields.exec = Some(Box::new(crate::models::ExecMetadata {
+            exec_path: Some("/tmp/dropper.sh".into()),
+            // The same path twice is one observable.
+            parent_exec_path: Some("/usr/bin/bash".into()),
+            ..Default::default()
+        }));
+        fields.parent_image = Some("/usr/bin/bash".into());
+        let event = event(
+            Platform::Linux,
+            EventCategory::Process,
+            EventFields::ProcessCreation(fields),
+        );
+        assert_eq!(
+            rendered(&event),
+            [
+                "path:/usr/bin/bash",
+                "path:/usr/bin/bash",
+                "path:/tmp/dropper.sh"
             ]
         );
     }

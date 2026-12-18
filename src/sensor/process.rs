@@ -6,7 +6,8 @@
 //! the event.
 
 use crate::models::{
-    ExecMetadata, LinuxProcessIdentity, ProcessCreationFields, WindowsProcessMetadata,
+    ExecFileMetadata, ExecMetadata, LinuxProcessIdentity, ProcessCreationFields,
+    WindowsProcessMetadata,
 };
 
 /// Identity reported for the process subject.
@@ -44,6 +45,44 @@ pub struct RawLinuxProcessIdentity {
     pub kernel_start_boottime: Option<u64>,
 }
 
+/// `ImageSource` when `Image` is the executed file, resolved in the kernel.
+pub const IMAGE_SOURCE_EXE_FILE: &str = "exe_file";
+/// `ImageSource` when `Image` fell back to the path passed to `execve`.
+pub const IMAGE_SOURCE_EXECVE: &str = "execve";
+
+/// Attributes of the file the kernel executed, measured on its inode at exec.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExecutedFileFlags {
+    pub memfd: bool,
+    /// The file has no name on any filesystem: a memfd, a deleted binary, or
+    /// an `O_TMPFILE` file.
+    pub unlinked: bool,
+    pub suid: bool,
+    pub sgid: bool,
+}
+
+impl From<ExecutedFileFlags> for ExecFileMetadata {
+    fn from(flags: ExecutedFileFlags) -> Self {
+        Self {
+            memfd: Some(flags.memfd),
+            unlinked: Some(flags.unlinked),
+            suid: Some(flags.suid),
+            sgid: Some(flags.sgid),
+        }
+    }
+}
+
+impl ExecFileMetadata {
+    fn measured(&self) -> Option<ExecutedFileFlags> {
+        Some(ExecutedFileFlags {
+            memfd: self.memfd?,
+            unlinked: self.unlinked?,
+            suid: self.suid?,
+            sgid: self.sgid?,
+        })
+    }
+}
+
 /// Linux-only facts attached to a raw process event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawLinuxProcess {
@@ -52,6 +91,10 @@ pub struct RawLinuxProcess {
     pub cgroup_id: Option<u64>,
     pub image_source: Option<String>,
     pub image_truncated: Option<bool>,
+    /// The path as invoked. `image` is the file it led to.
+    pub exec_path: Option<String>,
+    /// `None` when the executed inode could not be read.
+    pub exec_file: Option<ExecutedFileFlags>,
     pub parent_process_id_derived: bool,
     /// Kernel argv snapshot with argument boundaries preserved. Empty when
     /// the kernel captured nothing.
@@ -182,12 +225,16 @@ impl RawProcessEvent {
                     source.cgroup_id.map(|value| value.to_string()),
                     (source.real_user_id.is_some()
                         || !source.argv.is_empty()
-                        || source.exec_syscall.is_some())
+                        || source.exec_syscall.is_some()
+                        || source.exec_path.is_some()
+                        || source.exec_file.is_some())
                     .then(|| {
                         Box::new(ExecMetadata {
                             real_user_id: source.real_user_id.map(|value| value.to_string()),
                             argv: (!source.argv.is_empty()).then(|| source.argv.clone()),
                             exec_syscall: source.exec_syscall.map(ToString::to_string),
+                            exec_path: source.exec_path.clone(),
+                            exec_file: source.exec_file.map(Into::into).unwrap_or_default(),
                             ..Default::default()
                         })
                     }),
@@ -232,6 +279,9 @@ impl RawProcessEvent {
                         is_platform_binary: metadata.is_platform_binary,
                         argv: None,
                         exec_syscall: None,
+                        exec_path: None,
+                        parent_exec_path: None,
+                        exec_file: Default::default(),
                         file_identity: metadata.file_identity.clone(),
                     })
                 }),
@@ -349,6 +399,14 @@ impl RawProcessEvent {
                         .and_then(|value| value.parse().ok()),
                     image_source: fields.image_source.clone(),
                     image_truncated: fields.image_truncated,
+                    exec_path: fields
+                        .exec
+                        .as_ref()
+                        .and_then(|metadata| metadata.exec_path.clone()),
+                    exec_file: fields
+                        .exec
+                        .as_ref()
+                        .and_then(|metadata| metadata.exec_file.measured()),
                     parent_process_id_derived: fields.parent_process_id_derived,
                     argv: fields
                         .exec

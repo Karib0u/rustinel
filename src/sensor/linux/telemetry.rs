@@ -299,6 +299,7 @@ fn linux_feature_is_active(feature: &LinuxEbpfFeatureSnapshot) -> bool {
     let attached = |hook: &str| feature.attached_hooks.iter().any(|value| value == hook);
     match feature.feature.as_str() {
         "process" => attached("handle_exec"),
+        "executed_image" => attached("runtime_btf"),
         "io_uring_activity" => attached("handle_io_uring_submit"),
         "ia32_file_activity" => attached("handle_ia32_file_exit"),
         "network" => {

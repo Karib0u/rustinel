@@ -54,6 +54,8 @@ fn process_event(pid: u32, start_time: u64, action: SensorAction) -> RawEvent {
                 cgroup_id: None,
                 image_source: Some("execve".to_string()),
                 image_truncated: None,
+                exec_path: None,
+                exec_file: None,
                 parent_process_id_derived: false,
                 argv: Vec::new(),
                 exec_syscall: None,

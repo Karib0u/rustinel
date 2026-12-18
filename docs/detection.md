@@ -90,7 +90,7 @@ Every indicator of a kind is matched against every value of that kind the event 
 | Hashes | Executables of new processes and qualifying written files (MD5, SHA1, or SHA256) |
 | IPs and CIDRs | `DestinationIp`, `SourceIp`, DNS `QueryResults`, and IPs in text fields |
 | Domains | `QueryName`, `DestinationHostname`, host names in DNS `QueryResults`, and host names in text fields |
-| Path regexes | `Image`, `ParentImage`, `TargetImage`, `TargetFilename`, rename `SourceFilename`, `ImageLoaded`, PowerShell `Path`, `ServiceFileName`, and paths in text fields |
+| Path regexes | `Image`, `ParentImage`, Linux `ExecPath` and `ParentExecPath`, `TargetImage`, `TargetFilename`, rename `SourceFilename`, `ImageLoaded`, PowerShell `Path`, `ServiceFileName`, and paths in text fields |
 
 The text fields are `CommandLine`, registry `Details`, PowerShell `ScriptBlockText`, WMI `Query`, and `ServiceFileName`.
 In them, a URL, `host:port`, or `user@host` yields its host, and an absolute path yields the path.

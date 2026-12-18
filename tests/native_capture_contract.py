@@ -124,6 +124,55 @@ def process_event(events, pid):
     return matches[-1]
 
 
+def spawn_descriptor(descriptor):
+    """Execute an open file through its descriptor path, which names no program."""
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.execv(f"/proc/self/fd/{descriptor}", ["sleep", "0"])
+        finally:
+            os._exit(127)
+    return pid
+
+
+def run_executed_file_cases(events_expected, root):
+    """Executions whose invoked path is not the file the kernel runs.
+
+    Only the exec matters: a multicall `sleep` may refuse the name it is given.
+    """
+    sleep = Path(shutil.which("sleep") or "/usr/bin/sleep").resolve()
+    memfd = os.memfd_create("rustinel-contract", 0)
+    os.write(memfd, sleep.read_bytes())
+
+    removed = root / "removed"
+    shutil.copy(sleep, removed)
+    removed.chmod(0o755)
+    unlinked = os.open(removed, os.O_RDONLY)
+    removed.unlink()
+
+    script = root / "probe.sh"
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    script.chmod(0o755)
+
+    children = {}
+    for name, descriptor, image in (
+        ("memfd", memfd, "memfd:rustinel-contract"),
+        ("unlinked", unlinked, str(removed)),
+    ):
+        os.set_inheritable(descriptor, True)
+        children[name] = (spawn_descriptor(descriptor), image, f"/proc/self/fd/{descriptor}")
+    process = subprocess.Popen([str(script)])
+    children["script"] = (process.pid, str(Path("/bin/sh").resolve()), str(script))
+    events_expected["executed"] = children
+
+    for name in ("memfd", "unlinked"):
+        _, status = os.waitpid(children[name][0], 0)
+        assert os.waitstatus_to_exitcode(status) != 127, f"{name} fixture did not exec"
+    assert process.wait(timeout=10) == 0, "script fixture failed"
+    os.close(memfd)
+    os.close(unlinked)
+
+
 def run_linux_cases(events_expected, root):
     # Keep the utility name: multicall coreutils can reject renamed invocations.
     sleep = Path(shutil.which("sleep") or "/usr/bin/sleep").absolute()
@@ -173,16 +222,25 @@ def assert_linux(events, expected):
         event = process_event(events, pid)
         fields = event["fields"]
         assert Path(fields["CurrentDirectory"]).resolve() == cwd, (name, event)
-        captured_image = Path(fields["Image"])
-        if not captured_image.is_absolute():
-            captured_image = cwd / captured_image
-        assert captured_image.resolve(strict=True) == image, (name, event)
+        # The executed file, already resolved: no symlink and no relative part.
+        assert fields["Image"] == str(image), (name, event)
+        assert (cwd / fields["ExecPath"]).resolve(strict=True) == image, (name, event)
+    assert process_event(events, expected["relative"][0])["fields"]["ExecPath"] == "./sleep"
 
     grandchild, worker, parent_image = expected["fork"]
     event = process_event(events, grandchild)
     fields = event["fields"]
     assert fields.get("ParentProcessId") == str(worker), event
     assert Path(fields["ParentImage"]).resolve() == parent_image, event
+
+    for name, (pid, image, exec_path) in expected["executed"].items():
+        event = process_event(events, pid)
+        fields = event["fields"]
+        assert fields["Image"] == image, (name, event)
+        assert fields["ImageSource"] == "exe_file", (name, event)
+        assert fields["ExecPath"] == exec_path, (name, event)
+        assert fields["ExecMemfd"] is (name == "memfd"), (name, event)
+        assert fields["ExecUnlinked"] is (name != "script"), (name, event)
 
 
 def run_windows_case(expected):
@@ -311,6 +369,7 @@ def main():
         try:
             if sys.platform == "linux":
                 run_linux_cases(expected, root)
+                run_executed_file_cases(expected, root)
             elif sys.platform == "darwin":
                 run_macos_cases(expected, root)
             else:

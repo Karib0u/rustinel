@@ -104,7 +104,7 @@ async fn live_container_context_reaches_sigma() {
             "nsenter",
             rule(
                 "Entered Docker Namespace",
-                "  selection:\n    Image|endswith: /sh\n    CommandLine|contains: issue148-nsenter\n    CgroupPath|exists: true\n  container:\n    ContainerId|exists: true\n  condition: selection and not container",
+                "  selection:\n    ExecPath|endswith: /sh\n    CommandLine|contains: issue148-nsenter\n    CgroupPath|exists: true\n  container:\n    ContainerId|exists: true\n  condition: selection and not container",
             ),
         ),
         (
@@ -221,7 +221,8 @@ async fn live_container_context_reaches_sigma() {
         };
         let event = event.into_normalized();
         // The docker CLI on the host carries the same markers in its argv.
-        let container_true = field(&event, "Image") == Some("/bin/true");
+        // The image's `true` is a busybox applet, so only the invoked path names it.
+        let container_true = field(&event, "ExecPath") == Some("/bin/true");
         let command_line = field(&event, "CommandLine").unwrap_or_default();
         if container_true && command_line.contains("issue148-burst") {
             burst_events.push(event.clone());

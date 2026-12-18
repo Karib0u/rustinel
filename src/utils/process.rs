@@ -27,6 +27,13 @@ pub(crate) fn is_memfd_image(image: &str) -> bool {
     image.starts_with("/memfd:") || image.starts_with("memfd:")
 }
 
+/// A memfd name as `/proc/<pid>/exe` spells it, without the deletion marker.
+/// The sensor reports `memfd:name`, the link `/memfd:name (deleted)`.
+pub(crate) fn memfd_link_name(image: &str) -> String {
+    let name = image.strip_suffix(" (deleted)").unwrap_or(image);
+    format!("/{}", name.trim_start_matches('/'))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: u32,
@@ -735,6 +742,10 @@ pub fn hash_command_line(command_line: &str) -> String {
 }
 
 fn same_process_image(expected: &str, current: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    if is_memfd_image(expected) && is_memfd_image(current) {
+        return memfd_link_name(expected) == memfd_link_name(current);
+    }
     if normalize_path_for_comparison(expected) == normalize_path_for_comparison(current) {
         return true;
     }
@@ -916,6 +927,20 @@ mod identity_tests {
             identity().matches(&current),
             Err("image changed from '/usr/bin/example' to '/usr/bin/other'".to_string())
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_memfd_matches_its_proc_link_and_no_other_memfd() {
+        let named = |image: &str| ProcessIdentity {
+            image: image.to_string(),
+            ..identity()
+        };
+        let sensor = named("memfd:payload");
+        assert!(sensor.matches(&named("/memfd:payload")).is_ok());
+        assert!(sensor.matches(&named("/memfd:payload (deleted)")).is_ok());
+        assert!(sensor.matches(&named("/memfd:other")).is_err());
+        assert!(sensor.matches(&named("/tmp/memfd:payload")).is_err());
     }
 
     #[test]

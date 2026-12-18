@@ -268,6 +268,8 @@ mod tests {
                 cgroup_id: None,
                 image_source: Some("execve".to_string()),
                 image_truncated: None,
+                exec_path: None,
+                exec_file: None,
                 parent_process_id_derived: false,
                 argv: Vec::new(),
                 exec_syscall: None,
@@ -454,13 +456,13 @@ fn enrich_linux_process(event: &mut RawEvent) {
     let RawPayload::Process(process) = &mut event.payload else {
         return;
     };
-    // Enrichment never uses the parent, and an absolute image from the sensor
+    // Enrichment never uses the parent, and a complete image from the sensor
     // needs no `exe` read to be resolved.
     let reads = ProcessReads {
         image: process
             .image
             .as_deref()
-            .is_some_and(|image| !std::path::Path::new(image).is_absolute()),
+            .is_some_and(|image| !linux_image_is_complete(process, image)),
         parent: false,
     };
     let Some(details) = query_process_details_with(process.process_id, reads) else {
@@ -472,6 +474,18 @@ fn enrich_linux_process(event: &mut RawEvent) {
         details,
         event.process_start_key,
     );
+}
+
+/// Whether the sensor's image needs no working directory to name a file: it is
+/// absolute, or it is the executed file itself. The latter covers a memfd,
+/// which has a name but no directory.
+#[cfg(target_os = "linux")]
+fn linux_image_is_complete(process: &crate::sensor::RawProcessEvent, image: &str) -> bool {
+    let crate::sensor::RawProcessPlatform::Linux(source) = process.platform.as_ref() else {
+        return false;
+    };
+    source.image_source.as_deref() == Some(crate::sensor::IMAGE_SOURCE_EXE_FILE)
+        || std::path::Path::new(image).is_absolute()
 }
 
 #[cfg(target_os = "linux")]
@@ -491,11 +505,12 @@ fn enrich_linux_process_from_details(
     let Some(raw_image) = process.image.as_deref() else {
         return;
     };
-    // A lean query skips `exe` for an absolute raw image, which then stands in
+    let complete = linux_image_is_complete(process, raw_image);
+    // A lean query skips `exe` for a complete raw image, which then stands in
     // for it: start time and command line still guard the identity.
     let current_image = match details.image.as_deref() {
         Some(image) => image,
-        None if Path::new(raw_image).is_absolute() => raw_image,
+        None if complete => raw_image,
         None => return,
     };
     let Some(expected_start) = source
@@ -509,7 +524,7 @@ fn enrich_linux_process_from_details(
         return;
     }
 
-    let expected_image = if Path::new(raw_image).is_absolute() {
+    let expected_image = if complete {
         PathBuf::from(raw_image)
     } else {
         let Some(cwd) = details.current_directory.as_deref() else {
@@ -541,7 +556,7 @@ fn enrich_linux_process_from_details(
         return;
     }
 
-    if !Path::new(raw_image).is_absolute() {
+    if !complete {
         process.image = Some(current.image);
         if let RawProcessPlatform::Linux(source) = process.platform.as_mut() {
             source.image_source = Some("proc".to_string());
@@ -788,6 +803,8 @@ mod canonicalization_tests {
                     cgroup_id: Some(99),
                     image_source: Some("execve".into()),
                     image_truncated: None,
+                    exec_path: None,
+                    exec_file: None,
                     parent_process_id_derived: false,
                     argv: Vec::new(),
                     exec_syscall: None,
@@ -865,6 +882,8 @@ mod canonicalization_tests {
                     cgroup_id: None,
                     image_source: image.map(|_| "execve".into()),
                     image_truncated: None,
+                    exec_path: None,
+                    exec_file: None,
                     parent_process_id_derived: false,
                     argv: Vec::new(),
                     exec_syscall: None,

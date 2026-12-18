@@ -41,11 +41,12 @@
 #![no_std]
 #![no_main]
 #![allow(internal_features)]
-#![feature(core_intrinsics)]
+#![feature(asm_experimental_arch, core_intrinsics)]
 
 pub mod activity;
 pub mod dns;
 pub mod events;
+pub mod exec_file;
 pub mod file;
 pub mod network;
 pub mod process;
@@ -54,7 +55,9 @@ pub mod task_identity;
 pub mod telemetry;
 
 // The ABI shared with the userspace loader lives in `rustinel-ebpf-common`.
-pub use rustinel_ebpf_common::{file_identity_abi, socket_tuple_abi, task_identity_abi};
+pub use rustinel_ebpf_common::{
+    exec_file_abi, file_identity_abi, socket_tuple_abi, task_identity_abi,
+};
 
 /// Ring-buffer and loader-global ABI implemented by this object.
 ///
@@ -62,7 +65,7 @@ pub use rustinel_ebpf_common::{file_identity_abi, socket_tuple_abi, task_identit
 /// program. Keep it in sync with `LINUX_EBPF_ABI_VERSION` in the loader.
 #[used]
 #[no_mangle]
-pub static RUSTINEL_ABI_VERSION: u32 = 10;
+pub static RUSTINEL_ABI_VERSION: u32 = 11;
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {

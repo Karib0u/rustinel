@@ -78,26 +78,50 @@ fn process_ring_fixture_decodes_exec_and_exit() {
     drain_process_ring(&mut ring, &tx, &telemetry, BootTimeConverter::capture());
 
     let events = drained(&mut rx);
-    assert_eq!(events.len(), 3);
-    assert_eq!(events[0].action, SensorAction::Start);
-    assert!(events[0].pid.is_some());
-    match &events[0].payload {
-        RawPayload::Process(p) => {
-            assert_eq!(p.image.as_deref(), Some("/usr/bin/bash"));
-            assert_eq!(
-                p.command_line.as_deref(),
-                Some("bash -c id; echo hi > /tmp/ringfx-payload.sh")
-            );
+    assert_eq!(events.len(), 5);
+    let exec = |index: usize| match &events[index].payload {
+        RawPayload::Process(process) => {
+            assert_eq!(events[index].action, SensorAction::Start);
+            let RawProcessPlatform::Linux(linux) = process.platform.as_ref() else {
+                panic!("expected Linux process facts");
+            };
+            assert_eq!(linux.image_source.as_deref(), Some("exe_file"));
+            let flags = linux.exec_file.expect("the executed inode was read");
+            (
+                process.image.as_deref().unwrap(),
+                linux.exec_path.as_deref().unwrap(),
+                (flags.memfd, flags.unlinked),
+                process.command_line.as_deref().unwrap_or_default(),
+            )
         }
         other => panic!("expected process payload, got {other:?}"),
-    }
+    };
+    assert_eq!(
+        exec(0),
+        (
+            "/usr/bin/bash",
+            "/bin/bash",
+            (false, false),
+            "/bin/bash -c id; echo hi > /tmp/ringfx-payload.sh"
+        )
+    );
+    assert!(events[0].pid.is_some());
     assert_eq!(events[1].action, SensorAction::Start);
     assert_eq!(events[2].action, SensorAction::Stop);
     assert_eq!(events[2].pid, events[0].pid);
+    // A script runs its interpreter, and a memfd has only a name.
+    let (image, exec_path, flags, _) = exec(3);
+    assert_eq!(
+        (image, exec_path, flags),
+        ("/usr/bin/dash", "/tmp/ringfx-script.sh", (false, false))
+    );
+    let (image, exec_path, flags, _) = exec(4);
+    assert_eq!((image, flags), ("memfd:ringfx", (true, true)));
+    assert!(exec_path.starts_with("/proc/self/fd/"));
 
     let c = counts(&telemetry, "process");
-    assert_eq!((c.received, c.decoded, c.short_reads), (4, 3, 1));
-    assert_eq!((c.emitted, c.dropped), (3, 0));
+    assert_eq!((c.received, c.decoded, c.short_reads), (6, 5, 1));
+    assert_eq!((c.emitted, c.dropped), (5, 0));
 }
 
 #[test]
