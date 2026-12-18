@@ -13,6 +13,20 @@
 /// userspace loader then falls back to `/proc/<pid>/cmdline`.
 pub const ARGV_CAPACITY: usize = 512;
 
+/// Maximum bytes copied for a single argument, including its NUL terminator.
+pub const ARGV_ARG_MAX: usize = 128;
+
+/// Maximum number of argv entries walked. Bounds verifier complexity; argv
+/// vectors longer than this are captured up to this point and flagged
+/// truncated.
+pub const ARGV_MAX_ARGS: usize = 32;
+
+/// Scratch buffer capacity needed to stage an argv capture safely for the eBPF
+/// verifier: [`ARGV_CAPACITY`] plus [`ARGV_ARG_MAX`] bytes of slack so any
+/// masked offset in `0..ARGV_CAPACITY` has a full [`ARGV_ARG_MAX`]-byte write
+/// window inside the map value.
+pub const ARGV_SCRATCH_CAPACITY: usize = ARGV_CAPACITY + ARGV_ARG_MAX;
+
 /// Bytes captured for the resolved executable path, including the NUL
 /// terminator. A power of two so the verifier can bound the write offset with
 /// a mask. A longer path is not emitted at all.
