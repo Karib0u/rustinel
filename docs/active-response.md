@@ -33,6 +33,8 @@ The failure is logged and the alert is still written.
 Before termination, response checks the executable path and compares the start time and command-line hash when available in both the alert and the live process.
 If identity cannot be queried or does not match, response skips termination and logs the reason.
 When the alert has no start time or command-line hash, only the available identity fields can be checked.
+When the sensor truncated the command line, it cannot match the live one, so response relies on the start time instead.
+If such an alert has no start time either, response skips termination.
 On Linux, start times are compared in clock ticks, the precision `/proc` reports.
 When a Linux alert has no measured process start time, as with file and network alerts, response skips any process that started after the sensor last saw the alerted process start or exec.
 

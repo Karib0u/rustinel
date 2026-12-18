@@ -6,7 +6,7 @@
 mod process;
 
 use crate::config::ResponseConfig;
-use crate::models::{Alert, AlertSeverity, DetectionEngine, EventFields};
+use crate::models::{Alert, AlertSeverity, DetectionEngine, EventFields, Fidelity};
 use crate::utils::{
     hash_command_line, normalize_path_for_comparison, LogRateLimiter, ProcessIdentity,
 };
@@ -618,6 +618,15 @@ fn extract_process_identity(alert: &Alert) -> Option<ProcessIdentity> {
         ),
     };
 
+    // A command line the sensor truncated never matches the live one. Drop that
+    // comparison only when a start time still rejects a process that reused the PID.
+    let truncated = alert
+        .event
+        .provenance
+        .has("CommandLine", Fidelity::Truncated);
+    let has_start_time = start_time.is_some() || extract_latest_start(alert).is_some();
+    let command_line = command_line.filter(|_| !(truncated && has_start_time));
+
     Some(ProcessIdentity {
         pid: pid?,
         image: image?,
@@ -1195,6 +1204,89 @@ mod tests {
         }
     }
 
+    /// Gives the alert a command line the live process does not have, cut as the
+    /// sensor cuts it or complete.
+    #[cfg(target_os = "linux")]
+    fn with_command_line(mut alert: Alert, command_line: &str, truncated: bool) -> Alert {
+        match &mut alert.event.fields {
+            EventFields::ProcessCreation(fields) => &mut fields.command_line,
+            _ => {
+                let context = alert.event.process_context.as_mut();
+                &mut context.expect("process context").command_line
+            }
+        }
+        .replace(command_line.to_string());
+        if truncated {
+            let provenance = &mut alert.event.provenance;
+            provenance.mark("CommandLine", Fidelity::Truncated);
+        }
+        alert
+    }
+
+    // A truncated command line never matches `/proc`, so one long argument must
+    // not stop response. The start time still has to tie the alert to the process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn response_terminates_linux_process_with_truncated_command_line() {
+        for alert in [
+            (|child, birth| process_start_alert(child, Some(birth), birth + 3))
+                as fn(&ResponseChild, u64) -> Alert,
+            |child, exec| process_start_alert(child, None, exec),
+            process_context_alert,
+        ] {
+            let mut child = ResponseChild::spawn();
+            let birth = child_birth_ticks(&child);
+            respond_to_alert(with_command_line(alert(&child, birth - 1), "cut", true));
+            child.assert_running_after_response();
+            respond_to_alert(with_command_line(alert(&child, birth), "cut", true));
+            child.wait_for_exit();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn response_rejects_linux_process_with_another_complete_command_line() {
+        let mut child = ResponseChild::spawn();
+        let birth = child_birth_ticks(&child);
+        let live = crate::utils::query_process_command_line(child.child.id()).expect("live argv");
+        for alert in [
+            process_start_alert(&child, Some(birth), birth + 3),
+            process_context_alert(&child, birth + 3),
+        ] {
+            respond_to_alert(with_command_line(alert, &format!("{live} other"), false));
+            child.assert_running_after_response();
+        }
+        let alert = process_start_alert(&child, Some(birth), birth + 3);
+        respond_to_alert(with_command_line(alert, &live, false));
+        child.wait_for_exit();
+    }
+
+    // Without a start time the command line is the only check left, so it stays
+    // even when truncated and the response is skipped.
+    #[test]
+    fn truncated_command_line_is_compared_only_without_a_start_time() {
+        let command_line_hash = |start_time, truncated| {
+            let mut alert = test_process_alert(Some("4242"), Some("/tmp/sample"));
+            let EventFields::ProcessCreation(fields) = &mut alert.event.fields else {
+                unreachable!("test alert is a process start");
+            };
+            fields.command_line = Some("/tmp/sample long".to_string());
+            fields.process_start_time = start_time;
+            if truncated {
+                let provenance = &mut alert.event.provenance;
+                provenance.mark("CommandLine", Fidelity::Truncated);
+            }
+            let identity = extract_process_identity(&alert).expect("identity");
+            identity.command_line_hash
+        };
+        let hash = Some(hash_command_line("/tmp/sample long"));
+        assert_eq!(command_line_hash(Some(133_800_000_123_456_789), true), None);
+        assert_eq!(
+            command_line_hash(Some(133_800_000_123_456_789), false),
+            hash
+        );
+        assert_eq!(command_line_hash(None, true), hash);
+    }
     // Windows and macOS sensors report the same native start time that the live
     // query returns, so it must reach the identity check unconverted.
     #[cfg(not(target_os = "linux"))]

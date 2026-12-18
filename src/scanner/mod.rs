@@ -15,8 +15,8 @@ use tracing::{debug, info, warn};
 use yara_x::{Compiler, Rules, Scanner as XScanner};
 
 use crate::models::{
-    AlertSeverity, CanonicalEvent, EventFields, MatchDebugLevel, ProcessCreationFields, Provenance,
-    YaraRuleMatch, YaraStringMatch,
+    AlertSeverity, CanonicalEvent, EventFields, Fidelity, MatchDebugLevel, ProcessCreationFields,
+    Provenance, YaraRuleMatch, YaraStringMatch,
 };
 use crate::sensor::CanonicalEventHandler;
 use crate::utils::cache::trim_to_headroom;
@@ -859,7 +859,7 @@ pub(crate) fn capture_process_identity(
     // eBPF identities are CLOCK_BOOTTIME nanoseconds, but `/proc` validation
     // exposes task birth in clock ticks. Prefer the measured kernel birth
     // value, with live `/proc` as the exact fallback, and never retain raw ns.
-    let start_time = fields
+    let event_start_time = fields
         .linux_identity
         .kernel_start_boottime
         .and_then(crate::utils::process::linux_boot_time_ns_to_start_ticks)
@@ -870,18 +870,24 @@ pub(crate) fn capture_process_identity(
                 .and_then(|key| {
                     crate::utils::process::linux_boot_time_ns_to_start_ticks(key.start_time)
                 })
-        })
-        .or_else(|| queried.as_ref().and_then(|identity| identity.start_time));
+        });
     #[cfg(not(target_os = "linux"))]
-    let start_time = event
+    let event_start_time = event
         .process_start_key
         .filter(|key| key.pid == pid)
-        .map(|key| key.start_time)
-        .or_else(|| queried.as_ref().and_then(|identity| identity.start_time))
-        .or(fields.process_start_time);
+        .map(|key| key.start_time);
+    let start_time =
+        event_start_time.or_else(|| queried.as_ref().and_then(|identity| identity.start_time));
+    #[cfg(not(target_os = "linux"))]
+    let start_time = start_time.or(fields.process_start_time);
+    // A truncated command line never matches the live one. Use the live hash
+    // instead, but only when the event's own start time still identifies the
+    // process: a queried one could belong to a process that reused the PID.
+    let truncated = event.provenance().has("CommandLine", Fidelity::Truncated);
     let command_line_hash = fields
         .command_line
         .as_deref()
+        .filter(|_| !(truncated && event_start_time.is_some()))
         .map(hash_command_line)
         .or_else(|| {
             queried
@@ -1312,15 +1318,8 @@ mod tests {
         assert!(scanner.cache.lock().unwrap().entries.is_empty());
     }
 
-    #[test]
-    fn memory_scan_jobs_carry_the_scan_subject_provenance() {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        let handler = YaraMemoryEventHandler {
-            tx,
-            scan_all_processes: true,
-            allowlist_paths: Vec::new(),
-        };
-        let mut normalized = crate::models::NormalizedEvent {
+    fn process_start_event() -> crate::models::NormalizedEvent {
+        crate::models::NormalizedEvent {
             timestamp: "2026-09-14T00:00:00Z".to_string(),
             source_seq: None,
             ingest_seq: 1,
@@ -1364,7 +1363,50 @@ mod tests {
             process_name: None,
             provenance: Provenance::default(),
             process_context: None,
+        }
+    }
+
+    // A truncated command line never matches the live one, so keeping its hash
+    // would let one long argument stop the memory scan.
+    #[test]
+    fn scan_identity_drops_a_truncated_command_line_only_with_an_event_start_time() {
+        let pid = std::process::id();
+        let cut = "/usr/bin/sample cut";
+        let command_line_hash = |start_time: Option<u64>, truncated: bool| {
+            let mut normalized = process_start_event();
+            let EventFields::ProcessCreation(fields) = &mut normalized.fields else {
+                unreachable!("test event is a process start");
+            };
+            fields.command_line = Some(cut.to_string());
+            if truncated {
+                normalized
+                    .provenance
+                    .mark("CommandLine", Fidelity::Truncated);
+            }
+            let mut event = CanonicalEvent::from_normalized(normalized);
+            event.process_start_key =
+                start_time.map(|start_time| crate::vocab::ProcessStartKey { pid, start_time });
+            let EventFields::ProcessCreation(fields) = &event.normalized().fields else {
+                unreachable!("test event is a process start");
+            };
+            capture_process_identity(&event, fields, pid, "/usr/bin/sample").command_line_hash
         };
+        let live = query_process_identity(pid).and_then(|identity| identity.command_line_hash);
+        let captured = Some(hash_command_line(cut));
+        assert_eq!(command_line_hash(Some(1_000_000_000), true), live);
+        assert_eq!(command_line_hash(Some(1_000_000_000), false), captured);
+        assert_eq!(command_line_hash(None, true), captured);
+    }
+
+    #[test]
+    fn memory_scan_jobs_carry_the_scan_subject_provenance() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let handler = YaraMemoryEventHandler {
+            tx,
+            scan_all_processes: true,
+            allowlist_paths: Vec::new(),
+        };
+        let mut normalized = process_start_event();
         normalized.provenance.mark_derived("Image");
         normalized.provenance.mark_derived("ParentImage");
         handler.handle_event(&CanonicalEvent::from_normalized(normalized));
