@@ -2183,6 +2183,91 @@ mod tests {
         assert!(event.kernel_command_line().is_none());
     }
 
+    #[test]
+    fn kernel_argv_capture_handles_over_128_bytes_exact_capacity_and_overflow() {
+        use crate::models::Fidelity;
+        use rustinel_ebpf_common::{argv::capture_argv, events::ARGV_SCRATCH_CAPACITY};
+
+        let capture_into_event = |args: &[&str]| -> (ProcessEvent, RawEvent) {
+            let mut scratch = [0u8; ARGV_SCRATCH_CAPACITY];
+            let cap = capture_argv(
+                &mut scratch,
+                |index| Ok(args.get(index).map(|arg| arg.as_bytes())),
+                |arg, dest| {
+                    let copy_len = arg.len().min(dest.len() - 1);
+                    dest[..copy_len].copy_from_slice(&arg[..copy_len]);
+                    dest[copy_len] = 0;
+                    Ok(copy_len)
+                },
+                |offset| offset & (ARGV_CAPACITY - 1),
+            );
+            let mut raw = raw_process_event(PROCESS_EVENT_EXEC, DEAD_PID, "/bin/true");
+            raw.args.copy_from_slice(&scratch[..ARGV_CAPACITY]);
+            raw.args_len = cap.len;
+            raw.args_count = cap.count;
+            raw.args_truncated = cap.truncated;
+            let event = build_process_event(&raw).expect("process exec should build");
+            (raw, event)
+        };
+
+        // > 128 bytes: must not wrap or overwrite argv[0].
+        let a = "a".repeat(60);
+        let b = "b".repeat(60);
+        let c = "c".repeat(60);
+        let d = "d".repeat(60);
+        let long_args = [
+            "/bin/true",
+            a.as_str(),
+            b.as_str(),
+            c.as_str(),
+            d.as_str(),
+            "--tail",
+        ];
+        let (raw, event) = capture_into_event(&long_args);
+        assert_eq!(raw.args_truncated, 0);
+        assert!(raw.args_len as usize > 128);
+        assert!(!event.provenance.has("CommandLine", Fidelity::Truncated));
+        let RawPayload::Process(process) = event.payload else {
+            panic!("unexpected payload");
+        };
+        assert_eq!(
+            process.command_line.as_deref(),
+            Some(long_args.join(" ").as_str())
+        );
+        let RawProcessPlatform::Linux(source) = process.platform.as_ref() else {
+            panic!("expected a Linux process");
+        };
+        assert_eq!(source.argv, long_args);
+
+        // Exact capacity (8 * 64 = 512 bytes): complete, not truncated.
+        let exact_owned: Vec<String> = (0..8)
+            .map(|i| std::iter::repeat_n((b'a' + i as u8) as char, 63).collect())
+            .collect();
+        let exact_refs: Vec<&str> = exact_owned.iter().map(String::as_str).collect();
+        let (raw, event) = capture_into_event(&exact_refs);
+        assert_eq!(raw.args_len as usize, ARGV_CAPACITY);
+        assert_eq!(raw.args_count, 8);
+        assert_eq!(raw.args_truncated, 0);
+        assert!(!event.provenance.has("CommandLine", Fidelity::Truncated));
+
+        // > capacity: truncated, leading arguments intact.
+        let mut over_owned = exact_owned.clone();
+        over_owned.push(String::from("overflow"));
+        let over_refs: Vec<&str> = over_owned.iter().map(String::as_str).collect();
+        let (raw, event) = capture_into_event(&over_refs);
+        assert_eq!(raw.args_len as usize, ARGV_CAPACITY);
+        assert_eq!(raw.args_count, 8);
+        assert_eq!(raw.args_truncated, 1);
+        assert!(event.provenance.has("CommandLine", Fidelity::Truncated));
+        let RawPayload::Process(process) = event.payload else {
+            panic!("unexpected payload");
+        };
+        let RawProcessPlatform::Linux(source) = process.platform.as_ref() else {
+            panic!("expected a Linux process");
+        };
+        assert_eq!(source.argv, exact_owned);
+    }
+
     /// An exec event whose file could not be resolved in the kernel.
     fn unresolved_exec_event(pid: u32, exec_path: &str) -> ProcessEvent {
         let mut raw = raw_process_event(PROCESS_EVENT_EXEC, pid, "");

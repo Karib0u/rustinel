@@ -420,3 +420,77 @@ async fn live_without_btf_keeps_base_telemetry() {
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires root, tracefs, kernel BTF, and a built eBPF object"]
+async fn live_exec_argv_handles_long_and_over_capacity_vectors() {
+    use rustinel::models::Fidelity;
+
+    let sensor = EbpfSensor::new();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8192);
+    sensor.start(tx).unwrap();
+    assert_verifier_acceptance(&sensor);
+
+    // 1. >128-byte argv that fits within ARGV_CAPACITY (512 bytes).
+    let long_args = vec![
+        "a".repeat(60),
+        "b".repeat(60),
+        "c".repeat(60),
+        "d".repeat(60),
+        "--tail".to_string(),
+    ];
+    let mut long_child = Command::new("/bin/true").args(&long_args).spawn().unwrap();
+    let long_pid = long_child.id();
+    assert!(long_child.wait().unwrap().success());
+
+    let mut expected_long_argv = vec!["/bin/true".to_string()];
+    expected_long_argv.extend(long_args);
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = rx.recv().await {
+            if event.pid == Some(long_pid) && event.action == SensorAction::Start {
+                let RawPayload::Process(fields) = event.payload else {
+                    continue;
+                };
+                let RawProcessPlatform::Linux(source) = *fields.platform else {
+                    panic!("expected Linux process facts");
+                };
+                assert_eq!(source.argv, expected_long_argv);
+                assert!(!event.provenance.has("CommandLine", Fidelity::Truncated));
+                return;
+            }
+        }
+        panic!("no process exec event for long-argv child");
+    })
+    .await
+    .unwrap();
+
+    // 2. >ARGV_CAPACITY (512 bytes): must preserve leading args and mark truncated.
+    let over_args: Vec<String> = (0..9)
+        .map(|i| std::iter::repeat_n((b'a' + i as u8) as char, 63).collect())
+        .collect();
+    let mut over_child = Command::new("/bin/true").args(&over_args).spawn().unwrap();
+    let over_pid = over_child.id();
+    assert!(over_child.wait().unwrap().success());
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = rx.recv().await {
+            if event.pid == Some(over_pid) && event.action == SensorAction::Start {
+                let RawPayload::Process(fields) = event.payload else {
+                    continue;
+                };
+                let RawProcessPlatform::Linux(source) = *fields.platform else {
+                    panic!("expected Linux process facts");
+                };
+                assert_eq!(source.argv.first().map(String::as_str), Some("/bin/true"));
+                assert_eq!(source.argv[1..], over_args[..7]);
+                assert!(event.provenance.has("CommandLine", Fidelity::Truncated));
+                sensor.shutdown();
+                return;
+            }
+        }
+        panic!("no process exec event for over-capacity-argv child");
+    })
+    .await
+    .unwrap();
+}
