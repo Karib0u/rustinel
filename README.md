@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="Rustinel demo" width="860">
+  <img src="docs/images/demo.gif" alt="Rustinel on Linux: a reverse shell, a marked binary, and a connection to a listed IP trigger Sigma, YARA, and IOC alerts" width="860">
 </p>
 
 ## Why Rustinel?

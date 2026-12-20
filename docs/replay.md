@@ -3,6 +3,8 @@
 Record endpoint activity once, then replay it after every rule change.
 Replay needs no privileges, runs on any platform, and always gives the same result for the same recording and rules.
 
+[![A recording replayed with the demo rules, then with a candidate config that detects the reverse shell](images/replay.gif)](images/replay.gif)
+
 ## Record
 
 1. Start a recording, preferably in a disposable VM:

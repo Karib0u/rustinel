@@ -1,0 +1,23 @@
+# Quickstart on Windows. record.py runs on your workstation and opens the shells over SSH,
+# with the release already unzipped in C:\demo\rustinel on the host `lab-windows`.
+pane 112 20 Administrator: PowerShell :: ssh -tt lab-windows powershell -NoLogo -NoProfile
+pane 112 11 another terminal :: ssh -tt lab-windows powershell -NoLogo -NoProfile
+0 wait PS C:.*>
+1 wait PS C:.*>
+0 type Set-Location C:\demo\rustinel
+1 type Set-Location C:\demo\rustinel
+sleep 2
+show
+sleep 0.4
+0 type .\rustinel.exe run
+0 wait Agent ready
+sleep 1.5
+1 type whoami
+0 wait Detection triggered.*Whoami
+sleep 1.8
+1 type Get-Content logs\alerts.json.* | ConvertFrom-Json | Format-List rule.name, process.executable
+1 wait whoami.exe
+sleep 2.5
+hide
+0 key c
+0 wait Shutdown complete

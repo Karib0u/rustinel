@@ -6,6 +6,8 @@ filebeat.inputs:
     parsers:
       - ndjson:
           target: ""
+          expand_keys: true
+          overwrite_keys: true
           add_error_key: true
 
 processors:
