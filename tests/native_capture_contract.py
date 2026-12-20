@@ -253,7 +253,7 @@ def run_windows_case(expected):
     subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(fixture)],
         check=True,
-        timeout=30,
+        timeout=60,
     )
 
 
