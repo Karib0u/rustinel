@@ -11,6 +11,7 @@ use super::{Artifact, ArtifactNeeds, ArtifactRuntime, PeMetadata};
 use crate::engine::ArtifactFieldNeeds;
 use crate::ioc::{ComputedHashes, HashRequirements};
 use crate::models::{Alert, CanonicalEvent, EventFields, MatchDebugLevel, NormalizedEvent};
+use crate::response::ProcessStart;
 use crate::scanner::{self, Scanner};
 use crate::sensor::Platform;
 use crate::stages::admission::PeSender;
@@ -170,6 +171,9 @@ pub(super) struct ArtifactJob {
     /// consumer failure.
     pub(super) resolved_hashes: Option<ComputedHashes>,
     pub(super) process_start_key: Option<crate::sensor::ProcessStartKey>,
+    /// Start of the process the alerts name: the image's own process, or the
+    /// writer of a written file. Response uses it to reject a reused PID.
+    pub(super) process_start: Option<ProcessStart>,
     /// Fidelity limitations on the image and PID the scan alerts report.
     pub(super) provenance: crate::models::Provenance,
     pub(super) platform: Platform,

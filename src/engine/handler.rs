@@ -10,7 +10,7 @@ use crate::alerts::AlertSink;
 use crate::capture::CaptureSink;
 use crate::engine::{DetectionPass, DetectorStore, EventDetectors};
 use crate::models::CanonicalEvent;
-use crate::response::ResponseEngine;
+use crate::response::{ProcessStart, ResponseEngine};
 use crate::sensor::CanonicalEventHandler;
 use crate::state::HostState;
 
@@ -108,7 +108,9 @@ impl CanonicalEventHandler for CanonicalEventDispatcher {
                 .enrich_process_context(&mut alert.event, result.process_start_key);
 
             detection.alert_sink.write_alert(&alert);
-            detection.response_engine.handle_alert(&alert);
+            detection
+                .response_engine
+                .handle_alert_for(&alert, result.process_start_key.map(ProcessStart::from_key));
         }
     }
 }

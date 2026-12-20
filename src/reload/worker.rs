@@ -15,7 +15,7 @@ use crate::config::{IocConfig, ReloadConfig, ScannerConfig};
 use crate::engine::{DetectorStore, Engine};
 use crate::ioc::IocEngine;
 use crate::models::MatchDebugLevel;
-use crate::response::ResponseEngine;
+use crate::response::{ProcessStart, ResponseEngine};
 use crate::scanner;
 use crate::state::HostState;
 
@@ -32,7 +32,8 @@ impl ReloadAlertContext {
             self.host_state
                 .enrich_process_context(&mut alert.event, result.process_start_key);
             self.alert_sink.write_alert(&alert);
-            self.response_engine.handle_alert(&alert);
+            self.response_engine
+                .handle_alert_for(&alert, result.process_start_key.map(ProcessStart::from_key));
         }
     }
 }

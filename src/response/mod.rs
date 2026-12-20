@@ -11,6 +11,7 @@ use crate::utils::{
     hash_command_line, normalize_path_for_comparison, LogRateLimiter, ProcessIdentity,
 };
 use arc_swap::ArcSwap;
+pub(crate) use process::ProcessStart;
 use process::ProcessTarget;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -135,7 +136,15 @@ impl ResponseEngine {
         )
     }
 
+    /// Queue a response using only the process identity the alert itself has.
     pub fn handle_alert(&self, alert: &Alert) {
+        self.handle_alert_for(alert, None);
+    }
+
+    /// Queue a response to an alert on a process whose start the sensor
+    /// measured. Alerts raised after queued work report a PID that may have
+    /// been reused since, and do not all carry the start in their own fields.
+    pub(crate) fn handle_alert_for(&self, alert: &Alert, start: Option<ProcessStart>) {
         let decision = self.decision_for_alert(alert);
         if matches!(
             decision,
@@ -145,6 +154,28 @@ impl ResponseEngine {
         }
 
         let (pid, image) = extract_process_info(alert);
+        let mut identity = extract_process_identity(alert);
+        let mut latest_start = extract_latest_start(alert);
+        if let (Some(start), Some(pid), Some(image)) = (start, pid, &image) {
+            if start.pid == pid {
+                let identity = identity.get_or_insert_with(|| ProcessIdentity {
+                    pid,
+                    image: image.clone(),
+                    start_time: None,
+                    command_line_hash: None,
+                });
+                identity.start_time = identity.start_time.or(start.start_time);
+                latest_start = latest_start.or(start.latest_start);
+                if (identity.start_time.is_some() || latest_start.is_some())
+                    && alert
+                        .event
+                        .provenance
+                        .has("CommandLine", Fidelity::Truncated)
+                {
+                    identity.command_line_hash = None;
+                }
+            }
+        }
 
         let task = ResponseTask {
             severity: alert.severity,
@@ -152,8 +183,8 @@ impl ResponseEngine {
             engine: alert.engine,
             pid,
             image,
-            identity: extract_process_identity(alert),
-            latest_start: extract_latest_start(alert),
+            identity,
+            latest_start,
         };
 
         if let Err(err) =
@@ -788,7 +819,7 @@ fn is_allowlisted(image: &str, allowlist_images: &[String], allowlist_paths: &[S
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::models::{
         Alert, AlertSeverity, DetectionEngine, EventCategory, EventFields, NormalizedEvent,
@@ -796,7 +827,7 @@ mod tests {
     };
     #[cfg(any(windows, target_os = "linux"))]
     use crate::utils::validate_process_identity;
-    use crate::vocab::Platform;
+    use crate::vocab::{Platform, ProcessStartKey};
     use std::{
         io::{self, Write},
         sync::{Arc, Mutex},
@@ -920,13 +951,13 @@ mod tests {
         std::thread::sleep(Duration::from_secs(60));
     }
 
-    struct ResponseChild {
+    pub(crate) struct ResponseChild {
         child: std::process::Child,
         _ready_dir: tempfile::TempDir,
     }
 
     impl ResponseChild {
-        fn spawn() -> Self {
+        pub(crate) fn spawn() -> Self {
             let ready_dir = tempfile::tempdir().expect("child readiness directory");
             let ready = ready_dir.path().join("ready");
             let child =
@@ -956,9 +987,31 @@ mod tests {
             child
         }
 
+        pub(crate) fn identity(&self) -> ProcessIdentity {
+            crate::utils::query_process_identity(self.child.id()).expect("child identity")
+        }
+
+        /// The start key a sensor reports for this child, or for an earlier
+        /// process that had the same PID and executable.
+        pub(crate) fn start_key(&self, earlier_process: bool) -> ProcessStartKey {
+            let birth = self.identity().start_time.expect("child start time");
+            // A Linux key is measured at exec, after the birth.
+            #[cfg(target_os = "linux")]
+            let start_time = boot_ns_within_tick(if earlier_process {
+                birth - 1
+            } else {
+                birth + 3
+            });
+            #[cfg(not(target_os = "linux"))]
+            let start_time = if earlier_process { birth - 1 } else { birth };
+            ProcessStartKey {
+                pid: self.child.id(),
+                start_time,
+            }
+        }
+
         fn task(&self) -> ResponseTask {
-            let identity =
-                crate::utils::query_process_identity(self.child.id()).expect("child identity");
+            let identity = self.identity();
             ResponseTask {
                 severity: AlertSeverity::Critical,
                 rule_name: "Response child test".to_string(),
@@ -970,21 +1023,20 @@ mod tests {
             }
         }
 
-        fn assert_running(&mut self) {
+        pub(crate) fn assert_running(&mut self) {
             assert!(
                 self.child.try_wait().expect("child status").is_none(),
                 "response killed a child that should survive"
             );
         }
 
-        #[cfg(target_os = "linux")]
-        fn assert_running_after_response(&mut self) {
+        pub(crate) fn assert_running_after_response(&mut self) {
             // SIGKILL is asynchronous, so give a wrong kill time to show.
             std::thread::sleep(Duration::from_millis(100));
             self.assert_running();
         }
 
-        fn wait_for_exit(&mut self) {
+        pub(crate) fn wait_for_exit(&mut self) {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while self.child.try_wait().expect("child status").is_none() {
                 assert!(
@@ -1101,26 +1153,89 @@ mod tests {
     /// Nanoseconds since boot inside the given `/proc` start tick, off the tick
     /// boundary as real kernel timestamps are.
     #[cfg(target_os = "linux")]
-    fn boot_ns_within_tick(ticks: u64) -> u64 {
+    pub(crate) fn boot_ns_within_tick(ticks: u64) -> u64 {
         // SAFETY: sysconf takes an integer name and has no pointer arguments.
         let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).expect("clock ticks");
         let tick_ns = 1_000_000_000 / hz;
         ticks * tick_ns + tick_ns / 3
     }
 
+    /// An engine whose queued tasks stay readable instead of being handled.
+    pub(crate) struct QueuedResponses(mpsc::Receiver<ResponseTask>);
+
+    impl QueuedResponses {
+        pub(crate) fn engine() -> (ResponseEngine, Self) {
+            let (tx, rx) = mpsc::channel(16);
+            let engine = ResponseEngine {
+                config: Arc::new(ArcSwap::from(config(true, vec![]))),
+                self_pid: std::process::id(),
+                tx,
+            };
+            (engine, Self(rx))
+        }
+
+        /// The exact start time the next queued response will compare.
+        pub(crate) fn next_start_time(&mut self) -> Option<u64> {
+            let task = self.0.try_recv().expect("queued response task");
+            task.identity?.start_time
+        }
+
+        fn handle_next(&mut self) {
+            let task = self.0.try_recv().expect("queued response task");
+            handle_task(task, true, std::process::id(), &[], &[]);
+        }
+    }
+
+    // A Sigma alert whose process has left the cache has no process context,
+    // but the event's start key still identifies the process.
+    #[test]
+    fn start_key_protects_alert_without_process_context() {
+        let mut child = ResponseChild::spawn();
+        let identity = child.identity();
+        let mut alert = test_process_alert(None, None);
+        alert.severity = AlertSeverity::Critical;
+        alert.event.fields = EventFields::FileEvent(
+            serde_json::from_value(serde_json::json!({
+                "ProcessId": identity.pid.to_string(),
+                "Image": identity.image,
+            }))
+            .expect("file event fields"),
+        );
+        assert!(extract_process_identity(&alert).is_none());
+
+        let (engine, mut queued) = QueuedResponses::engine();
+        for earlier_process in [true, false] {
+            let key = child.start_key(earlier_process);
+            engine.handle_alert_for(&alert, Some(ProcessStart::from_key(key)));
+            queued.handle_next();
+            if earlier_process {
+                child.assert_running_after_response();
+            }
+        }
+        child.wait_for_exit();
+    }
+
+    #[test]
+    fn start_of_another_pid_is_ignored() {
+        let alert = {
+            let mut alert = test_process_alert(Some("4242"), Some("/tmp/sample"));
+            alert.severity = AlertSeverity::Critical;
+            alert
+        };
+        let (engine, mut queued) = QueuedResponses::engine();
+        engine.handle_alert_for(&alert, Some(ProcessStart::born(4243, 7)));
+        assert_eq!(queued.next_start_time(), None);
+        engine.handle_alert_for(&alert, Some(ProcessStart::born(4242, 7)));
+        assert_eq!(queued.next_start_time(), Some(7));
+    }
+
     /// Sends an alert through intake and the worker's task handler.
     #[cfg(target_os = "linux")]
     fn respond_to_alert(mut alert: Alert) {
-        let (tx, mut rx) = mpsc::channel(1);
-        let engine = ResponseEngine {
-            config: Arc::new(ArcSwap::from(config(true, vec![]))),
-            self_pid: std::process::id(),
-            tx,
-        };
+        let (engine, mut queued) = QueuedResponses::engine();
         alert.severity = AlertSeverity::Critical;
         engine.handle_alert(&alert);
-        let task = rx.try_recv().expect("queued response task");
-        handle_task(task, true, std::process::id(), &[], &[]);
+        queued.handle_next();
     }
 
     /// A process start as the eBPF sensor reports it: both times are

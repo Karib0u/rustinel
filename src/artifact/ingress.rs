@@ -22,6 +22,7 @@ use super::written_file::WRITTEN_FILE_QUEUE_CAPACITY;
 use super::ARTIFACT_QUEUE_CAPACITY;
 use super::{open_artifact, ArtifactOpener, ArtifactResolverHandle, ArtifactRuntime};
 use crate::models::{CanonicalEvent, EventFields};
+use crate::response::ProcessStart;
 use crate::scanner;
 use crate::sensor::{CanonicalEventHandler, SensorAction, SensorEventRouter};
 use crate::stages::admission::{self, Admission, AdmissionIngress};
@@ -257,6 +258,11 @@ impl CanonicalEventHandler for ArtifactEventHandler {
         let written_file = (target.kind == ArtifactKind::WrittenFile)
             .then(|| Box::new(event.normalized().clone()));
         let kind = target.kind;
+        // An event without any start still has the one queried on arrival.
+        let process_start = ProcessStart::from_event(event).or_else(|| {
+            let identity = target.process_identity.as_ref()?;
+            Some(ProcessStart::born(identity.pid, identity.start_time?))
+        });
         let job = ArtifactJob {
             target,
             plan,
@@ -266,6 +272,7 @@ impl CanonicalEventHandler for ArtifactEventHandler {
             resolved_pe: None,
             resolved_hashes: None,
             process_start_key: event.process_start_key,
+            process_start,
             provenance: scanner::scan_subject_provenance(event.provenance()),
             platform: event.normalized().platform,
             provider: event.normalized().provider.clone(),

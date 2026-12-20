@@ -385,6 +385,7 @@ pub(super) fn settling_job(path: &str, inode: u64, enqueued_at: Instant) -> Arti
         resolved_pe: None,
         resolved_hashes: None,
         process_start_key: None,
+        process_start: None,
         provenance: Default::default(),
         platform: Platform::Windows,
         provider: "test".into(),

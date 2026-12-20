@@ -1,11 +1,68 @@
 //! Keep the validated process reference alive until termination.
 
+use crate::models::{CanonicalEvent, EventFields};
 use crate::utils::ProcessIdentity;
+use crate::vocab::ProcessStartKey;
 
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+/// When the alerted process started, in the units of a live identity query:
+/// `/proc` clock ticks on Linux, the native start time elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessStart {
+    pub(super) pid: u32,
+    /// Birth time, compared exactly.
+    pub(super) start_time: Option<u64>,
+    /// Latest birth time the process can have, when only a later sighting of
+    /// it was measured. Linux only.
+    pub(super) latest_start: Option<u64>,
+}
+
+impl ProcessStart {
+    /// A birth time already in live query units.
+    pub(crate) fn born(pid: u32, start_time: u64) -> Self {
+        Self {
+            pid,
+            start_time: Some(start_time),
+            latest_start: None,
+        }
+    }
+
+    /// The start a sensor event measured for the process it is attributed to.
+    pub(crate) fn from_event(event: &CanonicalEvent) -> Option<Self> {
+        if let (Some(pid), EventFields::ProcessCreation(fields)) =
+            (event.pid, &event.normalized().fields)
+        {
+            #[cfg(target_os = "linux")]
+            let birth = fields
+                .linux_identity
+                .kernel_start_boottime
+                .map(super::proc_start_ticks);
+            #[cfg(not(target_os = "linux"))]
+            let birth = fields.process_start_time;
+            if let Some(birth) = birth {
+                return Some(Self::born(pid, birth));
+            }
+        }
+        event.process_start_key.map(Self::from_key)
+    }
+
+    /// A Linux key holds the time the sensor last saw the process fork, exec
+    /// or appear in the startup inventory, which only bounds its birth.
+    pub(crate) fn from_key(key: ProcessStartKey) -> Self {
+        #[cfg(target_os = "linux")]
+        return Self {
+            pid: key.pid,
+            start_time: None,
+            latest_start: Some(super::proc_start_ticks(key.start_time)),
+        };
+        #[cfg(not(target_os = "linux"))]
+        Self::born(key.pid, key.start_time)
+    }
+}
 
 pub(super) struct ProcessTarget {
     pub(super) identity: ProcessIdentity,

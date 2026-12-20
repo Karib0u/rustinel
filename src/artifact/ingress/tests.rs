@@ -1686,3 +1686,128 @@ fn a_blocked_resolution_releases_the_deferred_pass_at_its_budget() {
         vec!["Hash or image"]
     );
 }
+
+/// Raise a hash IOC alert or a YARA alert for one event of `child`, and wait
+/// until response has handled it.
+async fn respond_to_artifact_alert(event: &CanonicalEvent, yara: bool) {
+    use sha2::Digest;
+
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = b"evil!!";
+    let mut config = crate::config::AppConfig::default().response;
+    config.enabled = true;
+    config.prevention_enabled = true;
+    config.min_severity = "high".into();
+    config.allowlist_images = Vec::new();
+    config.allowlist_paths = Vec::new();
+    let (response, response_worker) =
+        crate::response::ResponseEngine::new(Arc::new(arc_swap::ArcSwap::from_pointee(config)));
+    let mut runtime = runtime_with_consumers(temp.path(), bytes);
+    runtime.written_files = Some(select_all());
+    runtime.response_engine = Some(response);
+    let mut parts = ResolverParts::new(
+        Arc::new(SensorEventRouter::new()),
+        Arc::new(HostState::default()),
+        runtime,
+        Arc::new(ResolverState::new()),
+        1,
+        1,
+    );
+    parts.ingress.handle_event(event);
+    let job = parts
+        .resolve_rx
+        .try_recv()
+        .or_else(|_| parts.written_rx.try_recv())
+        .expect("queued artifact job");
+
+    let mut artifact = Artifact::default();
+    if yara {
+        artifact.yara = Some(vec![crate::models::YaraRuleMatch {
+            rule: "Marker".into(),
+            severity: crate::models::AlertSeverity::Critical,
+            metadata_id: None,
+            tags: Vec::new(),
+            namespace: None,
+            strings: Vec::new(),
+        }]);
+    } else {
+        artifact.hashes = Some(crate::ioc::ComputedHashes {
+            sha256: Some(hex::encode(sha2::Sha256::digest(bytes))),
+            ..Default::default()
+        });
+    }
+    parts.resolver.apply(&job, &artifact);
+    // The worker drains its queue and stops once every engine is dropped.
+    drop(parts);
+    response_worker.await.unwrap();
+}
+
+/// A process start of `child`, or of an earlier process with the same PID and
+/// executable, as the sensor reports it.
+fn child_start_event(
+    child: &crate::response::tests::ResponseChild,
+    earlier_process: bool,
+) -> CanonicalEvent {
+    let identity = child.identity();
+    let platform = if cfg!(windows) {
+        Platform::Windows
+    } else if cfg!(target_os = "macos") {
+        Platform::MacOS
+    } else {
+        Platform::Linux
+    };
+    let mut event = process_event(Path::new(&identity.image), platform);
+    let EventFields::ProcessCreation(fields) = &mut event.normalized_mut().fields else {
+        unreachable!();
+    };
+    fields.process_id = Some(identity.pid.to_string());
+    #[cfg(target_os = "linux")]
+    {
+        let birth = identity.start_time.unwrap() - u64::from(earlier_process);
+        fields.linux_identity.kernel_start_boottime =
+            Some(crate::response::tests::boot_ns_within_tick(birth));
+    }
+    event.pid = Some(identity.pid);
+    event.process_start_key = Some(child.start_key(earlier_process));
+    event
+}
+
+/// The alerts are raised after queued work, so the PID can belong to another
+/// process running the same executable by the time response handles them.
+#[tokio::test]
+async fn image_alerts_spare_a_process_that_reused_the_pid() {
+    for yara in [false, true] {
+        let mut child = crate::response::tests::ResponseChild::spawn();
+        respond_to_artifact_alert(&child_start_event(&child, true), yara).await;
+        child.assert_running_after_response();
+        respond_to_artifact_alert(&child_start_event(&child, false), yara).await;
+        child.wait_for_exit();
+    }
+}
+
+/// Alerts on a written file name its writer, identified by the start key of
+/// the file event.
+#[tokio::test]
+async fn written_file_alerts_spare_a_process_that_reused_the_writer_pid() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let written = file_identity::from_file(file.as_file()).unwrap().object();
+    for yara in [false, true] {
+        let mut child = crate::response::tests::ResponseChild::spawn();
+        let identity = child.identity();
+        for earlier_process in [true, false] {
+            let mut event = file_event(file.path(), FILE_CREATE_OPCODE, Some(written));
+            let EventFields::FileEvent(fields) = &mut event.normalized_mut().fields else {
+                unreachable!();
+            };
+            fields.process_id = Some(identity.pid.to_string());
+            fields.image = Some(identity.image.clone());
+            event.pid = Some(identity.pid);
+            event.process_start_key = Some(child.start_key(earlier_process));
+            respond_to_artifact_alert(&event, yara).await;
+            if earlier_process {
+                child.assert_running_after_response();
+            }
+        }
+        child.wait_for_exit();
+    }
+}

@@ -27,7 +27,7 @@ use crate::alerts::AlertSink;
 use crate::engine::{ArtifactFieldNeeds, DetectionPass, DetectorStore, EventDetectors};
 use crate::ioc::ComputedHashes;
 use crate::models::{CanonicalEvent, EventFields};
-use crate::response::ResponseEngine;
+use crate::response::{ProcessStart, ResponseEngine};
 use crate::state::HostState;
 use crate::vocab::{PeMetadata, SignatureVerdict};
 
@@ -236,7 +236,8 @@ impl DeferredDetection {
                 sink.write_alert(&alert);
             }
             if let Some(response) = &self.response_engine {
-                response.handle_alert(&alert);
+                response
+                    .handle_alert_for(&alert, result.process_start_key.map(ProcessStart::from_key));
             }
         }
     }
@@ -251,7 +252,8 @@ impl DeferredDetection {
                 sink.write_alert(&alert);
             }
             if let Some(response) = &self.response_engine {
-                response.handle_alert(&alert);
+                response
+                    .handle_alert_for(&alert, result.process_start_key.map(ProcessStart::from_key));
             }
         }
     }
