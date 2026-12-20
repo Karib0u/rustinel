@@ -1,3 +1,7 @@
+---
+description: Supported Sigma logsources, Sysmon and auditd field mappings, modifiers, and platform differences in Rustinel.
+---
+
 # Sigma support
 
 What the Sigma engine accepts, and which logsources and fields each platform provides.
@@ -289,8 +293,7 @@ Operational events 5857 through 5861 route under `product: windows, service: wmi
 Event 5861 reports a permanent filter-to-consumer binding.
 `ConsumerText` and `Destination` contain its consumer definition, including `CommandLineTemplate` or script content when supplied by WMI.
 `PossibleCause` holds the full binding detail, while `ConsumerClass`, `ConsumerName`, and `FilterName` identify its parts.
-The sensor sees new bindings.
-It does not enumerate bindings already present before it starts.
+The sensor sees new bindings and does not enumerate ones already present before startup.
 
 ## Modifiers
 

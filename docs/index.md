@@ -1,3 +1,7 @@
+---
+description: Open-source endpoint detection agent in Rust for Windows, Linux, and macOS using ETW, eBPF, Endpoint Security, Sigma, YARA, IOCs, and ECS alerts.
+---
+
 <p align="center">
   <img src="images/logo-rustinel.png#only-light" alt="Rustinel logo" width="240">
   <img src="images/logo-rustinel-dark.png#only-dark" alt="Rustinel logo" width="240">

@@ -1,3 +1,7 @@
+---
+description: Install Rustinel locally on Windows, Linux, or macOS, run the agent, and trigger your first ECS alert in minutes.
+---
+
 # Quickstart
 
 Install Rustinel into a local folder, run it, and trigger the bundled demo rule.

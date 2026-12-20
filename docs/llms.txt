@@ -1,0 +1,35 @@
+# Rustinel
+
+> Open-source, cross-platform endpoint detection agent written in Rust for Windows (ETW + Event Log), Linux (eBPF + journald), and macOS (Endpoint Security + BPF). Evaluates Sigma, YARA, and IOC rules locally and outputs ECS 9.6.0 NDJSON alerts with optional active response.
+
+- Website: https://rustinel.io/
+- Documentation: https://docs.rustinel.io/
+- Source code: https://github.com/Karib0u/rustinel
+- Rules repository: https://github.com/Karib0u/rustinel-rules
+- License: Apache-2.0 (userspace), MIT OR GPL-2.0-only (Linux eBPF crates)
+
+## Getting started
+
+- [Home](https://docs.rustinel.io/): Overview, install commands, and capabilities
+- [Installation](https://docs.rustinel.io/installation/): Platform requirements, Linux capabilities, and packages
+- [Quickstart](https://docs.rustinel.io/getting-started/): Install locally and trigger your first alert in minutes
+- [Deploy on an endpoint](https://docs.rustinel.io/operations/): Managed service setup (`rustinel setup`) and layout
+
+## Core concepts & detection
+
+- [How it works](https://docs.rustinel.io/how-it-works/): Pipeline architecture from OS telemetry to ECS alerts
+- [Detection](https://docs.rustinel.io/detection/): Sigma, YARA (file + process memory), IOCs, and deferred hashing/Authenticode
+- [Platform coverage](https://docs.rustinel.io/coverage/): Telemetry matrix across Windows, Linux, and macOS
+- [Limitations](https://docs.rustinel.io/limitations/): Known gaps and silent detection limitations by platform
+- [Security model](https://docs.rustinel.io/security/): Scope, signed updates, input trust, and integration access
+
+## Guides & reference
+
+- [Write rules](https://docs.rustinel.io/rule-development/): Authoring Sigma, YARA, and IOC rules
+- [Use active response](https://docs.rustinel.io/active-response/): Process termination safeguards, dry-run mode, and allowlists
+- [Forward alerts](https://docs.rustinel.io/siem-demos/): Shipping ECS NDJSON alerts to Elastic, Splunk, or webhooks
+- [Alert and recording format](https://docs.rustinel.io/output/): ECS 9.6.0 schema, provenance, and webhooks
+- [Sigma support](https://docs.rustinel.io/sigma/): Supported logsources, fields, and modifiers
+- [Linux process fields](https://docs.rustinel.io/linux-process-fields/): `Image` vs `ExecPath`, `ExecMemfd`, `ExecUnlinked`, `ExecSuid`, `ExecSgid`
+- [CLI](https://docs.rustinel.io/cli/): Complete command-line reference
+- [Configuration](https://docs.rustinel.io/configuration/): Full `config.toml` and `EDR__` environment variable reference
