@@ -60,7 +60,7 @@ Priority, highest first: CLI flags, `EDR__` variables, the config file, defaults
 ## Options
 
 <!-- BEGIN GENERATED CONFIG REFERENCE -->
-This section is generated from `src/config/reference.rs`. Edit that file and run `cargo run --bin generate-docs`.
+<!-- Generated from src/config/reference.rs. Edit that file and run `cargo run --bin generate-docs`. -->
 
 ### `[security]`
 

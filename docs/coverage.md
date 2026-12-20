@@ -128,7 +128,7 @@ A rule can load without error and still never fire, in two ways:
 ## Field availability
 
 <!-- BEGIN GENERATED FIELD AVAILABILITY -->
-Generated from `FIELD_AVAILABILITY`.
+<!-- Generated from FIELD_AVAILABILITY in src/field_availability.rs. -->
 These count fields, not rules: a rule that references a `Never` field inside an `or` branch can still fire.
 
 | View | Platform | Always | Conditional | Never |

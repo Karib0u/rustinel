@@ -4468,8 +4468,7 @@ pub fn unavailable_fields_markdown() -> String {
 
     let mut output = String::from(
         "<!-- BEGIN GENERATED FIELD AVAILABILITY -->\n\
-This table is generated from `FIELD_AVAILABILITY` in `src/field_availability.rs`.\n\
-Edit that table and run `cargo run --bin generate-docs`.\n\n\
+<!-- Generated from FIELD_AVAILABILITY in src/field_availability.rs. Edit that table and run `cargo run --bin generate-docs`. -->\n\n\
 | View | Platform | Category | Event / action | Source | Unavailable field | Reason |\n\
 | --- | --- | --- | --- | --- | --- | --- |\n",
     );
@@ -4513,7 +4512,7 @@ Edit that table and run `cargo run --bin generate-docs`.\n\n\
 pub fn coverage_markdown() -> String {
     let mut output = String::from(
         "<!-- BEGIN GENERATED FIELD AVAILABILITY -->\n\
-Generated from `FIELD_AVAILABILITY`.\n\
+<!-- Generated from FIELD_AVAILABILITY in src/field_availability.rs. -->\n\
 These count fields, not rules: a rule that references a `Never` field inside an `or` branch can still fire.\n\n\
 | View | Platform | Always | Conditional | Never |\n\
 | --- | --- | ---: | ---: | ---: |\n",

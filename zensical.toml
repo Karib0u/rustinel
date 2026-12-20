@@ -49,12 +49,14 @@ nav = [
         { "Configuration" = "configuration.md" },
         { "Alert and recording format" = "output.md" },
         { "Sigma support" = "sigma.md" },
-        { "Windows Security events" = "windows-security-events.md" },
-        { "Linux process fields" = "linux-process-fields.md" },
-        { "Linux authentication events" = "linux-auth-log.md" },
         { "Field availability" = "field-availability.md" },
         { "Doctor checks" = "doctor.md" },
         { "telemetry.json" = "telemetry.md" },
+        { "Platform fields & events" = [
+            { "Windows Security events" = "windows-security-events.md" },
+            { "Linux process fields" = "linux-process-fields.md" },
+            { "Linux authentication events" = "linux-auth-log.md" },
+        ] },
     ] },
 
     { "Help" = [

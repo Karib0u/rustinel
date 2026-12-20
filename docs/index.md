@@ -39,20 +39,61 @@ Then follow the [Quickstart](getting-started.md) to trigger your first alert.
 - **Visible gaps.**
   `rustinel sigma doctor` reports rules that can never fire, and `rustinel doctor` reports events dropped under load.
 
-## What it is not
+!!! info "Scope"
 
-Rustinel is not a replacement for a commercial EDR: it has no anti-tamper, no pre-execution blocking, and no management console.
-See [Security model](security.md).
+    Rustinel is not a replacement for a commercial EDR: it has no anti-tamper, no pre-execution blocking, and no management console.
+    See [Security model](security.md).
 
 ## Where to go next
 
-| I want to... | Go to |
-| --- | --- |
-| See a first alert | [Quickstart](getting-started.md) |
-| Deploy on an endpoint | [Deploy on an endpoint](operations.md) |
-| Write a rule | [Write rules](rule-development.md) |
-| Test rules against recorded activity | [Test rules with replay](replay.md) |
-| Forward alerts to Elastic, Splunk, or a webhook | [Forward alerts](siem-demos.md) |
-| Know what a platform can detect | [Platform coverage](coverage.md) |
-| Look up a command or option | [CLI](cli.md), [Configuration](configuration.md) |
-| Fix a problem | [Troubleshooting](troubleshooting.md) |
+<div class="grid cards" markdown>
+
+-   **Quickstart**
+
+    ---
+
+    Install Rustinel locally and trigger your first alert in minutes.
+
+    [:octicons-arrow-right-24: Quickstart](getting-started.md)
+
+-   **Deploy on an endpoint**
+
+    ---
+
+    Install as a native service with a managed rules pack.
+
+    [:octicons-arrow-right-24: Deployment guide](operations.md)
+
+-   **Write & test rules**
+
+    ---
+
+    Author Sigma, YARA, and IOC rules and validate them with replay.
+
+    [:octicons-arrow-right-24: Write rules](rule-development.md) · [Replay](replay.md)
+
+-   **Forward alerts**
+
+    ---
+
+    Ship ECS NDJSON alerts to Elastic, Splunk, or a webhook.
+
+    [:octicons-arrow-right-24: Forward alerts](siem-demos.md)
+
+-   **Platform coverage**
+
+    ---
+
+    See what Windows, Linux, and macOS collect and where gaps exist.
+
+    [:octicons-arrow-right-24: Platform coverage](coverage.md)
+
+-   **Reference & troubleshooting**
+
+    ---
+
+    Look up CLI flags, configuration options, or diagnose a setup issue.
+
+    [:octicons-arrow-right-24: CLI](cli.md) · [Configuration](configuration.md) · [Troubleshooting](troubleshooting.md)
+
+</div>

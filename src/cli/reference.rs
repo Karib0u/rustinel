@@ -19,8 +19,8 @@ pub fn cli_markdown() -> String {
     let mut out = String::new();
     out.push_str(BEGIN);
     out.push_str(
-        "\nThis section is generated from the clap definitions in `src/cli/mod.rs`. \
-Edit those and run `cargo run --bin generate-docs`.\n\n",
+        "\n<!-- Generated from the clap definitions in src/cli/mod.rs. \
+Edit those and run `cargo run --bin generate-docs`. -->\n\n",
     );
 
     out.push_str("## Global options\n\nAccepted by every command.\n\n");

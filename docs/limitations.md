@@ -1,10 +1,12 @@
 # Limitations
 
 What Rustinel cannot see or do.
-Items marked **Silent** make a rule quietly not fire, with no error.
-Check them before relying on a detection.
-
 Fields each platform never fills are listed in [Field availability](field-availability.md).
+
+!!! warning "Silent misses"
+
+    Items marked **Silent** make a rule quietly not fire, with no error.
+    Check them before relying on a detection.
 
 ## Scope
 
@@ -42,10 +44,9 @@ Fields each platform never fills are listed in [Field availability](field-availa
   Queues shed events instead of blocking the sensor.
   Drops are counted, see [Telemetry loss](telemetry-loss.md), but there is no sampling or prioritization.
 - **Written-file scans can be shed under pressure.**
-  Written files use an 8,192-job queue and a separate table of up to 8,192 path and object targets settling for 250 ms.
-  At table capacity, each new target checks up to 64 pending paths and frees slots for files that have vanished, continuing from the previous check on the next arrival.
-  If the queue is full or that check frees no slot, the new file is not scanned by YARA or hash IOCs and is counted under `artifact_resolver.written_file_dropped`.
-  Base file telemetry and Sigma evaluation still run; `rustinel doctor` reports shed scans as a detection gap.
+  Written files use an 8,192-job queue and a separate 8,192-entry settle table (250 ms settle window).
+  When full, new files are not scanned by YARA or hash IOCs and are counted under `artifact_resolver.written_file_dropped`.
+  Base file telemetry and Sigma evaluation still run, and `rustinel doctor` reports shed scans as a detection gap.
 
 ## Windows
 
@@ -104,101 +105,75 @@ Fields each platform never fills are listed in [Field availability](field-availa
 
 - **Kernel 5.8 or later.**
   Many restricted containers cannot load eBPF.
-- **Authentication events need systemd-journald.**
-  A host that logs only through rsyslog files has none.
-  Only `pam_unix` and the sshd, sudo, and su outcome lines are parsed; other lines keep only `Message`.
-  Ubuntu 26.04's default sudo, sudo-rs, logs no refusal, and sshd logs no rejected public key below `LogLevel VERBOSE`.
-  A session-closed line proves a logoff, and a missing one proves nothing.
-  See [Linux authentication events](linux-auth-log.md#what-is-not-covered).
-- **Silent: IA32 file operations can be absent from path-bearing file telemetry.**
-  On x86-64 kernels with IA32 emulation, kernel BTF and the raw syscall exit tracepoint, Linux eBPF telemetry counts successful IA32 open, create, unlink, rename, mkdir and rmdir calls by process.
-  The count includes read-only opens.
-  File paths and file identity are unavailable on this signal.
-  Live x86-64 validation captured an IA32 TCP connection and the arguments of an IA32 exec.
-  The tested IA32 DNS exchange completed without a DNS event.
-- **Silent: file operations submitted through `io_uring` have no file event.**
-  File-based Sigma rules, file IOC path matching, and written-file YARA scanning miss them.
-  When the submission tracepoint is available, Linux eBPF telemetry counts observed submissions by process.
-  The count includes requests of any opcode that reach the tracepoint, regardless of completion result.
-  It carries no path or result.
-  Socket hooks can still capture network connections submitted through `io_uring`.
-- **Some stable kernels run syscall hooks on CPU 0 only.**
-  Ubuntu `7.0.0-38` and 7.1.y kernels from 7.1.6 carry a backport that skips eBPF programs on syscall tracepoints that copy user memory, such as `openat` and `unlink`, on any CPU without a perf event.
-  Rustinel opens a counting perf event on every online CPU for those tracepoints, so file events are seen on all CPUs.
-  If it cannot, for example at the open-file limit, `doctor` reports the hook as `(per-CPU)` under `linux_ebpf_file_capability` and file events made on the uncovered CPUs are missed.
-  CPUs brought online after startup are not covered until Rustinel restarts.
+- **No telemetry** for library loads, kernel module loads, ptrace, or file timestamp changes (`file_change`).
+  Sensitive file reads are planned, see [Platform coverage](coverage.md#telemetry-that-is-missing).
+
+### Processes and artifacts
+
 - **Long values are cut.**
   `ExecPath` at 255 bytes, `CommandLine` at 512 bytes, 32 arguments, or 127 bytes per argument, and file paths at 511 bytes.
   Cutting removes the end, which is what `|endswith` and extension indicators match, see [Fields](sigma.md#fields).
 - **`Image` can fall back to the invoked path.**
-  Rustinel resolves the executed file in the kernel, which needs BTF, a path of at most 511 bytes and about 60 directories, and a file that is still reachable from a mount namespace.
-  Otherwise `Image` is the path given to `execve()`, which can be relative, and `ImageSource` is `execve`.
-- **Silent: a rule on a script or symlink path in `Image` does not match.**
-  `Image` is the interpreter or the symlink target, so match those paths with [`ExecPath`](linux-process-fields.md).
-- **Silent: running a script does not scan the script.**
-  YARA and hash indicators check the executed file, which is the interpreter.
-  A script is scanned when it is [written](detection.md#yara), and path indicators still match it through `ExecPath`.
+  Kernel resolution of the executed file needs BTF, a path of at most 511 bytes and about 60 directories, and a file reachable from a mount namespace.
+  Otherwise `Image` falls back to the `execve()` path (which can be relative) and `ImageSource` is `execve`.
+- **Silent: script and symlink paths do not match `Image`, and running a script does not scan the script.**
+  `Image` names the interpreter or symlink target, so match scripts and symlinks via [`ExecPath`](linux-process-fields.md).
+  YARA and hash indicators scan the executed interpreter; scripts are scanned when [written](detection.md#yara), and path indicators still match them through `ExecPath`.
+- **Fallback and process artifact scans depend on live `/proc` state.**
+  YARA and hash scans can miss a process that exits before resolution or whose `/proc` entries are unreadable (counted in [doctor](doctor.md)).
+  When `Image` falls back to a script or symlink path, identity is snapshotted at resolution (using live `/proc/<pid>/cwd` for relative paths), so a file or working-directory change before resolution can alter or skip the scan.
+- **Process identity fields need BTF**, and parent identity is derived for `CLONE_PARENT` or absent for processes running before startup.
+  Without BTF, `User` and related fields are empty and `doctor` warns with `linux_task_<field>`.
 - **A process that rewrites its own arguments reports the originals.**
-- **Process artifact scans need a readable process context.**
-  YARA file and hash IOC scans can miss a container process that exits before resolution or whose `/proc` entries cannot be read.
-  Artifact resolver failures are counted in [doctor](doctor.md).
-- **Fallback paths need a file snapshot.**
-  When `Image` fell back to a script or symlink path, the artifact worker measures file identity when it resolves that path.
-  A file changed before this snapshot can be scanned as its later version.
-  A removed file or a change after the snapshot can prevent scanning.
-- **Relative scripts use the process's live working directory.**
-  A changed directory can prevent scanning the original script.
+
+### Files and kernel hooks
+
+- **Silent: `io_uring` file operations have no file event.**
+  File-based Sigma rules, file IOC path matching, and written-file YARA scanning miss them.
+  When the submission tracepoint is available, eBPF telemetry counts submissions by process (all opcodes, no path or result); socket hooks still capture `io_uring` network connections.
+- **Silent: IA32 file operations can be absent from path-bearing file telemetry.**
+  On x86-64 kernels with IA32 emulation, BTF, and the raw syscall exit tracepoint, eBPF telemetry counts successful IA32 file syscalls by process (including read-only opens, without paths or identity).
+  Live x86-64 validation captured IA32 TCP connections and exec arguments, but not IA32 DNS.
+- **Some stable kernels run syscall hooks on CPU 0 only.**
+  Ubuntu `7.0.0-38` and 7.1.y kernels from 7.1.6 skip syscall tracepoint eBPF programs that copy user memory on CPUs without a perf event.
+  Rustinel opens a perf event per online CPU; if that fails (for example at the open-file limit), `doctor` reports `(per-CPU)` under `linux_ebpf_file_capability` and uncovered or later-online CPUs are missed until restart.
+- **File object identity needs BTF.**
+  Without it, file events keep syscall paths and success checks, but inode and device identity are unavailable and `doctor` reports `file_identity` unavailable.
 - **File events whose path cannot be rebuilt are dropped** and counted as `unresolved_file_events`.
+  `..` is collapsed as text without following symlinks.
 - **Silent: stale directory descriptors.**
-  A file path relative to a directory descriptor opened before Rustinel started, duplicated, inherited, or opened without `O_DIRECTORY` is resolved through `/proc` a moment later.
-  If the process reused the descriptor number by then, the path is wrong.
-- **`..` is collapsed as text**, without following symlinks.
+  Paths relative to a directory descriptor opened before Rustinel started, duplicated, inherited, or opened without `O_DIRECTORY` are resolved via `/proc` shortly after; if the descriptor was reused by then, the path can be wrong.
+
+### Network and DNS
+
 - **Silent: network source fields need BTF.**
-  Without kernel BTF, only outgoing connections are seen, and `SourceIp`, `SourcePort`, and `Protocol` are empty.
-  `doctor` warns with `linux_ebpf_network_tuple_capability`.
+  Without kernel BTF, only outgoing connections are seen, and `SourceIp`, `SourcePort`, and `Protocol` are empty (`doctor` warns with `linux_ebpf_network_tuple_capability`).
 - **Loopback connections and failed connects are not reported.**
   A connect still in progress is reported and not retracted if it later fails.
-- **Listen and unconnected UDP send events depend on runtime BTF and the socket hooks.**
-  The sensor reports each successful IPv4 or IPv6 listener once per socket lifetime, including loopback and wildcard binds.
-  It reports the first successful unconnected UDP send per process and remote IP and port in each fixed 10-second monotonic window, subject to a shared limit of 128 events per monotonic second.
-  The network ring counters report deduplicated events, rate-limited events, and kernel read, map, and ring losses.
-  Raw and packet socket creation uses socket syscall tracepoints and works without BTF.
-- **Process identity fields need BTF.**
-  Without it, `User` and related fields are empty and `doctor` warns with `linux_task_<field>`.
-- **File object identity needs BTF.**
-  Without it, file events still use syscall paths and success checks, but inode and device identity are unavailable.
-  `doctor` reports the unavailable `file_identity` hook.
-- **Parent identity** is derived for `CLONE_PARENT`, and can be missing for processes that started before Rustinel.
-- **Container context is on process start events only**, and needs cgroup v2.
-  File, network, and DNS events do not carry `ContainerId`, and on a cgroup v1 host the container fields are always empty.
-- **Silent: unrecognized container layouts look like host processes.**
-  Docker, containerd, CRI-O, Podman, and LXC are recognized.
-  Any other runtime, such as systemd-nspawn, gives a `CgroupPath` and no `ContainerId`.
-- **Only the container ID and runtime are reported**, from the cgroup path.
-  No name, image, or labels: Rustinel never queries a runtime socket.
-- **Containers are identified by cgroup, not namespace.**
-  `nsenter` without a cgroup change keeps the caller's attribution.
-  A container removed before a backlogged event is enriched leaves that event unresolved, never reported as the host.
-- **DNS:** plain DNS to port 53, over UDP or TCP.
-  Queries come from `sendto`, `sendmsg`, `sendmmsg`, and `write`, and responses from `recvfrom`, `recvmsg`, `recvmmsg`, and `read`.
-  Answers are decoded for A, AAAA, and CNAME records within the first 512 bytes of a response.
-  A socket connected to port 53 before Rustinel started is missed until it is reopened.
-  Without kernel BTF, queries and responses carried by `write` and `read` are missed, as the pure-Go resolver sends them.
-  `RecordType` is `OTHER` for anything but A, NS, CNAME, SOA, PTR, MX, TXT, AAAA, SRV, and ANY.
-  `QueryStatus` is the DNS response code, such as `0` for success and `3` for NXDOMAIN, not a Windows status code.
-- **DNS over TCP** is seen only when the message and its two-byte length arrive in one buffer, or in the two `sendmsg` buffers BIND and `dig` use.
-  A resolver that sends the length separately with `writev`, as glibc does, is missed for queries.
-  Its responses are read in two parts, and the message part is still captured.
-  A stream read that returns a fragment of a message is not reassembled.
+- **Listen and unconnected UDP send events depend on runtime BTF and socket hooks.**
+  IPv4/IPv6 listeners are reported once per socket lifetime (including loopback and wildcard binds).
+  Unconnected UDP sends report the first send per process and remote endpoint per 10-second window (up to 128 events/s shared); raw and packet socket creation works without BTF.
+- **DNS:** plain DNS on port 53 (UDP or TCP), decoding A, AAAA, and CNAME answers within the first 512 bytes.
+  Sockets connected before startup are missed until reopened, and without BTF `write`/`read` DNS (such as pure-Go resolvers) is missed.
+  `RecordType` is `OTHER` outside A, NS, CNAME, SOA, PTR, MX, TXT, AAAA, SRV, and ANY; `QueryStatus` is the DNS response code (`0`, `3`, etc.).
+- **DNS over TCP** requires the message and two-byte length in one buffer (or the two `sendmsg` buffers BIND and `dig` use).
+  `writev` resolvers such as glibc are missed for queries (responses are still captured), and fragmented stream reads are not reassembled.
 - **Silent: DNS over TLS and HTTPS are not visible.**
-  The traffic is encrypted and no hook sees the name.
-  Port 853 is not watched, and a DoH client looks like any other HTTPS connection.
-- **Names are kept up to the 512-byte capture limit.**
-  A legal name is at most 253 characters, which fits.
-  A name that runs past the limit, as a non-compliant tunnel can send, is reported as far as it was read, with `QueryTruncated` set to `true` and no `RecordType`.
-  Only the first `iovec` of a datagram, or the first two for a TCP query, is read.
-- **No telemetry** for library loads, kernel module loads, ptrace, or file timestamp changes (`file_change`).
-  Sensitive file reads are planned, see [Platform coverage](coverage.md#telemetry-that-is-missing).
+  Port 853 is not watched, and DoH looks like ordinary HTTPS.
+- **Names are kept up to the 512-byte capture limit** (well above the 253-character RFC limit).
+  Longer names are truncated with `QueryTruncated: true` and no `RecordType`; only the first `iovec` of a datagram (or first two for TCP queries) is read.
+
+### Containers and authentication
+
+- **Container context is on process start events only**, and requires cgroup v2.
+  File, network, and DNS events carry no `ContainerId`, and cgroup v1 hosts report empty container fields.
+- **Silent: unrecognized container layouts look like host processes.**
+  Docker, containerd, CRI-O, Podman, and LXC are recognized; other runtimes (such as systemd-nspawn) report `CgroupPath` with no `ContainerId`.
+- **Container attribution uses cgroup path only** (no runtime socket queries, so no container name, image, or labels).
+  `nsenter` without a cgroup change keeps the caller's attribution, and a container removed before enrichment stays unresolved rather than misattributed to the host.
+- **Authentication events need systemd-journald.**
+  Hosts logging only through rsyslog files have none; only `pam_unix` and sshd/sudo/su outcome lines are parsed (Ubuntu 26.04's `sudo-rs` logs no refusal, and sshd needs `LogLevel VERBOSE` for rejected public keys).
+  See [Linux authentication events](linux-auth-log.md#what-is-not-covered).
 
 ## macOS
 
