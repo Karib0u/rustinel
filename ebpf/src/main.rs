@@ -59,6 +59,16 @@ pub use rustinel_ebpf_common::{
     exec_file_abi, file_identity_abi, socket_tuple_abi, task_identity_abi,
 };
 
+/// Explicit eBPF ELF license string passed to the Linux kernel verifier.
+///
+/// Matches the `MIT OR GPL-2.0-only` dual license declared in `ebpf/Cargo.toml`
+/// and satisfies the kernel's GPL-compatible license requirement for helpers
+/// such as `bpf_probe_read_kernel`.
+#[used]
+#[no_mangle]
+#[link_section = "license"]
+pub static _license: [u8; 13] = *b"Dual MIT/GPL\0";
+
 /// Ring-buffer and loader-global ABI implemented by this object.
 ///
 /// Userspace reads this ELF symbol before asking the kernel to load any
