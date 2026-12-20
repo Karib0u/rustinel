@@ -30,13 +30,13 @@ The failure is logged and the alert is still written.
 
 ## Process identity safety
 
-Before termination, response checks the executable path and compares the start time and command-line hash when available in both the alert and the live process.
-If identity cannot be queried or does not match, response skips termination and logs the reason.
-When the alert has no start time or command-line hash, only the available identity fields can be checked.
-When the sensor truncated the command line, it cannot match the live one, so response relies on the start time instead.
-If such an alert has no start time either, response skips termination.
-On Linux, start times are compared in clock ticks, the precision `/proc` reports.
-When a Linux alert has no measured process start time, as with file and network alerts, response skips any process that started after the sensor last saw the alerted process start or exec.
+Before termination, response checks the executable path and, when available, the process start time and command-line hash against the live process.
+If identity cannot be queried or does not match, response skips termination and logs why.
+
+- **Queued alerts (IOC hash and YARA)**: carry the start time captured with the original event (or the writer process for written files) without adding it to alert output.
+- **Truncated command lines**: skipped from comparison when a start time is present; if neither is available, response skips termination.
+- **Linux start times**: compared in `/proc` clock ticks; when only an observation timestamp is available (such as file or network alerts), any process started after that sighting is rejected as PID reuse.
+- **Missing start times** (such as most Windows Event Log records): only the remaining available identity fields are checked.
 
 | Platform | Guarantee between validation and termination |
 | --- | --- |

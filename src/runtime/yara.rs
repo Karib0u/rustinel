@@ -6,7 +6,7 @@ use crate::models::{
     NormalizedEvent, ProcessCreationFields, Provenance, YaraMatchDetails, YaraRuleMatch,
     YaraScanSource,
 };
-use crate::response::ResponseEngine;
+use crate::response::{ProcessStart, ResponseEngine};
 use crate::scanner::{ScanError, ScanResult, YaraMemoryJob};
 use crate::sensor::Platform;
 use crate::utils::{self, validate_process_identity, LogRateLimiter};
@@ -241,7 +241,8 @@ pub fn spawn_yara_memory_worker(
                 Instant::now(),
                 std::thread::sleep,
             );
-            if let Err(reason) = validate_process_identity(&job.expected_identity) {
+            let validated = validate_process_identity(&job.expected_identity);
+            if let Err(reason) = &validated {
                 counters.record_skip();
                 debug!(
                     target: "scanner",
@@ -252,6 +253,13 @@ pub fn spawn_yara_memory_worker(
                 );
                 continue;
             }
+            // The process can exit during the scan, so response gets the start
+            // time that was captured when it started and validated above.
+            let process_start = job
+                .expected_identity
+                .start_time
+                .or_else(|| validated.ok()?.start_time)
+                .map(|start| ProcessStart::born(job.expected_identity.pid, start));
 
             let mut process_cfg = cfg.clone();
             if job.memfd_backed {
@@ -288,7 +296,7 @@ pub fn spawn_yara_memory_worker(
                                 provider,
                             );
                             alert_sink.write_yara_alert(&alert, YaraScanSource::ProcessMemory);
-                            response_engine.handle_alert(&alert);
+                            response_engine.handle_alert_for(&alert, process_start);
                         }
                     }
                 },
@@ -377,6 +385,65 @@ mod tests {
             event
                 .validate_provenance()
                 .expect("alert provenance is valid");
+        }
+    }
+
+    /// The process can exit during the scan, so each alert takes the start time
+    /// captured before it to response.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[tokio::test]
+    async fn memory_alerts_carry_the_scanned_process_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let rule = r#"rule Any { meta: severity = "critical" condition: true }"#;
+        std::fs::write(temp.path().join("any.yar"), rule).unwrap();
+        let detectors = crate::engine::DetectorStore::new(
+            std::sync::Arc::new(crate::engine::Engine::new_for_platform(
+                crate::runtime::telemetry::host_platform(),
+            )),
+            std::sync::Arc::new(crate::scanner::Scanner::new(temp.path()).unwrap()),
+            std::sync::Arc::new(crate::ioc::IocEngine::disabled()),
+        );
+        let identity = crate::utils::query_process_identity(std::process::id()).unwrap();
+        let start_time = identity.start_time;
+        assert!(start_time.is_some());
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        // The second job's start was unavailable when the process started.
+        for start_time in [start_time, None] {
+            tx.try_send(crate::scanner::YaraMemoryJob {
+                expected_identity: crate::utils::ProcessIdentity {
+                    start_time,
+                    ..identity.clone()
+                },
+                provenance: Provenance::default(),
+                enqueued_at: std::time::Instant::now(),
+                memfd_backed: false,
+            })
+            .unwrap();
+        }
+        drop(tx);
+        let (writer, _guard) = tracing_appender::non_blocking(std::io::sink());
+        let (response, mut queued) = crate::response::tests::QueuedResponses::engine();
+        super::spawn_yara_memory_worker(
+            detectors,
+            crate::alerts::AlertSink::new(writer),
+            response,
+            crate::memory::MemoryScanConfig {
+                max_process_bytes: 4096,
+                max_region_bytes: 4096,
+                include_private: true,
+                include_image: true,
+                include_mapped: true,
+                delay_ms: 0,
+            },
+            crate::models::MatchDebugLevel::Off,
+            rx,
+            crate::runtime::telemetry::host_platform(),
+            "yara-memory",
+        )
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(queued.next_start_time(), start_time);
         }
     }
 

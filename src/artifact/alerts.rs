@@ -35,7 +35,7 @@ impl ArtifactResolver {
                     sink.write_yara_alert(&alert, YaraScanSource::File);
                 }
                 if let Some(response) = &self.runtime.response_engine {
-                    response.handle_alert(&alert);
+                    response.handle_alert_for(&alert, job.process_start);
                 }
             }
         }
@@ -57,7 +57,7 @@ impl ArtifactResolver {
                     sink.write_alert(&alert);
                 }
                 if let Some(response) = &self.runtime.response_engine {
-                    response.handle_alert(&alert);
+                    response.handle_alert_for(&alert, job.process_start);
                 }
             }
         }
