@@ -301,6 +301,16 @@ pip install zensical
 zensical serve
 ```
 
+The terminal GIFs are recordings of real runs, described by the scenarios in `scripts/docs/demo`.
+To record one again, run the stage script on a Linux host, then render the result on a Mac with [agg](https://github.com/asciinema/agg), ffmpeg, and ImageMagick:
+
+```bash
+sudo scripts/docs/demo/stage-linux.sh rustinel-linux.tar.gz scripts/docs/demo/demo.scenario casts
+python3 scripts/docs/demo/render.py casts docs/images/demo.gif
+```
+
+`quickstart-windows.scenario` runs over SSH instead, with `python3 scripts/docs/demo/record.py`.
+
 Parts of the reference are generated from code.
 After changing CLI flags, config options, or `FIELD_AVAILABILITY`, run:
 

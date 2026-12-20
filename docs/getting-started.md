@@ -63,6 +63,9 @@ whoami
 ```
 
 Rustinel prints the detection in its console.
+On Windows, the whole sequence looks like this:
+
+[![Rustinel running in an elevated PowerShell, with whoami in a second terminal triggering the demo rule](images/quickstart-windows.gif)](images/quickstart-windows.gif)
 
 ## 4. Read the alert
 

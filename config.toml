@@ -85,7 +85,7 @@ max_entries = 10000 # memory cap on distinct alert keys tracked simultaneously
 [response]
 enabled = false
 prevention_enabled = false
-min_severity = "critical"   # sigma: critical only; yara always treated as critical
+min_severity = "critical"   # YARA rules without a severity are high, so they stay below this
 channel_capacity = 128
 # Processes that will never be terminated, matched by image basename or full path.
 # Complement the compiled-in path allowlist above for named system processes.

@@ -12,6 +12,10 @@ description: Open-source endpoint detection agent in Rust for Windows, Linux, an
 Rustinel is an open-source endpoint detection agent for Windows, Linux, and macOS.
 It reads the telemetry each OS already exposes (ETW, eBPF, Endpoint Security), evaluates your Sigma, YARA, and IOC rules against it, and writes alerts as ECS NDJSON files.
 
+[![Rustinel on Linux: a Sigma rule detects a reverse shell, then a YARA rule detects a payload and active response kills it](images/demo.gif)](images/demo.gif)
+
+The payload is killed by [active response](active-response.md), which is off by default.
+
 ## Install
 
 === "Linux and macOS"
