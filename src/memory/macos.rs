@@ -139,11 +139,22 @@ fn classify(filename: Option<&str>, executable: bool, shared_cache: bool) -> Mem
     }
 }
 
-/// Every VM entry of `task` in ascending address order.
-fn vm_entries(task: mach_port_t, pid: u32) -> Vec<VmEntry> {
+/// Hard cap on Mach VM regions enumerated per process scan so an unprivileged
+/// process with hundreds of thousands of alternating `mmap`/`mprotect` pages
+/// cannot stall the scanner or exhaust memory before the scan loop starts.
+const MAX_VM_ENTRIES: usize = 32_768;
+
+/// Every VM entry of `task` in ascending address order, bounded by `deadline`
+/// and [`MAX_VM_ENTRIES`].
+fn vm_entries(task: mach_port_t, pid: u32, deadline: Option<Instant>) -> Vec<VmEntry> {
     let mut entries = Vec::new();
     let mut address: mach_vm_address_t = 0;
     loop {
+        if entries.len() >= MAX_VM_ENTRIES
+            || deadline.is_some_and(|limit| Instant::now() >= limit)
+        {
+            break;
+        }
         let mut size: mach_vm_size_t = 0;
         let mut info = vm_region_basic_info_data_64_t::default();
         let mut info_count = basic_info_count();
@@ -214,7 +225,7 @@ pub fn visit_process_memory_chunks(
         );
     }
 
-    let entries = vm_entries(task, pid);
+    let entries = vm_entries(task, pid, deadline);
     let shared_cache = shared_cache_ranges(&entries);
     let mut reader = RegionReader::new(cfg, deadline);
 
@@ -350,7 +361,7 @@ mod tests {
         let heap = vec![0u8; 256 * 1024];
         // SAFETY: mach_task_self takes no arguments and returns this task's port.
         let task = unsafe { mach_task_self() };
-        let entries = vm_entries(task, std::process::id());
+        let entries = vm_entries(task, std::process::id(), None);
         let ranges = shared_cache_ranges(&entries);
         let in_cache = |address: u64| ranges.iter().any(|range| range.contains(&address));
 

@@ -379,6 +379,18 @@ jobs:
           path: rustinel-rules
           persist-credentials: false
 
+      - name: Verify pinned rules commit is on upstream main
+        working-directory: rustinel-rules
+        shell: bash
+        env:
+          PINNED_REF: ${{ steps.rules-pin.outputs.ref }}
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$PINNED_REF" origin/main; then
+            echo "Pinned rules commit $PINNED_REF is not reachable from Karib0u/rustinel-rules origin/main" >&2
+            exit 1
+          fi
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:

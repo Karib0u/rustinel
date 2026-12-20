@@ -365,14 +365,20 @@ impl Reader {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let mut line = String::new();
-        let read = child
-            .stdout
-            .take()
-            .map(|stdout| BufReader::new(stdout).read_line(&mut line));
+        let mut line_bytes = Vec::new();
+        let read = child.stdout.take().map(|stdout| {
+            let mut reader = BufReader::new(stdout);
+            read_bounded_line(&mut reader, &mut line_bytes, MAX_JOURNAL_LINE_BYTES)
+        });
         let _ = child.kill();
         let _ = child.wait();
-        read.transpose()?;
+        let line = match read.transpose()? {
+            Some(BoundedLine::Line) => String::from_utf8_lossy(&line_bytes).into_owned(),
+            Some(BoundedLine::Oversized) => {
+                anyhow::bail!("oldest journalctl record exceeded {MAX_JOURNAL_LINE_BYTES} bytes");
+            }
+            Some(BoundedLine::Eof) | None => return Ok(None),
+        };
         if line.trim().is_empty() {
             return Ok(None);
         }
@@ -384,7 +390,7 @@ impl Reader {
         command.args([
             "--follow",
             "--output=json",
-            "--all",
+            "--output-fields=MESSAGE,_COMM,_EXE,SYSLOG_IDENTIFIER,_PID,_UID,_CAP_EFFECTIVE",
             "--quiet",
             "--no-pager",
         ]);
@@ -414,23 +420,47 @@ impl Reader {
         let mut pending: Option<String> = None;
         let mut last_write = Instant::now();
         let mut end = None;
-        for line in BufReader::new(stdout).split(b'\n') {
-            let line = match line {
-                Ok(line) => line,
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        loop {
+            match read_bounded_line(&mut reader, &mut line, MAX_JOURNAL_LINE_BYTES) {
+                Ok(BoundedLine::Eof) => break,
+                Ok(BoundedLine::Oversized) => {
+                    let mut total = 0;
+                    self.health.update(|health| {
+                        health.read += 1;
+                        health.decode_errors += 1;
+                        total = health.decode_errors;
+                    });
+                    let decision = self.decode_warnings.should_emit("oversized");
+                    if decision.should_emit {
+                        warn!(
+                            limit_bytes = MAX_JOURNAL_LINE_BYTES,
+                            decode_errors = total,
+                            suppressed_warnings = decision.suppressed_since_last_emit,
+                            "Skipping oversized auth journal record"
+                        );
+                    }
+                    if let Some(cursor) = extract_cursor_prefix(&line) {
+                        pending = Some(cursor);
+                    }
+                }
+                Ok(BoundedLine::Line) => {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    match self.handle(&String::from_utf8_lossy(&line)) {
+                        Handled::Cursor(cursor) => pending = Some(cursor),
+                        Handled::Undecodable => {}
+                        Handled::ChannelClosed(cursor) => {
+                            pending = Some(cursor);
+                            end = Some(RunEnd::ChannelClosed);
+                            break;
+                        }
+                    }
+                }
                 Err(err) => {
                     end = Some(RunEnd::Exited(format!("reading journalctl failed: {err}")));
-                    break;
-                }
-            };
-            if line.is_empty() {
-                continue;
-            }
-            match self.handle(&String::from_utf8_lossy(&line)) {
-                Handled::Cursor(cursor) => pending = Some(cursor),
-                Handled::Undecodable => {}
-                Handled::ChannelClosed(cursor) => {
-                    pending = Some(cursor);
-                    end = Some(RunEnd::ChannelClosed);
                     break;
                 }
             }
@@ -549,6 +579,87 @@ fn spawn_stderr_tail(stderr: impl Read + Send + 'static) -> JoinHandle<String> {
     })
 }
 
+/// Maximum JSON line size buffered from `journalctl` before skipping the
+/// record. Auth log messages are capped at 4 KiB after decoding, so 256 KiB
+/// leaves ample headroom for metadata while preventing memory exhaustion from
+/// oversized or binary journal fields.
+const MAX_JOURNAL_LINE_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+enum BoundedLine {
+    Line,
+    Oversized,
+    Eof,
+}
+
+/// Read one `\n`-delimited line into `out`, capping buffered bytes at
+/// `max_bytes`. When a line exceeds `max_bytes`, the remainder up to the next
+/// `\n` is drained without allocating so the stream stays aligned and `out`
+/// retains the leading prefix (for cursor recovery).
+fn read_bounded_line(
+    reader: &mut impl BufRead,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLine> {
+    out.clear();
+    let mut oversized = false;
+    let mut read_any = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(if !read_any {
+                BoundedLine::Eof
+            } else if oversized {
+                BoundedLine::Oversized
+            } else {
+                BoundedLine::Line
+            });
+        }
+        read_any = true;
+        let newline = available.iter().position(|&b| b == b'\n');
+        let slice = match newline {
+            Some(pos) => &available[..pos],
+            None => available,
+        };
+        if !oversized {
+            let remaining = max_bytes.saturating_sub(out.len());
+            if slice.len() > remaining {
+                out.extend_from_slice(&slice[..remaining]);
+                oversized = true;
+            } else {
+                out.extend_from_slice(slice);
+            }
+        }
+        let consumed = match newline {
+            Some(pos) => pos + 1,
+            None => available.len(),
+        };
+        reader.consume(consumed);
+        if newline.is_some() {
+            return Ok(if oversized {
+                BoundedLine::Oversized
+            } else {
+                BoundedLine::Line
+            });
+        }
+    }
+}
+
+/// Best-effort extraction of `"__CURSOR":"..."` from the leading bytes of an
+/// oversized JSON line so the checkpoint can advance past it.
+fn extract_cursor_prefix(prefix: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(prefix).ok()?;
+    let needle = "\"__CURSOR\":\"";
+    let start = text.find(needle)? + needle.len();
+    let rest = text.get(start..)?;
+    let end = rest.find('"')?;
+    let cursor = &rest[..end];
+    if cursor.is_empty() || cursor.contains('\\') {
+        return None;
+    }
+    Some(cursor.to_string())
+}
+
 fn write_checkpoint(path: &Path, cursor: &str) -> Result<()> {
     let directory = path
         .parent()
@@ -580,5 +691,36 @@ mod tests {
         let cursor = "s=15fc2ba76e6547fc8db29565b3577db7;i=5864f;b=1e7f3b75a2a14db29c7ba2324a72d3f2;m=5bf6a13;t=660b1f266f477;x=15987952613ed38c";
         write_checkpoint(&path, cursor).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), cursor);
+    }
+
+    #[test]
+    fn bounded_line_reader_skips_oversized_records_and_recovers_cursor() {
+        let oversized = format!(
+            "{{\"__CURSOR\":\"s=abc;i=1\",\"MESSAGE\":\"{}\"}}\n{{\"__CURSOR\":\"s=abc;i=2\"}}\n",
+            "A".repeat(128)
+        );
+        let mut reader = BufReader::new(oversized.as_bytes());
+        let mut buf = Vec::new();
+
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, 64).unwrap(),
+            BoundedLine::Oversized
+        );
+        assert_eq!(buf.len(), 64);
+        assert_eq!(extract_cursor_prefix(&buf).as_deref(), Some("s=abc;i=1"));
+
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, 64).unwrap(),
+            BoundedLine::Line
+        );
+        assert_eq!(
+            std::str::from_utf8(&buf).unwrap(),
+            r#"{"__CURSOR":"s=abc;i=2"}"#
+        );
+
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, 64).unwrap(),
+            BoundedLine::Eof
+        );
     }
 }

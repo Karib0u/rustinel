@@ -273,6 +273,24 @@ pub fn handle_execve(ctx: TracePointContext) -> u32 {
     .unwrap_or(1)
 }
 
+/// Tracepoint handler for `syscalls/sys_exit_execve` — drops any pending argv
+/// snapshot left behind when `execve` fails.
+#[tracepoint]
+pub fn handle_execve_exit(_ctx: TracePointContext) -> u32 {
+    let tid = bpf_get_current_pid_tgid() as u32;
+    let _ = ARGV_PENDING.remove(&tid);
+    0
+}
+
+/// Tracepoint handler for `syscalls/sys_exit_execveat` — drops any pending argv
+/// snapshot left behind when `execveat` fails.
+#[tracepoint]
+pub fn handle_execveat_exit(_ctx: TracePointContext) -> u32 {
+    let tid = bpf_get_current_pid_tgid() as u32;
+    let _ = ARGV_PENDING.remove(&tid);
+    0
+}
+
 /// Tracepoint handler for `syscalls/sys_enter_execveat`.
 #[tracepoint]
 pub fn handle_execveat(ctx: TracePointContext) -> u32 {
@@ -499,21 +517,17 @@ unsafe fn stage_creation_flags(flags: u64) {
 
 /// Move the argv captured at `execve` entry into the outgoing event.
 ///
-/// The snapshot is keyed by the thread that entered `execve`. For a
-/// single-threaded exec that thread is the one running now, so
-/// `bpf_get_current_pid_tgid` finds it. When a non-leader thread execs,
-/// `de_thread` has already given it the group leader's PID by the time this
-/// tracepoint fires, and the original TID is only available as the
-/// tracepoint's `old_pid`.
+/// The snapshot is keyed by the thread that entered `execve`. When a
+/// non-leader thread execs, `de_thread` has already given it the group
+/// leader's PID by the time this tracepoint fires, so `old_pid` is always
+/// the TID that actually entered `execve`. Keying on `old_pid` (rather than
+/// checking the leader's TID first) prevents a stale snapshot left by an
+/// earlier failed `execve` on the leader thread from overriding the real argv.
 #[inline(always)]
 unsafe fn attach_pending_argv(event: *mut ProcessEvent, old_pid: u32) {
     let tid = bpf_get_current_pid_tgid() as u32;
-    let mut pending = ARGV_PENDING.get(&tid);
-    let mut key = tid;
-    if pending.is_none() && old_pid != tid {
-        pending = ARGV_PENDING.get(&old_pid);
-        key = old_pid;
-    }
+    let key = if old_pid != 0 { old_pid } else { tid };
+    let pending = ARGV_PENDING.get(&key);
 
     let Some(snapshot) = pending else {
         // No kernel capture. Userspace leaves CommandLine absent.

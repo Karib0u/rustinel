@@ -46,6 +46,10 @@ struct ResponseTask {
     /// Latest start time the live process may have, when the alert has no
     /// birth time to compare exactly. Set on Linux only, in `/proc` ticks.
     latest_start: Option<u64>,
+    /// True when the alert's Linux process runs in a mount namespace different
+    /// from the agent's host mount namespace, so host path allowlists must not
+    /// exempt it.
+    foreign_mount_namespace: bool,
 }
 
 #[derive(Clone)]
@@ -185,6 +189,7 @@ impl ResponseEngine {
             image,
             identity,
             latest_start,
+            foreign_mount_namespace: alert_is_foreign_mount_namespace(alert),
         };
 
         if let Err(err) =
@@ -219,13 +224,15 @@ impl ResponseEngine {
         let (pid, image) = extract_process_info(alert);
         let allowlist_images = normalize_allowlist_images(&current_cfg.allowlist_images);
         let allowlist_paths = normalize_allowlist_paths(&current_cfg.allowlist_paths);
-        decide_response(
+        let foreign_mount_namespace = alert_is_foreign_mount_namespace(alert);
+        decide_response_with_namespace(
             pid,
             image.as_deref(),
             current_cfg.prevention_enabled,
             self.self_pid,
             &allowlist_images,
             &allowlist_paths,
+            foreign_mount_namespace,
         )
     }
 }
@@ -268,6 +275,7 @@ impl PreparedConfig {
     }
 }
 
+#[cfg(test)]
 fn decide_response(
     pid: Option<u32>,
     image: Option<&str>,
@@ -275,6 +283,26 @@ fn decide_response(
     self_pid: u32,
     allowlist_images: &[String],
     allowlist_paths: &[String],
+) -> ResponseDecision {
+    decide_response_with_namespace(
+        pid,
+        image,
+        prevention_enabled,
+        self_pid,
+        allowlist_images,
+        allowlist_paths,
+        false,
+    )
+}
+
+fn decide_response_with_namespace(
+    pid: Option<u32>,
+    image: Option<&str>,
+    prevention_enabled: bool,
+    self_pid: u32,
+    allowlist_images: &[String],
+    allowlist_paths: &[String],
+    foreign_mount_namespace: bool,
 ) -> ResponseDecision {
     let pid = match pid {
         Some(pid) => pid,
@@ -290,14 +318,14 @@ fn decide_response(
         None => return ResponseDecision::MissingImage { pid },
     };
 
-    if is_protected_process(image) {
+    if !foreign_mount_namespace && is_protected_process(image) {
         return ResponseDecision::ProtectedProcess {
             pid,
             image: image.to_string(),
         };
     }
 
-    if is_allowlisted(image, allowlist_images, allowlist_paths) {
+    if !foreign_mount_namespace && is_allowlisted(image, allowlist_images, allowlist_paths) {
         return ResponseDecision::Allowlisted {
             pid,
             image: image.to_string(),
@@ -315,6 +343,37 @@ fn decide_response(
             image: image.to_string(),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn alert_is_foreign_mount_namespace(alert: &Alert) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::OnceLock;
+
+    static HOST_MNT_NS: OnceLock<Option<u64>> = OnceLock::new();
+
+    let EventFields::ProcessCreation(fields) = &alert.event.fields else {
+        return false;
+    };
+    let Some(event_ns) = fields
+        .linux_identity
+        .mount_namespace
+        .as_deref()
+        .and_then(|value| value.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    let host_ns = *HOST_MNT_NS.get_or_init(|| {
+        std::fs::metadata("/proc/self/ns/mnt")
+            .ok()
+            .map(|metadata| metadata.ino())
+    });
+    host_ns.is_some_and(|host| event_ns != host)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn alert_is_foreign_mount_namespace(_alert: &Alert) -> bool {
+    false
 }
 
 fn handle_task(
@@ -344,13 +403,14 @@ fn handle_task_with_hook(
     allowlist_paths: &[String],
     after_validation: impl FnOnce(&mut u32, &mut ProcessTarget),
 ) {
-    match decide_response(
+    match decide_response_with_namespace(
         task.pid,
         task.image.as_deref(),
         prevention_enabled,
         self_pid,
         allowlist_images,
         allowlist_paths,
+        task.foreign_mount_namespace,
     ) {
         ResponseDecision::MissingPid => {
             warn_limited("missing_pid", |suppressed_warnings| {
@@ -894,6 +954,7 @@ pub(crate) mod tests {
                     image: Some(protected_images().remove(0)),
                     identity: None,
                     latest_start: None,
+                    foreign_mount_namespace: false,
                 },
                 true,
                 9999,
@@ -1020,6 +1081,7 @@ pub(crate) mod tests {
                 image: Some(identity.image.clone()),
                 identity: Some(identity),
                 latest_start: None,
+                foreign_mount_namespace: false,
             }
         }
 

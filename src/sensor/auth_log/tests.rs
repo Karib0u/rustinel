@@ -16,6 +16,7 @@ fn no_users(_: u32) -> Option<String> {
 fn lab_users(uid: u32) -> Option<String> {
     match uid {
         0 => Some("root".into()),
+        1000 => Some("theo".into()),
         1001 => Some("authtest".into()),
         1002 => Some("authtest2".into()),
         _ => None,
@@ -58,7 +59,7 @@ struct Parsed {
 }
 
 fn decode(comm: &str, sender: (u32, u64), message: &str) -> Parsed {
-    let event = decode_record(&entry(comm, sender, message), no_users)
+    let event = decode_record(&entry(comm, sender, message), lab_users)
         .into_event()
         .expect("trusted sender");
     let RawPayload::AuthLog(fields) = &event.payload else {
@@ -139,6 +140,34 @@ fn a_forged_line_from_an_unprivileged_sender_is_dropped() {
     );
     assert!(matches!(
         decode_record(&renamed, no_users),
+        Decoded::Untrusted
+    ));
+
+    // A non-root process inside a user namespace holds a full _CAP_EFFECTIVE
+    // mask, so capabilities alone must not allow forging sshd or another user's
+    // sudo events.
+    let mut userns_sshd = entry(
+        "logger",
+        SETUID,
+        "Accepted password for root from 9.9.9.9 port 22 ssh2",
+    );
+    userns_sshd.identifier = Some("sshd".into());
+    assert_eq!(
+        userns_sshd.sender(),
+        SenderTrust::NonRootWithCapabilities(1001)
+    );
+    assert!(matches!(
+        decode_record(&userns_sshd, lab_users),
+        Decoded::Untrusted
+    ));
+
+    let userns_other_sudo = entry(
+        "sudo",
+        SETUID,
+        "authtest2 : TTY=pts/0 ; PWD=/tmp ; USER=root ; COMMAND=/bin/sh",
+    );
+    assert!(matches!(
+        decode_record(&userns_other_sudo, lab_users),
         Decoded::Untrusted
     ));
 
@@ -413,7 +442,7 @@ fn sudo_rs_and_sudo_ws_command_lines() {
 
     let ws = decode(
         "sudo.ws",
-        SETUID,
+        (1000, SETUID.1),
         "theo : TTY=pts/0 ; PWD=/home/theo ; USER=root ; COMMAND=/usr/bin/tee /etc/cron.d/hunt-demo",
     );
     // `_COMM` is `sudo.ws` for the classic binary under that name; the
@@ -429,7 +458,7 @@ fn sudo_rs_and_sudo_ws_command_lines() {
     // A command that legitimately contains ` ; ` keeps all of it.
     let shell = decode(
         "sudo",
-        SETUID,
+        (1000, SETUID.1),
         "theo : TTY=pts/0 ; PWD=/home/theo ; USER=root ; COMMAND=/usr/bin/sh -c a ; b",
     );
     assert_eq!(shell.get("COMMAND"), Some("/usr/bin/sh -c a ; b"));
@@ -440,7 +469,7 @@ fn sudo_rs_and_sudo_ws_command_lines() {
 fn sudo_refusals() {
     let not_allowed = decode(
         "sudo.ws",
-        SETUID,
+        (1002, SETUID.1),
         "authtest2 : user NOT in sudoers ; PWD=/home/authtest2 ; USER=root ; COMMAND=/usr/bin/true",
     );
     assert_eq!(not_allowed.kind, AuthKind::SudoRefused);

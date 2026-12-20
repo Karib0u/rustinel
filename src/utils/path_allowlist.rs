@@ -60,6 +60,9 @@ impl PathAllowlistPolicy {
 }
 
 pub(crate) fn matches_normalized(path: &str, normalized_prefixes: &[String]) -> bool {
+    if has_parent_dir_segment(path) {
+        return false;
+    }
     if normalized_prefixes.iter().any(|prefix| {
         prefix
             .strip_prefix('!')
@@ -70,4 +73,25 @@ pub(crate) fn matches_normalized(path: &str, normalized_prefixes: &[String]) -> 
     normalized_prefixes
         .iter()
         .any(|prefix| !prefix.starts_with('!') && path.starts_with(prefix))
+}
+
+fn has_parent_dir_segment(path: &str) -> bool {
+    path.split(['/', '\\']).any(|segment| segment == "..")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parent_traversal_segments_never_match_allowlist() {
+        let prefixes = PathAllowlistPolicy::ScannerDirectory
+            .normalize_prefixes(&["/usr/bin".to_string(), r"C:\Windows".to_string()]);
+        assert!(!PathAllowlistPolicy::ScannerDirectory
+            .is_match("/usr/bin/../../tmp/evil", &prefixes));
+        assert!(!PathAllowlistPolicy::ResponseDirectory
+            .is_match("/usr/bin/../tmp/evil", &prefixes));
+        assert!(!PathAllowlistPolicy::IocPrefix
+            .is_match(r"C:\Windows\..\Temp\evil.exe", &prefixes));
+    }
 }

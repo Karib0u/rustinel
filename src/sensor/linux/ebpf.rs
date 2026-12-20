@@ -264,11 +264,23 @@ impl Sensor for EbpfSensor {
         // argv is only reachable while `execve` is still running, so it is
         // snapshotted at syscall entry and joined to the exec event above.
         attach_tracepoint(&mut bpf, "handle_execve", "syscalls", "sys_enter_execve")?;
+        attach_optional_tracepoint(
+            &mut bpf,
+            "handle_execve_exit",
+            "syscalls",
+            "sys_exit_execve",
+        )?;
         attach_tracepoint(
             &mut bpf,
             "handle_execveat",
             "syscalls",
             "sys_enter_execveat",
+        )?;
+        attach_optional_tracepoint(
+            &mut bpf,
+            "handle_execveat_exit",
+            "syscalls",
+            "sys_exit_execveat",
         )?;
         attach_tracepoint(&mut bpf, "handle_clone", "syscalls", "sys_enter_clone")?;
         attach_optional_tracepoint(&mut bpf, "handle_clone3", "syscalls", "sys_enter_clone3")?;

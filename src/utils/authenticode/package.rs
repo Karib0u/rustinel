@@ -25,6 +25,11 @@ use crate::vocab::{SignatureFault, SignatureVerdict};
 
 const BLOCK_BYTES: usize = 64 * 1024;
 const PACKAGE_CACHE_ENTRIES: usize = 64;
+/// Upper bound on `AppxBlockMap.xml` reads so an attacker-controlled directory
+/// cannot exhaust agent memory during XML parsing.
+const MAX_BLOCK_MAP_BYTES: u64 = 16 * 1024 * 1024;
+/// Upper bound on `AppxSignature.p7x` reads when checking the `AXBM` binding.
+const MAX_SIGNATURE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// A package root and the path of a file inside it.
 pub(super) struct PackageFile {
@@ -94,11 +99,49 @@ fn state(path: &Path) -> Option<(u64, Option<SystemTime>)> {
     Some((metadata.len(), metadata.modified().ok()))
 }
 
+fn read_bounded_bytes(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if metadata.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > limit {
+        return None;
+    }
+    Some(bytes)
+}
+
+/// Extract the first `AXBM` SHA-256 digest from the signed `SpcIndirectDataContent`
+/// payload inside `AppxSignature.p7x` and compare it with `block_map_digest`.
+///
+/// Using the first `AXBM` marker ensures we match the signed content block near
+/// the start of the PKCS#7 structure rather than anything appended in unsigned
+/// attributes at the end.
+fn signature_binds_block_map(signature_bytes: &[u8], block_map_digest: &[u8; 32]) -> bool {
+    const AXBM: &[u8; 4] = b"AXBM";
+    let Some(pos) = signature_bytes
+        .windows(AXBM.len())
+        .position(|window| window == AXBM)
+    else {
+        return false;
+    };
+    signature_bytes
+        .get(pos + AXBM.len()..pos + AXBM.len() + 32)
+        .is_some_and(|digest| digest == block_map_digest)
+}
+
 fn load(root: &Path) -> Option<Arc<Package>> {
     let signature_path = root.join("AppxSignature.p7x");
     let block_map_path = root.join("AppxBlockMap.xml");
     let signature_state = state(&signature_path)?;
     let block_map_state = state(&block_map_path)?;
+    if signature_state.0 > MAX_SIGNATURE_BYTES || block_map_state.0 > MAX_BLOCK_MAP_BYTES {
+        return None;
+    }
     {
         let cached = cache().lock().unwrap_or_else(|p| p.into_inner());
         if let Some(package) = cached.get(root) {
@@ -110,14 +153,34 @@ fn load(root: &Path) -> Option<Arc<Package>> {
         }
     }
     let (outcome, signer) = verify_signature_file(&signature_path);
-    let verdict = match outcome {
+    let mut verdict = match outcome {
         TrustOutcome::Valid => PackageVerdict::Valid { signer },
         TrustOutcome::Fault(fault) => PackageVerdict::Invalid { fault, signer },
         TrustOutcome::NotSigned | TrustOutcome::Inconclusive => PackageVerdict::Unusable,
     };
-    let files = match std::fs::read_to_string(&block_map_path) {
-        Ok(text) => parse_block_map(&text).unwrap_or_default(),
-        Err(_) => HashMap::new(),
+    let block_map_bytes = read_bounded_bytes(&block_map_path, MAX_BLOCK_MAP_BYTES);
+    let signature_bytes = read_bounded_bytes(&signature_path, MAX_SIGNATURE_BYTES);
+    let files = match (&block_map_bytes, &signature_bytes) {
+        (Some(bm_bytes), Some(sig_bytes)) => {
+            let digest: [u8; 32] = Sha256::digest(bm_bytes).into();
+            if matches!(verdict, PackageVerdict::Valid { .. })
+                && !signature_binds_block_map(sig_bytes, &digest)
+            {
+                let signer = match verdict {
+                    PackageVerdict::Valid { signer } => signer,
+                    _ => None,
+                };
+                verdict = PackageVerdict::Invalid {
+                    fault: SignatureFault::Invalid,
+                    signer,
+                };
+            }
+            std::str::from_utf8(bm_bytes)
+                .ok()
+                .and_then(parse_block_map)
+                .unwrap_or_default()
+        }
+        _ => HashMap::new(),
     };
     let package = Arc::new(Package {
         signature_state,

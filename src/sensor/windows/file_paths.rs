@@ -52,6 +52,10 @@ struct Entry {
     /// tag the slot left behind by the first insert would evict the second.
     seq: u64,
     at: i64,
+    /// PID that indexed this handle, when known. Used to enforce a per-process
+    /// quota so one noisy or malicious process cannot flush other processes'
+    /// handles out of the global cache.
+    owner: Option<u32>,
 }
 
 pub(super) struct BoundedIndex {
@@ -60,9 +64,13 @@ pub(super) struct BoundedIndex {
     /// slot whose key is gone, or whose `seq` no longer matches the live entry,
     /// is stale and is discarded rather than acted on.
     order: VecDeque<(u64, u64)>,
+    /// Per-PID live counts and FIFO queues enforcing `per_owner_cap`.
+    owner_counts: HashMap<u32, usize>,
+    owner_order: HashMap<u32, VecDeque<(u64, u64)>>,
     capacity: usize,
+    per_owner_cap: usize,
     next_seq: u64,
-    /// Live entries dropped to stay under `capacity`.
+    /// Live entries dropped to stay under `capacity` or `per_owner_cap`.
     ///
     /// The cap only binds when processes hold handles open without closing
     /// them, and an evicted handle is one whose later writes can no longer be
@@ -74,20 +82,32 @@ pub(super) struct BoundedIndex {
 
 impl BoundedIndex {
     pub(super) fn with_capacity(capacity: usize) -> Self {
+        let per_owner_cap = if capacity == 0 {
+            0
+        } else {
+            (capacity / 4).max(1)
+        };
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
+            owner_counts: HashMap::new(),
+            owner_order: HashMap::new(),
             capacity,
+            per_owner_cap,
             next_seq: 0,
             capacity_evictions: 0,
         }
     }
 
     pub(super) fn insert(&mut self, key: u64, path: &str) {
-        self.insert_at(key, path, i64::MAX);
+        self.insert_for(key, path, i64::MAX, None);
     }
 
-    fn insert_at(&mut self, key: u64, path: &str, at: i64) {
+    pub(super) fn insert_owned(&mut self, key: u64, path: &str, owner: Option<u32>) {
+        self.insert_for(key, path, i64::MAX, owner);
+    }
+
+    fn insert_for(&mut self, key: u64, path: &str, at: i64, owner: Option<u32>) {
         if let Some(entry) = self.entries.get_mut(&key) {
             // Re-inserting a live key updates the path but keeps its queue
             // slot; pushing again would let one busy handle fill `order` with
@@ -106,9 +126,15 @@ impl BoundedIndex {
                     path: path.to_string(),
                     seq,
                     at,
+                    owner,
                 },
             );
             self.order.push_back((key, seq));
+            if let Some(pid) = owner {
+                *self.owner_counts.entry(pid).or_insert(0) += 1;
+                self.owner_order.entry(pid).or_default().push_back((key, seq));
+                self.enforce_owner_cap(pid);
+            }
         }
 
         while self.entries.len() > self.capacity {
@@ -118,7 +144,9 @@ impl BoundedIndex {
                     // A slot orphaned by forget-then-reinsert must not remove
                     // the newer entry that reused the key.
                     if self.entries.get(&oldest).is_some_and(|e| e.seq == seq) {
-                        self.entries.remove(&oldest);
+                        if let Some(removed) = self.entries.remove(&oldest) {
+                            self.decrement_owner(removed.owner);
+                        }
                         self.capacity_evictions = self.capacity_evictions.saturating_add(1);
                     }
                 }
@@ -135,12 +163,58 @@ impl BoundedIndex {
         }
     }
 
+    fn enforce_owner_cap(&mut self, pid: u32) {
+        while self.owner_counts.get(&pid).copied().unwrap_or(0) > self.per_owner_cap {
+            let popped = self
+                .owner_order
+                .get_mut(&pid)
+                .and_then(VecDeque::pop_front);
+            let Some((oldest, seq)) = popped else {
+                break;
+            };
+            if self
+                .entries
+                .get(&oldest)
+                .is_some_and(|e| e.seq == seq && e.owner == Some(pid))
+            {
+                self.entries.remove(&oldest);
+                self.decrement_owner(Some(pid));
+                self.capacity_evictions = self.capacity_evictions.saturating_add(1);
+            }
+        }
+        if let Some(queue) = self.owner_order.get_mut(&pid) {
+            if queue.len() > self.per_owner_cap.saturating_mul(2) {
+                let entries = &self.entries;
+                queue.retain(|(key, seq)| {
+                    entries
+                        .get(key)
+                        .is_some_and(|e| e.seq == *seq && e.owner == Some(pid))
+                });
+            }
+        }
+    }
+
+    fn decrement_owner(&mut self, owner: Option<u32>) {
+        let Some(pid) = owner else {
+            return;
+        };
+        if let Some(count) = self.owner_counts.get_mut(&pid) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.owner_counts.remove(&pid);
+                self.owner_order.remove(&pid);
+            }
+        }
+    }
+
     pub(super) fn get(&self, key: u64) -> Option<&str> {
         self.entries.get(&key).map(|entry| entry.path.as_str())
     }
 
     pub(super) fn forget(&mut self, key: u64) {
-        self.entries.remove(&key);
+        if let Some(removed) = self.entries.remove(&key) {
+            self.decrement_owner(removed.owner);
+        }
     }
 
     pub(super) fn capacity_evictions(&self) -> u64 {
@@ -190,15 +264,26 @@ impl FilePathCache {
         path: &str,
         at: i64,
     ) {
+        self.learn_at_for_pid(file_object, file_key, path, at, None);
+    }
+
+    pub(super) fn learn_at_for_pid(
+        &mut self,
+        file_object: Option<u64>,
+        file_key: Option<u64>,
+        path: &str,
+        at: i64,
+        pid: Option<u32>,
+    ) {
         if path.is_empty() {
             return;
         }
         if let Some(object) = file_object {
-            self.by_object.insert_at(object, path, at);
+            self.by_object.insert_for(object, path, at, pid);
         }
         if let Some(key) = file_key {
             self.retire_seed(key, at);
-            self.by_key.insert_at(key, path, at);
+            self.by_key.insert_for(key, path, at, pid);
         }
     }
 

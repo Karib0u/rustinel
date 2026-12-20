@@ -289,11 +289,9 @@ fn verify_tree(path: &Path, policy: Policy, visited: &mut HashSet<PathBuf>) -> R
 
 #[cfg(unix)]
 mod imp {
-    use std::collections::HashMap;
     use std::fs::{self, Metadata};
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
-    use std::sync::Mutex;
 
     use anyhow::{bail, Context, Result};
 
@@ -325,9 +323,10 @@ mod imp {
 
     fn verify(path: &Path, metadata: &Metadata, policy: Policy, parent: bool) -> Result<()> {
         let mode = metadata.mode();
+        let has_acl = has_posix_access_acl(path);
         let group_write = mode & 0o020 != 0
-            && metadata.gid() != 0
-            && !is_private_group(metadata.gid(), metadata.uid());
+            && (has_acl
+                || (metadata.gid() != 0 && !is_private_group(metadata.gid(), metadata.uid())));
         let other_write = mode & 0o002 != 0;
         let sticky_parent = parent && metadata.is_dir() && mode & STICKY != 0;
         if (group_write || other_write) && !sticky_parent {
@@ -351,22 +350,60 @@ mod imp {
         Ok(())
     }
 
-    /// Whether `gid` is the user-private group of `uid`: that account's
-    /// primary group with no other members. Debian, Ubuntu, and Fedora give
-    /// every account one and default to umask 002, so group write on such a
-    /// group grants nobody else anything.
-    pub(super) fn is_private_group(gid: u32, uid: u32) -> bool {
-        static CACHE: Mutex<Option<HashMap<(u32, u32), bool>>> = Mutex::new(None);
-        let mut cache = CACHE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *cache
-            .get_or_insert_with(HashMap::new)
-            .entry((gid, uid))
-            .or_insert_with(|| primary_gid(uid) == Some(gid) && group_has_no_members(gid))
+    /// On Linux, a `system.posix_acl_access` xattr reinterprets the POSIX
+    /// group permission bits as the ACL mask, so `g+w` can grant write access
+    /// to named ACL entries even when the owning group is gid 0 or private.
+    #[cfg(target_os = "linux")]
+    fn has_posix_access_acl(path: &Path) -> bool {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+            return true;
+        };
+        // SAFETY: `c_path` and the xattr name are NUL-terminated C strings;
+        // passing a null buffer and size 0 queries attribute existence/length.
+        let len = unsafe {
+            libc::lgetxattr(
+                c_path.as_ptr(),
+                c"system.posix_acl_access".as_ptr(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        len >= 0
     }
 
-    fn primary_gid(uid: u32) -> Option<u32> {
+    #[cfg(not(target_os = "linux"))]
+    fn has_posix_access_acl(_path: &Path) -> bool {
+        false
+    }
+
+    /// Whether `gid` is the user-private group of `uid`: that account's
+    /// primary group, named after the user, with no supplementary members and
+    /// no other `/etc/passwd` account sharing that primary GID.
+    ///
+    /// Not cached across calls so group membership changes take effect on
+    /// config/rule reloads.
+    pub(super) fn is_private_group(gid: u32, uid: u32) -> bool {
+        let Some((user_name, user_gid)) = passwd_entry(uid) else {
+            return false;
+        };
+        if user_gid != gid {
+            return false;
+        }
+        let Some(group_name) = empty_group_name(gid) else {
+            return false;
+        };
+        if group_name != user_name {
+            return false;
+        }
+        no_other_passwd_primary_gid(gid, uid)
+    }
+
+    fn passwd_entry(uid: u32) -> Option<(Vec<u8>, u32)> {
+        use std::ffi::CStr;
+
         let mut buffer = vec![0 as libc::c_char; 16 * 1024];
         // SAFETY: libc::passwd is a plain C struct of integers and pointers, for
         // which all-zero bytes (null pointers) is a valid value.
@@ -374,7 +411,7 @@ mod imp {
         let mut result = std::ptr::null_mut();
         // SAFETY: `passwd` and `result` are valid out-pointers, and `buffer` is
         // writable for exactly the `buffer.len()` bytes passed. Strings inside
-        // `passwd` point into `buffer`, which outlives the single field read below.
+        // `passwd` point into `buffer`, which outlives the reads below.
         let status = unsafe {
             libc::getpwuid_r(
                 uid as libc::uid_t,
@@ -384,18 +421,27 @@ mod imp {
                 &mut result,
             )
         };
-        (status == 0 && !result.is_null()).then_some(passwd.pw_gid as u32)
+        if status != 0 || result.is_null() || passwd.pw_name.is_null() {
+            return None;
+        }
+        // SAFETY: `pw_name` is a non-null NUL-terminated string inside `buffer`.
+        let name = unsafe { CStr::from_ptr(passwd.pw_name) }.to_bytes().to_vec();
+        Some((name, passwd.pw_gid as u32))
     }
 
-    fn group_has_no_members(gid: u32) -> bool {
+    /// Return the group name if `gid` resolves and has no supplementary members
+    /// in `gr_mem`.
+    fn empty_group_name(gid: u32) -> Option<Vec<u8>> {
+        use std::ffi::CStr;
+
         let mut buffer = vec![0 as libc::c_char; 64 * 1024];
         // SAFETY: libc::group is a plain C struct of integers and pointers, for
         // which all-zero bytes (null pointers) is a valid value.
         let mut group: libc::group = unsafe { std::mem::zeroed() };
         let mut result = std::ptr::null_mut();
         // SAFETY: `group` and `result` are valid out-pointers, and `buffer` is
-        // writable for exactly the `buffer.len()` bytes passed. `gr_mem` points
-        // into `buffer`, which is still alive when it is read below.
+        // writable for exactly the `buffer.len()` bytes passed. `gr_mem` and
+        // `gr_name` point into `buffer`, which is still alive when read below.
         let status = unsafe {
             libc::getgrgid_r(
                 gid as libc::gid_t,
@@ -405,11 +451,44 @@ mod imp {
                 &mut result,
             )
         };
-        status == 0
-            && !result.is_null()
-            // SAFETY: a successful getgrgid_r leaves `gr_mem` as a null-terminated
-            // array of pointers inside `buffer`, so reading its first element is valid.
-            && (group.gr_mem.is_null() || unsafe { (*group.gr_mem).is_null() })
+        if status != 0 || result.is_null() || group.gr_name.is_null() {
+            return None;
+        }
+        // SAFETY: a successful getgrgid_r leaves `gr_mem` as a null-terminated
+        // array of pointers inside `buffer`, so reading its first element is valid.
+        let has_members = !group.gr_mem.is_null() && !unsafe { (*group.gr_mem).is_null() };
+        if has_members {
+            return None;
+        }
+        // SAFETY: `gr_name` is a non-null NUL-terminated string inside `buffer`.
+        let name = unsafe { CStr::from_ptr(group.gr_name) }.to_bytes().to_vec();
+        Some(name)
+    }
+
+    /// Ensure no other local `/etc/passwd` account uses `gid` as its primary GID.
+    fn no_other_passwd_primary_gid(gid: u32, uid: u32) -> bool {
+        let Ok(contents) = fs::read_to_string("/etc/passwd") else {
+            return false;
+        };
+        for line in contents.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut fields = line.split(':');
+            let _name = fields.next();
+            let _passwd = fields.next();
+            let Ok(entry_uid) = fields.next().unwrap_or_default().parse::<u32>() else {
+                continue;
+            };
+            let Ok(entry_gid) = fields.next().unwrap_or_default().parse::<u32>() else {
+                continue;
+            };
+            if entry_gid == gid && entry_uid != uid {
+                return false;
+            }
+        }
+        true
     }
 }
 

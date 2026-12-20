@@ -32,7 +32,8 @@ struct Pending<T> {
 pub(super) struct ProcessCorrelation {
     classic: HashMap<u32, VecDeque<Pending<ClassicProcess>>>,
     manifest: HashMap<u32, VecDeque<Pending<RawEvent>>>,
-    count: usize,
+    classic_count: usize,
+    manifest_count: usize,
     unavailable: bool,
     metrics: Arc<ProcessCorrelationCounters>,
 }
@@ -44,6 +45,11 @@ impl ProcessCorrelation {
             metrics,
             ..Self::default()
         }
+    }
+
+    #[cfg(test)]
+    fn count(&self) -> usize {
+        self.classic_count + self.manifest_count
     }
 }
 
@@ -85,7 +91,7 @@ impl ProcessCorrelation {
                             && entry.value.object == object
                             && entry.value.at <= filetime_to_system_time(record.raw_timestamp()))
                     });
-                    self.count -= before - entries.len();
+                    self.classic_count -= before - entries.len();
                     for entry in entries.iter_mut().filter(|entry| {
                         entry.value.object == object
                             && entry.value.at <= filetime_to_system_time(record.raw_timestamp())
@@ -142,9 +148,9 @@ impl ProcessCorrelation {
             received: now,
             value,
         });
-        self.count += 1;
+        self.classic_count += 1;
         let mut out = self.resolve(pid);
-        if self.count > CAPACITY {
+        if self.classic_count > CAPACITY {
             out.extend(self.expire(Instant::now(), false));
         }
         out
@@ -179,9 +185,9 @@ impl ProcessCorrelation {
             received: Instant::now(),
             value: event,
         });
-        self.count += 1;
+        self.manifest_count += 1;
         let mut out = self.resolve(pid);
-        if self.count > CAPACITY {
+        if self.manifest_count > CAPACITY {
             out.extend(self.expire(Instant::now(), false));
         }
         out
@@ -197,7 +203,7 @@ impl ProcessCorrelation {
                 if manifest[index].value.action != SensorAction::Start {
                     if index == 0 {
                         out.push(manifest.remove(index).unwrap().value);
-                        self.count -= 1;
+                        self.manifest_count -= 1;
                         continue;
                     }
                     index += 1;
@@ -225,7 +231,8 @@ impl ProcessCorrelation {
                 }
                 let mut event = manifest.remove(index).unwrap().value;
                 let facts = classic.remove(classic_index).unwrap().value;
-                self.count -= 2;
+                self.manifest_count -= 1;
+                self.classic_count -= 1;
                 if let RawPayload::Process(fields) = &mut event.payload {
                     let evidence = fields
                         .windows_mut()
@@ -271,9 +278,10 @@ impl ProcessCorrelation {
     pub(super) fn expire(&mut self, now: Instant, all: bool) -> Vec<RawEvent> {
         let mut out = Vec::new();
         for entries in self.manifest.values_mut() {
-            while entries.front().is_some_and(|entry| {
-                all || self.count > CAPACITY || now.duration_since(entry.received) >= WINDOW
-            }) {
+            while entries
+                .front()
+                .is_some_and(|entry| all || now.duration_since(entry.received) >= WINDOW)
+            {
                 let event = entries.pop_front().unwrap().value;
                 if event.action == SensorAction::Start {
                     self.metrics
@@ -281,19 +289,79 @@ impl ProcessCorrelation {
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 out.push(event);
-                self.count -= 1;
+                self.manifest_count -= 1;
             }
         }
         for entries in self.classic.values_mut() {
-            while entries.front().is_some_and(|entry| {
-                all || self.count > CAPACITY || now.duration_since(entry.received) >= WINDOW
-            }) {
+            while entries
+                .front()
+                .is_some_and(|entry| all || now.duration_since(entry.received) >= WINDOW)
+            {
                 let entry = entries.pop_front().unwrap();
-                self.count -= 1;
+                self.classic_count -= 1;
                 if !entry.value.rundown {
                     self.metrics
                         .classic_unmatched
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+        // Capacity eviction runs per-side in oldest-`received` order so classic
+        // rundown bursts never evict brand-new manifest `ProcessStart` events.
+        while self.manifest_count > CAPACITY {
+            let Some(&oldest_pid) = self
+                .manifest
+                .iter()
+                .filter_map(|(pid, entries)| entries.front().map(|e| (pid, e.received)))
+                .min_by_key(|&(_, received)| received)
+                .map(|(pid, _)| pid)
+            else {
+                break;
+            };
+            if let Some(entries) = self.manifest.get_mut(&oldest_pid) {
+                if let Some(entry) = entries.pop_front() {
+                    if entry.value.action == SensorAction::Start {
+                        self.metrics
+                            .unmatched
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    out.push(entry.value);
+                    self.manifest_count -= 1;
+                }
+            }
+        }
+        while self.classic_count > CAPACITY {
+            // Prefer evicting rundown entries before live classic starts.
+            let victim = self
+                .classic
+                .iter()
+                .filter_map(|(&pid, entries)| {
+                    entries
+                        .iter()
+                        .enumerate()
+                        .find(|(_, e)| e.value.rundown)
+                        .map(|(idx, e)| (pid, idx, e.received))
+                })
+                .min_by_key(|&(_, _, received)| received)
+                .or_else(|| {
+                    self.classic
+                        .iter()
+                        .filter_map(|(&pid, entries)| {
+                            entries.front().map(|e| (pid, 0usize, e.received))
+                        })
+                        .min_by_key(|&(_, _, received)| received)
+                });
+            let Some((victim_pid, victim_idx, _)) = victim else {
+                break;
+            };
+            if let Some(entries) = self.classic.get_mut(&victim_pid) {
+                if let Some(entry) = entries.remove(victim_idx) {
+                    self.classic_count -= 1;
+                    if !entry.value.rundown {
+                        self.metrics
+                            .classic_unmatched
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -433,7 +501,7 @@ mod tests {
                 Some("classic")
             );
             assert!(correlation.expire(now + WINDOW, true).is_empty());
-            assert_eq!(correlation.count, 0);
+            assert_eq!(correlation.count(), 0);
         }
     }
 
@@ -673,9 +741,9 @@ mod tests {
             correlation.insert_classic(facts, now);
         }
         correlation.expire(now, false);
-        assert!(correlation.count <= CAPACITY);
+        assert!(correlation.count() <= CAPACITY);
         correlation.expire(now + WINDOW, false);
-        assert_eq!(correlation.count, 0);
+        assert_eq!(correlation.count(), 0);
     }
 
     #[test]
@@ -684,11 +752,11 @@ mod tests {
         let mut facts = classic(BASE + 150, "existing");
         facts.rundown = true;
         assert!(correlation.insert_classic(facts, Instant::now()).is_empty());
-        assert_eq!(correlation.count, 1);
+        assert_eq!(correlation.count(), 1);
         assert!(correlation.manifest(manifest(BASE, BASE + 100)).is_empty());
         let out = correlation.disable();
         assert_eq!(out.len(), 1);
-        assert_eq!(correlation.count, 0);
+        assert_eq!(correlation.count(), 0);
         // Collection failure restores immediate manifest delivery.
         assert_eq!(correlation.manifest(manifest(BASE, BASE + 100)).len(), 1);
     }

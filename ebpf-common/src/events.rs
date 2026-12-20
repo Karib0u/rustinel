@@ -129,6 +129,16 @@ pub const CONNECT_RESULT_EINPROGRESS: i32 = -115;
 /// failed.
 pub const CONNECT_RESULT_EINTR: i32 = -4;
 
+/// `-ERESTARTSYS` / `-ERESTARTNOINTR` / `-ERESTARTNOHAND` /
+/// `-ERESTART_RESTARTBLOCK`: in-kernel errno values returned by
+/// `inet_stream_connect` and `sys_exit_connect` when a signal interrupts a
+/// blocking `connect(2)` without `SO_SNDTIMEO`. The kernel continues the TCP
+/// handshake in the background, so these must be treated like `-EINTR`.
+pub const CONNECT_RESULT_ERESTARTSYS: i32 = -512;
+pub const CONNECT_RESULT_ERESTARTNOINTR: i32 = -513;
+pub const CONNECT_RESULT_ERESTARTNOHAND: i32 = -514;
+pub const CONNECT_RESULT_ERESTART_RESTARTBLOCK: i32 = -516;
+
 /// Whether a `connect(2)` return value describes a connection that was
 /// established or is under way.
 ///
@@ -136,13 +146,17 @@ pub const CONNECT_RESULT_EINTR: i32 = -4;
 /// `ENETUNREACH`, and the rest — is a failed attempt and is not a connection.
 /// `EALREADY` and `EISCONN` are excluded for a different reason: they report a
 /// connect that an earlier call already emitted.
-///
-/// **Mirrored in `src/sensor/linux/events.rs`** — keep both copies in step.
 #[inline(always)]
 pub fn connect_result_is_connection(result: i32) -> bool {
     matches!(
         result,
-        CONNECT_RESULT_OK | CONNECT_RESULT_EINPROGRESS | CONNECT_RESULT_EINTR
+        CONNECT_RESULT_OK
+            | CONNECT_RESULT_EINPROGRESS
+            | CONNECT_RESULT_EINTR
+            | CONNECT_RESULT_ERESTARTSYS
+            | CONNECT_RESULT_ERESTARTNOINTR
+            | CONNECT_RESULT_ERESTARTNOHAND
+            | CONNECT_RESULT_ERESTART_RESTARTBLOCK
     )
 }
 
