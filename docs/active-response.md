@@ -1,3 +1,7 @@
+---
+description: Configure Rustinel active response to terminate alerted processes safely with dry-run mode, PID-reuse protection, and allowlists.
+---
+
 # Use active response
 
 Active response terminates the process behind an alert.

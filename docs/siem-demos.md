@@ -1,3 +1,7 @@
+---
+description: Forward Rustinel ECS NDJSON alerts to Elastic, Splunk, Wazuh, or HTTP webhooks using Filebeat or your own log shipper.
+---
+
 # Forward alerts
 
 Rustinel writes one JSON alert per line to `alerts.json.<date>` in the alert directory, where `<date>` is the UTC date and the file rotates at midnight UTC.

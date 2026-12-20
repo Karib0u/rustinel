@@ -1,3 +1,7 @@
+---
+description: Compare endpoint telemetry and Sigma field coverage across Windows (ETW), Linux (eBPF), and macOS (Endpoint Security).
+---
+
 # Platform coverage
 
 ## What each platform collects
