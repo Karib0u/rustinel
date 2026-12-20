@@ -17,6 +17,8 @@ nav = [
         { "Installation" = "installation.md" },
         { "Quickstart" = "getting-started.md" },
         { "Deploy on an endpoint" = "operations.md" },
+        { "Windows host logging" = "windows-logging.md" },
+        { "macOS permissions" = "macos-permissions.md" },
     ] },
 
     { "Guides" = [
@@ -26,11 +28,8 @@ nav = [
         { "Forward alerts" = "siem-demos.md" },
         { "Use active response" = "active-response.md" },
         { "Upgrade" = "upgrade.md" },
-    ] },
-
-    { "Platform setup" = [
-        { "Windows host logging" = "windows-logging.md" },
-        { "macOS permissions" = "macos-permissions.md" },
+        { "Troubleshooting" = "troubleshooting.md" },
+        { "FAQ" = "faq.md" },
     ] },
 
     { "Concepts" = [
@@ -49,17 +48,14 @@ nav = [
         { "Configuration" = "configuration.md" },
         { "Alert and recording format" = "output.md" },
         { "Sigma support" = "sigma.md" },
-        { "Windows Security events" = "windows-security-events.md" },
-        { "Linux process fields" = "linux-process-fields.md" },
-        { "Linux authentication events" = "linux-auth-log.md" },
         { "Field availability" = "field-availability.md" },
         { "Doctor checks" = "doctor.md" },
         { "telemetry.json" = "telemetry.md" },
-    ] },
-
-    { "Help" = [
-        { "Troubleshooting" = "troubleshooting.md" },
-        { "FAQ" = "faq.md" },
+        { "Platform fields & events" = [
+            { "Windows Security events" = "windows-security-events.md" },
+            { "Linux process fields" = "linux-process-fields.md" },
+            { "Linux authentication events" = "linux-auth-log.md" },
+        ] },
     ] },
 
     { "Contributing" = [
@@ -73,6 +69,8 @@ nav = [
 # Open Graph and Twitter card meta, see overrides/main.html.
 custom_dir = "overrides"
 language = "en"
+logo = "images/logo-rustinel-universal.png"
+favicon = "images/logo-rustinel-universal.png"
 features = [
     "announce.dismiss",
     "content.action.edit",
@@ -89,18 +87,24 @@ features = [
     "navigation.instant.progress",
     "navigation.path",
     "navigation.sections",
+    "navigation.tabs",
+    "navigation.tabs.sticky",
     "navigation.top",
     "navigation.tracking",
     "search.highlight",
+    "search.share",
+    "search.suggest",
     "toc.follow",
 ]
 
 [[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
 scheme = "default"
 toggle.icon = "lucide/sun"
 toggle.name = "Switch to dark mode"
 
 [[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
 scheme = "slate"
 toggle.icon = "lucide/moon"
 toggle.name = "Switch to light mode"

@@ -5,8 +5,10 @@ To report a vulnerability, see [SECURITY.md](https://github.com/Karib0u/rustinel
 
 ## Scope
 
-Rustinel detects and reports.
-It is not a replacement for a commercial EDR:
+!!! info "Detection, not commercial EDR protection"
+
+    Rustinel detects and reports locally.
+    It does not replace a commercial EDR.
 
 - No kernel self-protection or anti-tamper.
   A privileged attacker can stop the ETW trace, unload the eBPF programs, or kill the agent.

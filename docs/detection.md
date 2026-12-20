@@ -40,32 +40,28 @@ Correlation state lives in memory, so a Sigma reload starts new windows.
 
 ### Deferred pass
 
-Windows `Hashes` and `Imphash` are computed from the image file after the event, which takes longer than inline evaluation allows.
-Rules that select on either field run in a separate pass, once per event, as soon as the fields are ready or 2 seconds after the event, whichever comes first.
+Windows `Hashes`, `Imphash`, and Authenticode fields (`Signed`, `Signature`, `SignatureStatus`) are computed from the image file after the event, which takes longer than inline evaluation allows.
+Rules that select on them run once in a deferred pass as soon as the fields are ready, or 2 seconds after the event, whichever comes first.
 
-- Only what loaded rules need is computed: `Hashes|contains: 'SHA256=...'` computes SHA256 alone.
-- `Hashes` follows Sysmon: `SHA1=...,MD5=...,SHA256=...,IMPHASH=...`, uppercase hex.
-  `Imphash` is lowercase and matches pefile, YARA, and VirusTotal.
-  A file that is not a PE, or imports nothing, has no imphash.
-- The file is read as it is when hashed, so an image replaced right after it starts is hashed as the replacement.
-  Both fields are marked `derived`.
-- When the fields are not ready in time, or the image is unreadable or larger than 128 MB, the rules still run once without them.
-  `rustinel doctor` counts these under `artifact_resolver`.
-- One event can raise one alert inline and one from the deferred pass.
-  Deferred alerts reach correlation up to 2 seconds late, so a correlation window shorter than that can miss them.
-- Windows image loads and driver loads also get `Signed`, `Signature`, and `SignatureStatus` from Authenticode verification, through the same pass and the same single file open.
-  Embedded signatures are verified first; a file without one is looked up in the system catalogs by its hash.
-  `Signed` is `true` or `false`, `Signature` is the signer's display name (the catalog signer for catalog-signed files), and `SignatureStatus` is `Valid`, `Expired`, `Revoked`, `Invalid`, or `Unavailable` for an unsigned file.
-  A verification that does not finish leaves all three absent, so a rule on `Signed: 'false'` never fires on a file Rustinel could not check.
-  Revocation is not checked and certificates are fetched from cache only, so a verification never waits on the network.
-  The fields are marked `derived`.
-  Windows cannot cancel a verification, so one that takes 2 seconds or more is counted as slow and holds an I/O slot until it ends.
-  Files over 128 MB are not verified.
-  Files under `WindowsApps` are covered by their AppX or MSIX package signature.
-  Rustinel verifies `AppxSignature.p7x` once per package, then checks the file's 64 KiB block hashes against the signed `AppxBlockMap.xml`.
-  A file that matches is `Valid` with the package signer, a file that does not is `Invalid`, and a file the block map does not list is unknown.
-  A certificate chain that cannot be built from cached certificates is also unknown, not invalid.
-- Recordings do not carry these fields, so replay cannot reproduce a match that needed them.
+- **On-demand hashing**: only algorithms referenced by loaded rules are computed (`Hashes|contains: 'SHA256=...'` computes SHA256 alone).
+- **Format**: `Hashes` follows Sysmon (`SHA1=...,MD5=...,SHA256=...,IMPHASH=...`, uppercase hex).
+  `Imphash` is lowercase and matches pefile, YARA, and VirusTotal; non-PE files or PEs with no imports have none.
+- **File state & limits**: files are read as they exist on disk when opened (so a file replaced right after start hashes as the replacement), marked `derived`, and skipped above 128 MB.
+  When fields are unavailable in time, rules still run once without them and `rustinel doctor` counts the miss under `artifact_resolver`.
+
+#### Authenticode verification (Windows)
+
+Windows image loads and driver loads verify signatures through the same deferred pass and single file open:
+
+- **Lookup order**: embedded signatures first, then system catalogs by hash, then AppX/MSIX package signatures for files under `WindowsApps`.
+- **Fields**: `Signed` (`true` or `false`), `Signature` (signer display name), and `SignatureStatus` (`Valid`, `Expired`, `Revoked`, `Invalid`, or `Unavailable`), all marked `derived`.
+- **Fail-closed on unknown**: an unfinished verification, uncached certificate chain, or unlisted package file leaves all three fields absent, so `Signed: 'false'` never fires on an unverified file.
+- **Offline only**: revocation is not checked and certificates come from cache only; verifications over 2 seconds are counted as slow.
+
+!!! note "Correlation & replay"
+
+    One event can raise one alert inline and one from the deferred pass.
+    Deferred alerts reach correlation up to 2 seconds late (so shorter correlation windows can miss them), and recordings do not store deferred fields for replay.
 
 ## YARA
 

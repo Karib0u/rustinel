@@ -437,8 +437,8 @@ pub fn configuration_markdown() -> String {
     let mut out = String::new();
     out.push_str(BEGIN);
     out.push_str(
-        "\nThis section is generated from `src/config/reference.rs`. Edit that file \
-and run `cargo run --bin generate-docs`.\n",
+        "\n<!-- Generated from src/config/reference.rs. Edit that file \
+and run `cargo run --bin generate-docs`. -->\n",
     );
 
     for section in CONFIG_SECTIONS {

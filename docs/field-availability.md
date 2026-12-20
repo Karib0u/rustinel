@@ -52,8 +52,7 @@ Linux eBPF reports three additional actions under `product: linux`, `category: n
 ECS alerts use these names in `event.action` and include `edr.network.socket_protocol` for raw sockets.
 
 <!-- BEGIN GENERATED FIELD AVAILABILITY -->
-This table is generated from `FIELD_AVAILABILITY` in `src/field_availability.rs`.
-Edit that table and run `cargo run --bin generate-docs`.
+<!-- Generated from FIELD_AVAILABILITY in src/field_availability.rs. Edit that table and run `cargo run --bin generate-docs`. -->
 
 | View | Platform | Category | Event / action | Source | Unavailable field | Reason |
 | --- | --- | --- | --- | --- | --- | --- |

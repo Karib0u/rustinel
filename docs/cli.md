@@ -8,7 +8,7 @@ With no command, `rustinel` runs the agent in the foreground, like `rustinel run
 Commands that read telemetry (`run`, `capture`, `doctor` for some checks) need Administrator on Windows and root on Linux and macOS.
 
 <!-- BEGIN GENERATED CLI REFERENCE -->
-This section is generated from the clap definitions in `src/cli/mod.rs`. Edit those and run `cargo run --bin generate-docs`.
+<!-- Generated from the clap definitions in src/cli/mod.rs. Edit those and run `cargo run --bin generate-docs`. -->
 
 ## Global options
 
