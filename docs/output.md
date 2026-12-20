@@ -25,12 +25,12 @@ One JSON object per line, following ECS 9.6.0.
   "event.code": "1",
   "event.module": "edr",
   "event.dataset": "edr.process",
-  "event.provider": "ebpf", // (1)!
+  "event.provider": "ebpf",
   "rule.name": "Example - Whoami Execution (Linux)",
-  "rule.id": "sigma::d3b073c6-e265-4f40-a1c1-42e8f17a9c67", // (2)!
+  "rule.id": "sigma::d3b073c6-e265-4f40-a1c1-42e8f17a9c67",
   "edr.rule.severity": "Low",
   "edr.rule.engine": "Sigma",
-  "host.id": "9f2c7a41b3d84e6a8c0d5e1f7b2a4c93", // (3)!
+  "host.id": "9f2c7a41b3d84e6a8c0d5e1f7b2a4c93",
   "host.name": "lab-01",
   "host.os.type": "linux",
   "agent.id": "6f1c2f4e-7a58-4b52-9f55-0d1c7e3a9b10",
@@ -41,10 +41,6 @@ One JSON object per line, following ECS 9.6.0.
   "user.name": "root"
 }
 ```
-
-1. Originating sensor: `etw`, `windows_event_log`, `ebpf`, `journald`, `esf`, or `bpf`.
-2. Prefixed by engine: `sigma::<id>`, `yara::<id>`, or `ioc::<type>::<value>`.
-3. Keyed one-way digest of the OS machine identity (stable across restarts and upgrades).
 
 ### Common fields
 
