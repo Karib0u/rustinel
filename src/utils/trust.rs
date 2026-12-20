@@ -425,7 +425,9 @@ mod imp {
             return None;
         }
         // SAFETY: `pw_name` is a non-null NUL-terminated string inside `buffer`.
-        let name = unsafe { CStr::from_ptr(passwd.pw_name) }.to_bytes().to_vec();
+        let name = unsafe { CStr::from_ptr(passwd.pw_name) }
+            .to_bytes()
+            .to_vec();
         Some((name, passwd.pw_gid as u32))
     }
 

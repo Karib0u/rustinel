@@ -60,8 +60,8 @@ impl ResolvePlan {
             && target.process_identity.is_none();
         // A binary inside a container or non-host mount namespace can sit at an
         // allowlisted prefix such as `/usr/bin/foo` without being a host OS file.
-        let foreign_mount_namespace = target.kind == ArtifactKind::ProcessImage
-            && linux_is_foreign_mount_namespace(event);
+        let foreign_mount_namespace =
+            target.kind == ArtifactKind::ProcessImage && linux_is_foreign_mount_namespace(event);
         let skip_allowlist = unresolved_proc_image || foreign_mount_namespace;
         let scans_content = target.kind != ArtifactKind::LoadedImage;
         let pe_image = event.normalized().platform == Platform::Windows
@@ -104,8 +104,7 @@ impl ResolvePlan {
             if let Some(detectors) = &runtime.detectors {
                 let current_ioc = detectors.ioc().clone();
                 if current_ioc.wants_hashing()
-                    && (skip_allowlist
-                        || !current_ioc.is_hash_allowlisted(&path.to_string_lossy()))
+                    && (skip_allowlist || !current_ioc.is_hash_allowlisted(&path.to_string_lossy()))
                 {
                     let ioc_hashes = current_ioc.hash_requirements();
                     needs.hashes = HashRequirements {

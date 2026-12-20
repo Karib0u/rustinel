@@ -132,7 +132,10 @@ impl BoundedIndex {
             self.order.push_back((key, seq));
             if let Some(pid) = owner {
                 *self.owner_counts.entry(pid).or_insert(0) += 1;
-                self.owner_order.entry(pid).or_default().push_back((key, seq));
+                self.owner_order
+                    .entry(pid)
+                    .or_default()
+                    .push_back((key, seq));
                 self.enforce_owner_cap(pid);
             }
         }
@@ -165,10 +168,7 @@ impl BoundedIndex {
 
     fn enforce_owner_cap(&mut self, pid: u32) {
         while self.owner_counts.get(&pid).copied().unwrap_or(0) > self.per_owner_cap {
-            let popped = self
-                .owner_order
-                .get_mut(&pid)
-                .and_then(VecDeque::pop_front);
+            let popped = self.owner_order.get_mut(&pid).and_then(VecDeque::pop_front);
             let Some((oldest, seq)) = popped else {
                 break;
             };

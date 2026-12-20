@@ -150,8 +150,7 @@ fn vm_entries(task: mach_port_t, pid: u32, deadline: Option<Instant>) -> Vec<VmE
     let mut entries = Vec::new();
     let mut address: mach_vm_address_t = 0;
     loop {
-        if entries.len() >= MAX_VM_ENTRIES
-            || deadline.is_some_and(|limit| Instant::now() >= limit)
+        if entries.len() >= MAX_VM_ENTRIES || deadline.is_some_and(|limit| Instant::now() >= limit)
         {
             break;
         }
