@@ -3,7 +3,7 @@ name = "rustinel-ebpf"
 version = "1.0.2"
 edition = "2021"
 publish = false
-license = "Apache-2.0"
+license = "MIT OR GPL-2.0-only"
 description = "Rustinel Linux eBPF sensor programs"
 
 [[bin]]
