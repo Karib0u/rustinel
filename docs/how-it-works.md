@@ -1,11 +1,12 @@
 # How it works
 
-```text
- OS telemetry          normalize            detect                  output
-┌──────────────┐    ┌─────────────┐    ┌──────────────────┐    ┌──────────────────┐
-│ ETW / eBPF / │───▶│ one event   │───▶│ Sigma, IOC       │───▶│ alerts.json      │
-│ ESF + bpf    │    │ model       │    │ YARA, hash (bg)  │    │ active response  │
-└──────────────┘    └─────────────┘    └──────────────────┘    └──────────────────┘
+```mermaid
+flowchart LR
+    A["OS telemetry<br/>ETW / eBPF / ESF + bpf"] --> B["Normalize<br/>Unified event model"]
+    B --> C["Inline detection<br/>Sigma &amp; IOC (IP/domain/path)"]
+    B --> D["Background workers<br/>YARA, hash IOC, deferred Sigma"]
+    C --> E["Output<br/>ECS NDJSON, webhooks, active response"]
+    D --> E
 ```
 
 ## Sensors

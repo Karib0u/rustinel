@@ -25,12 +25,12 @@ One JSON object per line, following ECS 9.6.0.
   "event.code": "1",
   "event.module": "edr",
   "event.dataset": "edr.process",
-  "event.provider": "ebpf",
+  "event.provider": "ebpf", // (1)!
   "rule.name": "Example - Whoami Execution (Linux)",
-  "rule.id": "sigma::d3b073c6-e265-4f40-a1c1-42e8f17a9c67",
+  "rule.id": "sigma::d3b073c6-e265-4f40-a1c1-42e8f17a9c67", // (2)!
   "edr.rule.severity": "Low",
   "edr.rule.engine": "Sigma",
-  "host.id": "9f2c7a41b3d84e6a8c0d5e1f7b2a4c93",
+  "host.id": "9f2c7a41b3d84e6a8c0d5e1f7b2a4c93", // (3)!
   "host.name": "lab-01",
   "host.os.type": "linux",
   "agent.id": "6f1c2f4e-7a58-4b52-9f55-0d1c7e3a9b10",
@@ -41,6 +41,10 @@ One JSON object per line, following ECS 9.6.0.
   "user.name": "root"
 }
 ```
+
+1. Originating sensor: `etw`, `windows_event_log`, `ebpf`, `journald`, `esf`, or `bpf`.
+2. Prefixed by engine: `sigma::<id>`, `yara::<id>`, or `ioc::<type>::<value>`.
+3. Keyed one-way digest of the OS machine identity (stable across restarts and upgrades).
 
 ### Common fields
 
@@ -79,23 +83,11 @@ A field that cannot be determined reliably is omitted, never invented.
 | `agent.type` | Always `rustinel`. |
 | `agent.version` | The running Rustinel version. |
 
-The machine identity comes from `/etc/machine-id` (falling back to `/var/lib/dbus/machine-id`) on Linux, the IOPlatformUUID on macOS, and `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` on Windows.
-An empty, all-zero, or `uninitialized` machine id yields no `host.id`.
+The machine identity comes from `/etc/machine-id` (or `/var/lib/dbus/machine-id`) on Linux, IOPlatformUUID on macOS, and `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` on Windows; empty, all-zero, or `uninitialized` values omit `host.id`.
+`agent.id` is generated on first start in `<agent.directory>/agent-id` (`0600`), survives restarts and upgrades, and is omitted with a warning if the file cannot be read or created.
 
-`agent.id` is generated on first start and stored in `<agent.directory>/agent-id`, owner-only (`0600`).
-It survives restarts and upgrades.
-Deleting the file, as a clean reinstall does, issues a new `agent.id`.
-If the file cannot be read or created, Rustinel logs a warning and omits `agent.id` rather than emitting one that would change on the next start.
-
-**Cloning and machine images.**
-A cloned VM or disk image copies both identities.
-Clones share `host.id` until the OS regenerates its machine id, and share `agent.id` because the `agent-id` file is copied with the disk.
-Before capturing a golden image, stop Rustinel, delete `agent-id`, and reset the OS machine id (`/etc/machine-id` truncated on Linux, sysprep on Windows).
-Each clone then generates its own `agent.id` on first start.
-
-**Replay.**
-`rustinel replay` runs on whatever machine you analyse on, so replayed alerts carry none of these fields.
-Recordings do not store an identity, so there is no recorded identity to preserve.
+- **Cloning / golden images**: stop Rustinel, delete `agent-id`, and reset the OS machine id (`/etc/machine-id` on Linux, sysprep on Windows) before imaging so each clone gets its own `host.id` and `agent.id`.
+- **Replay**: recordings store no host or agent identity, so `rustinel replay` alerts omit these fields.
 
 ### Field provenance
 

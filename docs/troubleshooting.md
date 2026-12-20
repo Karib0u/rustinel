@@ -2,14 +2,16 @@
 
 ## Start here
 
+!!! tip "Fastest triage checklist"
+
+    1. Run `rustinel doctor` (with `sudo` or as Administrator) and fix `FAIL` results first.
+       Each check is explained in [Doctor checks](doctor.md).
+    2. Read the operational log, `logs/rustinel.log.<date>`.
+    3. Run in the foreground with more detail: `rustinel run --log-level debug`.
+    4. Trigger the demo rule with `whoami` to confirm the pipeline works.
+
 Commands on this page use `rustinel`, which [setup](operations.md#the-rustinel-command) puts on your `PATH`.
 From a release folder, use `./rustinel` or `.\rustinel.exe` instead.
-
-1. Run `rustinel doctor` (with `sudo` or as Administrator) and fix `FAIL` results first.
-   Each check is explained in [Doctor checks](doctor.md).
-2. Read the operational log, `logs/rustinel.log.<date>`.
-3. Run in the foreground with more detail: `rustinel run --log-level debug`.
-4. Trigger the demo rule with `whoami` to confirm the pipeline works.
 
 ## Rustinel does not start
 

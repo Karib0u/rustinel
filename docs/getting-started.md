@@ -78,10 +78,15 @@ Alerts are written to `logs/alerts.json.<date>` inside the install folder:
     Get-Content .\rustinel\logs\alerts.json.*
     ```
 
-Each line is one alert in [ECS format](output.md).
+Each line is one alert in [ECS format](output.md), for example:
 
-No alert?
-Run `sudo ./rustinel doctor` (`.\rustinel.exe doctor` on Windows) and see [Troubleshooting](troubleshooting.md#no-alerts).
+```json
+{"@timestamp":"2026-08-16T21:00:05Z","event.kind":"alert","rule.name":"Example - Whoami Execution (Linux)","edr.rule.severity":"Low","process.executable":"/usr/bin/whoami"}
+```
+
+!!! tip "No alert?"
+
+    Run `sudo ./rustinel doctor` (`.\rustinel.exe doctor` on Windows) and see [Troubleshooting](troubleshooting.md#no-alerts).
 
 ## Next steps
 

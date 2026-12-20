@@ -1,8 +1,10 @@
 # Use active response
 
-Active response kills the process behind an alert.
-It is off by default.
-Test it in dry-run mode first.
+Active response terminates the process behind an alert.
+
+!!! warning "Off by default"
+
+    Test your rules and allowlists in dry-run mode (`prevention_enabled = false`) before enabling termination.
 
 ## How it works
 

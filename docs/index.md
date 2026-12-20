@@ -1,5 +1,6 @@
 <p align="center">
-  <img src="images/logo-rustinel.png" alt="Rustinel logo" width="240">
+  <img src="images/logo-rustinel.png#only-light" alt="Rustinel logo" width="240">
+  <img src="images/logo-rustinel-dark.png#only-dark" alt="Rustinel logo" width="240">
 </p>
 
 # Rustinel
