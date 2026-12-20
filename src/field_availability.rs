@@ -57,7 +57,7 @@ const SINCE_WMI_OPERATIONAL: Option<&str> = Some("1.9.0");
 /// Derived DNS name fields (#801).
 const SINCE_DNS_DERIVED: Option<&str> = Some("1.11.0");
 /// Linux executed file and invoked path (#952).
-const SINCE_EXECUTED_FILE: Option<&str> = Some(UNRELEASED);
+const SINCE_EXECUTED_FILE: Option<&str> = Some("1.13.0");
 const SINCE_PROCESS_ANCESTRY: Option<&str> = Some("1.12.0");
 /// Application channel collection (#316).
 const SINCE_APPLICATION: Option<&str> = Some("1.9.0");

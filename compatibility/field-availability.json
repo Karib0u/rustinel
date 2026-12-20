@@ -19229,7 +19229,7 @@
       "provider": "ebpf",
       "source": "execve tracepoints",
       "field": "ExecPath",
-      "since": "unreleased",
+      "since": "1.13.0",
       "availability": "conditional",
       "reason": "the exec tracepoint supplied the invoked path"
     },
@@ -19242,7 +19242,7 @@
       "provider": "ebpf",
       "source": "execve tracepoints",
       "field": "ExecMemfd",
-      "since": "unreleased",
+      "since": "1.13.0",
       "availability": "conditional",
       "reason": "runtime BTF resolves the executed file and the kernel read succeeds"
     },
@@ -19255,7 +19255,7 @@
       "provider": "ebpf",
       "source": "execve tracepoints",
       "field": "ExecUnlinked",
-      "since": "unreleased",
+      "since": "1.13.0",
       "availability": "conditional",
       "reason": "runtime BTF resolves the executed file and the kernel read succeeds"
     },
@@ -19268,7 +19268,7 @@
       "provider": "ebpf",
       "source": "execve tracepoints",
       "field": "ExecSuid",
-      "since": "unreleased",
+      "since": "1.13.0",
       "availability": "conditional",
       "reason": "runtime BTF resolves the executed file and the kernel read succeeds"
     },
@@ -19281,7 +19281,7 @@
       "provider": "ebpf",
       "source": "execve tracepoints",
       "field": "ExecSgid",
-      "since": "unreleased",
+      "since": "1.13.0",
       "availability": "conditional",
       "reason": "runtime BTF resolves the executed file and the kernel read succeeds"
     },
@@ -19499,7 +19499,7 @@
       "provider": "ebpf",
       "source": "execve tracepoints",
       "field": "ParentExecPath",
-      "since": "unreleased",
+      "since": "1.13.0",
       "availability": "conditional",
       "reason": "the parent's exec was observed, or it was forked from a process whose exec was"
     },
