@@ -761,9 +761,20 @@ fn same_process_image(expected: &str, current: &str) -> bool {
     }
 }
 
+/// Upper bound on `/proc/<pid>/cmdline` reads so an attacker cannot force
+/// multi-megabyte allocations into events, alerts, and webhook queues.
+#[cfg(target_os = "linux")]
+const MAX_PROC_CMDLINE_BYTES: usize = 16 * 1024;
+
 #[cfg(target_os = "linux")]
 fn read_proc_cmdline(pid: u32) -> Option<String> {
-    let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    use std::io::Read;
+
+    let file = fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
+    let mut raw = Vec::new();
+    file.take(MAX_PROC_CMDLINE_BYTES as u64)
+        .read_to_end(&mut raw)
+        .ok()?;
     let parts: Vec<String> = raw
         .split(|byte| *byte == 0)
         .filter(|segment| !segment.is_empty())
@@ -795,9 +806,12 @@ fn strip_deleted_suffix(path: &str) -> &str {
 
 #[cfg(target_os = "linux")]
 fn read_proc_stat(pid: u32) -> Option<ProcStat> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let end = stat.rfind(')')?;
-    let rest = stat.get(end + 2..)?;
+    // Read raw bytes instead of `read_to_string`: `comm` inside `(...)` may
+    // contain arbitrary non-UTF-8 bytes, while all fields after the last `)`
+    // are ASCII.
+    let raw = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let end = raw.iter().rposition(|&byte| byte == b')')?;
+    let rest = std::str::from_utf8(raw.get(end + 2..)?).ok()?;
     let fields: Vec<&str> = rest.split_whitespace().collect();
     if fields.len() <= 19 {
         return None;

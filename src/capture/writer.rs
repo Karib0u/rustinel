@@ -11,7 +11,7 @@
 //! [`CaptureStatus::Incomplete`] — capture never silently discards an event.
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,9 +27,7 @@ use crate::capture::manifest::{
     manifest_path_for, CaptureEventCounts, CaptureManifest, CaptureStatus,
 };
 use crate::models::CanonicalEvent;
-use crate::utils::fs::{
-    create_new_output_file, ensure_output_directory, open_output_file, path_is_occupied,
-};
+use crate::utils::fs::{create_new_output_file, ensure_output_directory, path_is_occupied};
 use crate::utils::{now_timestamp_string, LogRateLimiter};
 use crate::vocab::Platform;
 
@@ -140,6 +138,9 @@ pub struct CaptureRecorder {
     sink: CaptureSink,
     payload_path: PathBuf,
     manifest_path: PathBuf,
+    /// Open handle created exclusively at session start so finalization writes
+    /// to the original inode rather than re-resolving the path.
+    manifest_file: File,
     manifest: CaptureManifest,
     counters: Arc<CaptureCounters>,
     /// Held so the writer keeps running; dropped by [`Self::finish`] to signal
@@ -171,12 +172,15 @@ impl CaptureRecorder {
         let file = create_payload_file(&payload_path)?;
 
         let manifest = CaptureManifest::started(&payload_path, platform, now_timestamp_string());
-        if let Err(err) = create_manifest_file(&manifest_path, &manifest) {
-            // Only the payload this call just created is removed; the
-            // manifest path was never ours when creation failed.
-            let _ = std::fs::remove_file(&payload_path);
-            return Err(err);
-        }
+        let manifest_file = match create_manifest_file(&manifest_path, &manifest) {
+            Ok(file) => file,
+            Err(err) => {
+                // Only the payload this call just created is removed; the
+                // manifest path was never ours when creation failed.
+                let _ = std::fs::remove_file(&payload_path);
+                return Err(err);
+            }
+        };
 
         let counters = Arc::new(CaptureCounters::default());
         let (tx, rx) = mpsc::channel::<String>(QUEUE_CAPACITY);
@@ -201,6 +205,7 @@ impl CaptureRecorder {
             },
             payload_path,
             manifest_path,
+            manifest_file,
             manifest,
             counters,
             tx: Some(tx),
@@ -283,7 +288,7 @@ impl CaptureRecorder {
         self.manifest.events = events;
         self.manifest.payload_bytes = digest.bytes;
         self.manifest.payload_sha256 = Some(digest.sha256);
-        write_manifest(&self.manifest_path, &self.manifest)?;
+        write_manifest(&mut self.manifest_file, &self.manifest_path, &self.manifest)?;
 
         Ok(self.manifest)
     }
@@ -319,8 +324,9 @@ fn create_payload_file(payload_path: &Path) -> anyhow::Result<File> {
         .with_context(|| format!("failed to create recording {}", payload_path.display()))
 }
 
-/// Create the manifest sidecar exclusively and write its initial contents.
-fn create_manifest_file(manifest_path: &Path, manifest: &CaptureManifest) -> anyhow::Result<()> {
+/// Create the manifest sidecar exclusively, write its initial contents, and
+/// return the open file handle so finalization never re-resolves the path.
+fn create_manifest_file(manifest_path: &Path, manifest: &CaptureManifest) -> anyhow::Result<File> {
     let body = serde_json::to_string_pretty(manifest).context("failed to serialize manifest")?;
     let mut file = create_new_output_file(manifest_path)
         .with_context(|| format!("failed to create manifest {}", manifest_path.display()))?;
@@ -331,15 +337,23 @@ fn create_manifest_file(manifest_path: &Path, manifest: &CaptureManifest) -> any
         return Err(err)
             .with_context(|| format!("failed to write manifest {}", manifest_path.display()));
     }
-    Ok(())
+    Ok(file)
 }
 
-fn write_manifest(manifest_path: &Path, manifest: &CaptureManifest) -> anyhow::Result<()> {
+fn write_manifest(
+    file: &mut File,
+    manifest_path: &Path,
+    manifest: &CaptureManifest,
+) -> anyhow::Result<()> {
     let body = serde_json::to_string_pretty(manifest).context("failed to serialize manifest")?;
-    let mut file = open_output_file(manifest_path, false)
-        .with_context(|| format!("failed to open manifest {}", manifest_path.display()))?;
+    file.seek(SeekFrom::Start(0))
+        .with_context(|| format!("failed to rewind manifest {}", manifest_path.display()))?;
+    file.set_len(0)
+        .with_context(|| format!("failed to truncate manifest {}", manifest_path.display()))?;
     file.write_all(format!("{body}\n").as_bytes())
         .with_context(|| format!("failed to write manifest {}", manifest_path.display()))?;
+    file.flush()
+        .with_context(|| format!("failed to flush manifest {}", manifest_path.display()))?;
     Ok(())
 }
 

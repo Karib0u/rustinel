@@ -184,6 +184,7 @@ impl RegistryPathCache {
     /// before the session started — the relative name is kept on its own rather
     /// than dropped: a partial path still matches the `contains`-style rules
     /// that most registry Sigma rules use.
+    #[cfg(test)]
     pub(super) fn learn_at(
         &mut self,
         base_object: Option<u64>,
@@ -191,6 +192,25 @@ impl RegistryPathCache {
         base_name: &str,
         relative_name: &str,
         event_at: i64,
+    ) -> Option<String> {
+        self.learn_at_for_pid(
+            base_object,
+            key_object,
+            base_name,
+            relative_name,
+            event_at,
+            None,
+        )
+    }
+
+    pub(super) fn learn_at_for_pid(
+        &mut self,
+        base_object: Option<u64>,
+        key_object: Option<u64>,
+        base_name: &str,
+        relative_name: &str,
+        event_at: i64,
+        pid: Option<u32>,
     ) -> Option<String> {
         let path = if relative_name.is_empty() {
             if !base_name.is_empty() {
@@ -221,7 +241,7 @@ impl RegistryPathCache {
         // under the same null pointer and hand that path to any later event
         // that also carried none.
         match key_object {
-            Some(object) if object != 0 => self.by_key_object.insert(object, &path),
+            Some(object) if object != 0 => self.by_key_object.insert_owned(object, &path, pid),
             _ => {}
         }
 

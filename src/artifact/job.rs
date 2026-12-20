@@ -58,6 +58,11 @@ impl ResolvePlan {
             && event.normalized().platform == Platform::Linux
             && crate::utils::process::linux_exec_uses_proc(&target.display_path)
             && target.process_identity.is_none();
+        // A binary inside a container or non-host mount namespace can sit at an
+        // allowlisted prefix such as `/usr/bin/foo` without being a host OS file.
+        let foreign_mount_namespace =
+            target.kind == ArtifactKind::ProcessImage && linux_is_foreign_mount_namespace(event);
+        let skip_allowlist = unresolved_proc_image || foreign_mount_namespace;
         let scans_content = target.kind != ArtifactKind::LoadedImage;
         let pe_image = event.normalized().platform == Platform::Windows
             && matches!(
@@ -99,8 +104,7 @@ impl ResolvePlan {
             if let Some(detectors) = &runtime.detectors {
                 let current_ioc = detectors.ioc().clone();
                 if current_ioc.wants_hashing()
-                    && (unresolved_proc_image
-                        || !current_ioc.is_hash_allowlisted(&path.to_string_lossy()))
+                    && (skip_allowlist || !current_ioc.is_hash_allowlisted(&path.to_string_lossy()))
                 {
                     let ioc_hashes = current_ioc.hash_requirements();
                     needs.hashes = HashRequirements {
@@ -118,7 +122,7 @@ impl ResolvePlan {
 
                 let (generation, current_yara) = detectors.yara_with_generation();
                 if current_yara.compiled_files() > 0
-                    && (unresolved_proc_image
+                    && (skip_allowlist
                         || !scanner::is_path_allowlisted(
                             &path.to_string_lossy(),
                             &runtime.yara_allowlist_paths,
@@ -248,4 +252,37 @@ impl ResolveError {
             Self::Consumer(_) => "consumer_failed",
         }
     }
+}
+
+/// Whether a Linux `ProcessCreation` event comes from a mount namespace other
+/// than the agent's own host mount namespace.
+#[cfg(target_os = "linux")]
+fn linux_is_foreign_mount_namespace(event: &CanonicalEvent) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::OnceLock;
+
+    static HOST_MNT_NS: OnceLock<Option<u64>> = OnceLock::new();
+
+    let EventFields::ProcessCreation(fields) = &event.normalized().fields else {
+        return false;
+    };
+    let Some(event_ns) = fields
+        .linux_identity
+        .mount_namespace
+        .as_deref()
+        .and_then(|value| value.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    let host_ns = *HOST_MNT_NS.get_or_init(|| {
+        std::fs::metadata("/proc/self/ns/mnt")
+            .ok()
+            .map(|metadata| metadata.ino())
+    });
+    host_ns.is_some_and(|host| event_ns != host)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_is_foreign_mount_namespace(_event: &CanonicalEvent) -> bool {
+    false
 }

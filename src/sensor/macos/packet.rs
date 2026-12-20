@@ -107,18 +107,48 @@ fn parse_ipv4(l3: &[u8]) -> Option<ParsedPacket<'_>> {
     })
 }
 
+const IPPROTO_HOPOPTS: u8 = 0;
+const IPPROTO_ROUTING: u8 = 43;
+const IPPROTO_FRAGMENT: u8 = 44;
+const IPPROTO_DSTOPTS: u8 = 60;
+const MAX_IPV6_EXT_HEADERS: usize = 8;
+
 fn parse_ipv6(l3: &[u8]) -> Option<ParsedPacket<'_>> {
     if l3.len() < 40 {
         return None;
     }
-    // Extension headers are not followed; only packets whose first next-header
-    // is a transport we handle are parsed.
-    let next_header = l3[6];
+    let mut next_header = l3[6];
     let mut src = [0u8; 16];
     src.copy_from_slice(&l3[8..24]);
     let mut dst = [0u8; 16];
     dst.copy_from_slice(&l3[24..40]);
-    let transport = parse_transport(next_header, l3.get(40..)?)?;
+
+    let mut offset = 40usize;
+    for _ in 0..MAX_IPV6_EXT_HEADERS {
+        match next_header {
+            IPPROTO_HOPOPTS | IPPROTO_ROUTING | IPPROTO_DSTOPTS => {
+                let hdr = l3.get(offset..offset + 2)?;
+                let len = (usize::from(hdr[1]) + 1) * 8;
+                if offset.checked_add(len)? > l3.len() {
+                    return None;
+                }
+                next_header = hdr[0];
+                offset += len;
+            }
+            IPPROTO_FRAGMENT => {
+                let hdr = l3.get(offset..offset + 8)?;
+                let frag_offset = u16::from_be_bytes([hdr[2], hdr[3]]) >> 3;
+                if frag_offset != 0 {
+                    return None;
+                }
+                next_header = hdr[0];
+                offset += 8;
+            }
+            _ => break,
+        }
+    }
+
+    let transport = parse_transport(next_header, l3.get(offset..)?)?;
     Some(ParsedPacket {
         src_ip: IpAddr::V6(Ipv6Addr::from(src)),
         dst_ip: IpAddr::V6(Ipv6Addr::from(dst)),

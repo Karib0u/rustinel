@@ -126,10 +126,16 @@ impl JournalEntry {
     }
 
     /// What journald attests about the sender.
+    ///
+    /// Only `_UID == 0` proves host-root privilege via `SO_PEERCRED`. A
+    /// non-zero `_UID` with a non-empty `_CAP_EFFECTIVE` can come from a
+    /// setuid helper (`sudo`/`su`) *or* from an unprivileged process inside a
+    /// user namespace (where `CapEff` is namespace-relative), so non-root
+    /// senders with capabilities are never granted blanket `Privileged` trust.
     pub fn sender(&self) -> SenderTrust {
         match (self.uid, self.cap_effective) {
             (Some(0), _) => SenderTrust::Privileged,
-            (Some(_), Some(caps)) if caps != 0 => SenderTrust::Privileged,
+            (Some(uid), Some(caps)) if caps != 0 => SenderTrust::NonRootWithCapabilities(uid),
             (Some(uid), None) => SenderTrust::CapabilitiesUnknown(uid),
             _ => SenderTrust::Unprivileged,
         }
@@ -207,8 +213,12 @@ pub fn resume_check(saved: &str, oldest: &str) -> ResumeCheck {
 /// What journald attests about a record's sender.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SenderTrust {
-    /// UID 0, or a non-empty effective capability set.
+    /// Host root (`_UID == 0`, kernel-attested via `SO_PEERCRED`).
     Privileged,
+    /// A non-zero UID with a non-empty effective capability set. Covers
+    /// setuid helpers (`sudo`/`su`) but also unprivileged user-namespace
+    /// processes, so records are restricted to `names_own_user`.
+    NonRootWithCapabilities(u32),
     /// A non-zero UID whose capabilities journald could not read, because
     /// the sender exited first.
     CapabilitiesUnknown(u32),
@@ -248,9 +258,11 @@ pub fn decode_record(entry: &JournalEntry, user_name: impl Fn(u32) -> Option<Str
         SenderTrust::Privileged => {
             decode_trusted(entry).map_or(Decoded::Untrusted, Decoded::Accepted)
         }
-        SenderTrust::CapabilitiesUnknown(uid) => decode_trusted(entry)
-            .filter(|event| names_own_user(event, uid, &user_name))
-            .map_or(Decoded::Untrusted, Decoded::AcceptedSameUser),
+        SenderTrust::NonRootWithCapabilities(uid) | SenderTrust::CapabilitiesUnknown(uid) => {
+            decode_trusted(entry)
+                .filter(|event| names_own_user(event, uid, &user_name))
+                .map_or(Decoded::Untrusted, Decoded::AcceptedSameUser)
+        }
         SenderTrust::Unprivileged => Decoded::Untrusted,
     }
 }

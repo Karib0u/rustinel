@@ -120,6 +120,9 @@ impl IocEngine {
         if self.ip_iocs.exact.is_empty() && self.ip_iocs.cidr.is_empty() {
             return;
         }
+        // Canonicalize IPv4-mapped IPv6 addresses (e.g. `::ffff:1.2.3.4`) so
+        // they cannot bypass IPv4 exact/CIDR indicators.
+        let ip = ip.to_canonical();
         let observed = || ip.to_string();
 
         if let Some(meta) = self.ip_iocs.exact.get(&ip) {

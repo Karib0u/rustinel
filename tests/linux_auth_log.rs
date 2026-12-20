@@ -38,7 +38,14 @@ fn journal_line(offset_secs: u64, comm: &str, uid: u32, caps: &str, message: &st
 
 fn normalize(line: &str) -> Option<NormalizedEvent> {
     let entry = JournalEntry::from_json(line).expect("journal record");
-    let raw = decode_record(&entry, |_| None).into_event()?;
+    let raw = decode_record(&entry, |uid| match uid {
+        0 => Some("root".into()),
+        1000 => Some("theo".into()),
+        1001 => Some("authtest".into()),
+        1002 => Some("authtest2".into()),
+        _ => None,
+    })
+    .into_event()?;
     TestNormalizer::new().normalizer.normalize(&raw)
 }
 
@@ -245,7 +252,7 @@ fn sigmahq_sshd_sudo_and_auth_rules_match_their_records_only() {
     let sudo_echo = normalize(&journal_line(
         2,
         "sudo",
-        1001,
+        1000,
         "1ffffffffff",
         "theo : TTY=pts/0 ; PWD=/home/theo ; USER=root ; COMMAND=/usr/bin/echo Failed to generate curve25519 keys",
     ))
