@@ -45,8 +45,8 @@ use aya_ebpf::{
 };
 
 use crate::events::{
-    event_metadata, ProcessEvent, ARGV_CAPACITY, EXEC_PATH_CAPACITY, EXEC_SYSCALL_EXECVE,
-    EXEC_SYSCALL_EXECVEAT, PROCESS_IMAGE_CAPACITY,
+    event_metadata, ProcessEvent, ARGV_ARG_MAX, ARGV_CAPACITY, ARGV_SCRATCH_CAPACITY,
+    EXEC_PATH_CAPACITY, EXEC_SYSCALL_EXECVE, EXEC_SYSCALL_EXECVEAT, PROCESS_IMAGE_CAPACITY,
 };
 use crate::telemetry::{record_map_full, record_ring_full, record_submitted, PROCESS_FAMILY};
 
@@ -156,14 +156,6 @@ pub unsafe fn current_process_start_time(pid: u32) -> u64 {
     }
 }
 
-/// Maximum bytes copied for a single argument, including its NUL terminator.
-const ARGV_ARG_MAX: usize = 128;
-
-/// Maximum number of argv entries walked. Bounds verifier complexity; argv
-/// vectors longer than this are captured up to this point and flagged
-/// truncated.
-const ARGV_MAX_ARGS: usize = 32;
-
 /// Kernel-side argv snapshot, staged between `execve` entry and the
 /// `sched_process_exec` that follows it.
 #[repr(C)]
@@ -183,10 +175,40 @@ struct ArgvSnapshot {
     args: [u8; ARGV_CAPACITY],
 }
 
+/// Per-CPU staging buffer for [`ArgvSnapshot`].
+///
+/// The leading fields match [`ArgvSnapshot`] verbatim, followed by
+/// [`ARGV_ARG_MAX`] bytes of slack so any masked offset in `0..ARGV_CAPACITY`
+/// plus an `ARGV_ARG_MAX`-byte read stays statically in bounds for the eBPF
+/// verifier (including Linux 5.10). Only the leading [`ArgvSnapshot`] prefix is
+/// inserted into [`ARGV_PENDING`].
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ArgvScratch {
+    len: u16,
+    count: u16,
+    truncated: u8,
+    syscall: u8,
+    _pad: [u8; 2],
+    args: [u8; ARGV_SCRATCH_CAPACITY],
+}
+
+const _: () = assert!(
+    core::mem::size_of::<ArgvScratch>() == core::mem::size_of::<ArgvSnapshot>() + ARGV_ARG_MAX
+        && core::mem::offset_of!(ArgvScratch, len) == core::mem::offset_of!(ArgvSnapshot, len)
+        && core::mem::offset_of!(ArgvScratch, count) == core::mem::offset_of!(ArgvSnapshot, count)
+        && core::mem::offset_of!(ArgvScratch, truncated)
+            == core::mem::offset_of!(ArgvSnapshot, truncated)
+        && core::mem::offset_of!(ArgvScratch, syscall)
+            == core::mem::offset_of!(ArgvSnapshot, syscall)
+        && core::mem::offset_of!(ArgvScratch, args) == core::mem::offset_of!(ArgvSnapshot, args),
+    "ArgvScratch prefix must match ArgvSnapshot"
+);
+
 /// Per-CPU staging area. The snapshot is too large for the 512-byte BPF
 /// stack, so it is built in map memory and then copied into the pending map.
 #[map]
-static ARGV_SCRATCH: PerCpuArray<ArgvSnapshot> = PerCpuArray::with_max_entries(1, 0);
+static ARGV_SCRATCH: PerCpuArray<ArgvScratch> = PerCpuArray::with_max_entries(1, 0);
 
 /// Argv snapshots awaiting their `sched_process_exec`, keyed by the thread
 /// that called `execve`. LRU so abandoned entries from failed execs age out.
@@ -527,7 +549,7 @@ unsafe fn try_capture_argv(
     (*scratch).truncated = 0;
     (*scratch).syscall = syscall;
     (*scratch)._pad = [0u8; 2];
-    (*scratch).args = [0u8; ARGV_CAPACITY];
+    core::ptr::write_bytes((*scratch).args.as_mut_ptr(), 0, ARGV_CAPACITY);
 
     if argv != 0 {
         read_argv(scratch, argv as *const *const u8);
@@ -537,11 +559,22 @@ unsafe fn try_capture_argv(
     // still overwrites any snapshot left behind by an earlier failed `execve`
     // on this thread, so a later exec can never pick up stale argv.
     let tid = bpf_get_current_pid_tgid() as u32;
-    if ARGV_PENDING.insert(&tid, &*scratch, 0).is_err() {
+    let snapshot = &*scratch.cast::<ArgvSnapshot>();
+    if ARGV_PENDING.insert(&tid, snapshot, 0).is_err() {
         record_map_full(PROCESS_FAMILY);
     }
 
     Ok(0)
+}
+
+/// Restate the `0..ARGV_CAPACITY` bound right where the offset is added to the
+/// map pointer. LLVM can prove a pure Rust mask redundant after
+/// `offset >= ARGV_CAPACITY` and drop it, while older verifiers (such as Linux
+/// 5.10) lose scalar range tracking across helper calls and stack spills.
+#[inline(always)]
+unsafe fn mask_argv_offset(mut value: usize) -> usize {
+    core::arch::asm!("{0} &= {1}", inout(reg) value, const ARGV_CAPACITY - 1);
+    value
 }
 
 /// Walk the userspace argv vector into `scratch`, NUL-separating entries.
@@ -550,50 +583,23 @@ unsafe fn try_capture_argv(
 /// next argument no longer fits [`ARGV_CAPACITY`], flagging `truncated` in
 /// the latter two cases.
 #[inline(always)]
-unsafe fn read_argv(scratch: *mut ArgvSnapshot, argv: *const *const u8) {
-    let mut offset: usize = 0;
-    let mut count: u16 = 0;
-
-    for index in 0..ARGV_MAX_ARGS {
-        let Ok(arg_ptr) = bpf_probe_read_user::<*const u8>(argv.add(index)) else {
-            break;
-        };
-
-        if arg_ptr.is_null() {
-            // Argv terminator: the whole vector fit.
-            (*scratch).len = offset as u16;
-            (*scratch).count = count;
-            return;
-        }
-
-        if offset + ARGV_ARG_MAX >= ARGV_CAPACITY {
-            break;
-        }
-        // Redundant with the bound above, but it gives the verifier a hard
-        // ceiling on the destination offset without tracking the loop state.
-        let base = offset & (ARGV_CAPACITY - ARGV_ARG_MAX - 1);
-
-        let dest =
-            core::slice::from_raw_parts_mut((*scratch).args.as_mut_ptr().add(base), ARGV_ARG_MAX);
-        let Ok(written) = bpf_probe_read_user_str_bytes(arg_ptr, dest) else {
-            break;
-        };
-
-        // `bpf_probe_read_user_str` silently truncates an over-long argument
-        // to the buffer size, NUL included, so a full buffer means the
-        // argument was cut. Preserve that fidelity signal on the event.
-        if written.len() >= ARGV_ARG_MAX - 1 {
-            (*scratch).truncated = 1;
-        }
-
-        // `bpf_probe_read_user_str` writes the NUL; keep it as the separator.
-        offset = base + written.len() + 1;
-        count += 1;
-    }
-
-    (*scratch).len = offset as u16;
-    (*scratch).count = count;
-    (*scratch).truncated = 1;
+unsafe fn read_argv(scratch: *mut ArgvScratch, argv: *const *const u8) {
+    let capture = rustinel_ebpf_common::argv::capture_argv(
+        &mut (*scratch).args,
+        |index| {
+            let arg_ptr = bpf_probe_read_user::<*const u8>(argv.add(index)).map_err(|_| ())?;
+            Ok((!arg_ptr.is_null()).then_some(arg_ptr))
+        },
+        |arg_ptr, dest| {
+            bpf_probe_read_user_str_bytes(arg_ptr, dest)
+                .map(|written| written.len())
+                .map_err(|_| ())
+        },
+        |offset| mask_argv_offset(offset),
+    );
+    (*scratch).len = capture.len;
+    (*scratch).count = capture.count;
+    (*scratch).truncated = capture.truncated;
 }
 
 #[inline(always)]

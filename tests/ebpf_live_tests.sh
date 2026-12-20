@@ -33,6 +33,7 @@ run() {
 }
 
 run linux_task_identity live_task_identity_matches_proc
+run linux_task_identity live_exec_argv_handles_long_and_over_capacity_vectors
 run linux_task_identity live_ebpf_process_reaches_yara_memory_scan
 run linux_socket_tuple live_tuple_and_connection_churn
 run linux_socket_tuple live_listen_udp_and_raw_sockets
