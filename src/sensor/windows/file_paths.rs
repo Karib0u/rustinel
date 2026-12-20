@@ -257,6 +257,7 @@ impl FilePathCache {
         self.learn_at(file_object, file_key, path, i64::MAX);
     }
 
+    #[cfg(test)]
     pub(super) fn learn_at(
         &mut self,
         file_object: Option<u64>,

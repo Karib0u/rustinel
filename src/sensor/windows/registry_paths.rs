@@ -184,6 +184,7 @@ impl RegistryPathCache {
     /// before the session started — the relative name is kept on its own rather
     /// than dropped: a partial path still matches the `contains`-style rules
     /// that most registry Sigma rules use.
+    #[cfg(test)]
     pub(super) fn learn_at(
         &mut self,
         base_object: Option<u64>,
