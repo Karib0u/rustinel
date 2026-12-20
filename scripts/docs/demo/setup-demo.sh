@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rules for demo.scenario: the advanced pack, the bundled YARA marker rule, and one IOC address.
+# For demo.scenario: the advanced pack, one critical YARA rule, and active response.
 set -euo pipefail
 ./rustinel rules install linux-advanced
 cat > config.toml <<'TOML'
@@ -7,10 +7,23 @@ cat > config.toml <<'TOML'
 sigma_rules_path = "rules/current/sigma"
 yara_rules_path = "rules/yara"
 
-[ioc]
-ips_path = "rules/ioc/ips.txt"
+[response]
+enabled = true
+prevention_enabled = true
+min_severity = "critical"
 TOML
-echo '203.0.113.1;C2 endpoint' >> rules/ioc/ips.txt
-# A harmless binary that carries the marker the bundled YARA rule looks for.
-cp "$(readlink -f /bin/true)" /tmp/payload
+cat > rules/yara/example_test_string.yar <<'YARA'
+rule Demo_Payload {
+    meta:
+        severity = "critical"
+    strings:
+        $marker = "RUSTINEL_TEST_MARKER"
+    condition:
+        $marker
+}
+YARA
+# A harmless binary that carries the marker.
+# uutils sleep refuses to run under another name, so prefer the GNU one.
+sleep=$(command -v gnusleep || command -v sleep)
+cp "$(readlink -f "$sleep")" /tmp/payload
 printf RUSTINEL_TEST_MARKER >> /tmp/payload

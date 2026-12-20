@@ -8,7 +8,8 @@ render.py turns into a GIF. Only the standard library is used, so the script
 also runs on the machine being recorded. Scenario lines:
 
     pane <cols> <rows> <title> :: <command>   open a shell
-    show                                      start recording, prior output is dropped
+    show                                      start recording on cleared screens
+    show as-is                                start recording with the screens as they are
     <pane> type <text>                        type a line, then Enter
     <pane> key <c|l>                          press Ctrl plus the letter
     <pane> wait <regex>                       wait for new output that matches
@@ -80,11 +81,12 @@ class Recorder:
                 sys.exit(f'timeout waiting for {pattern!r}, last output:\n{plain[-2000:]}')
             self.pump(0.1)
 
-    def show(self):
-        for pane in self.panes:
-            pane.events, pane.unseen = [], ''
-            pane.send('\x0c')
-        self.pump(0.8)
+    def show(self, clear):
+        if clear:
+            for pane in self.panes:
+                pane.events, pane.unseen = [], ''
+                pane.send('\x0c')
+            self.pump(0.8)
         self.start = time.monotonic()
 
     def run(self, line):
@@ -94,7 +96,7 @@ class Recorder:
             cols, rows, title = spec.split(' ', 2)
             self.panes.append(Pane(int(cols), int(rows), title, command))
         elif verb == 'show':
-            self.show()
+            self.show(clear=rest != 'as-is')
         elif verb == 'hide':
             self.end = time.monotonic() - self.start
         elif verb == 'sleep':

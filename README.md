@@ -23,7 +23,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="Rustinel on Linux: a reverse shell, a marked binary, and a connection to a listed IP trigger Sigma, YARA, and IOC alerts" width="860">
+  <img src="docs/images/demo.gif" alt="Rustinel on Linux: a Sigma rule detects a reverse shell, then a YARA rule detects a payload and active response kills it" width="860"><br>
+  <sub>Sigma detects a reverse shell, then YARA detects a payload and <a href="https://docs.rustinel.io/active-response/">active response</a> kills it. Response is off by default.</sub>
 </p>
 
 ## Why Rustinel?

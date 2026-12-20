@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-FONT_SIZE = 20
+WIDTH_IN_FONT_SIZES = 2240  # Columns times font size: every GIF is about 1370 px wide.
 FPS = 12
 BACKGROUND = '0f1419'
 BAR = '1c232c'
@@ -41,8 +41,9 @@ def main(source, output):
     with tempfile.TemporaryDirectory() as temp:
         inputs, filters, labels = [], [], []
         for number, (cast, header) in enumerate(zip(casts, headers)):
+            font_size = round(WIDTH_IN_FONT_SIZES / header['width'])
             gif, bar = Path(temp, f'{number}.gif'), Path(temp, f'{number}.png')
-            run('agg', '--quiet', '--theme', THEME, '--font-family', 'Menlo', '--font-size', FONT_SIZE,
+            run('agg', '--quiet', '--theme', THEME, '--font-family', 'Menlo', '--font-size', font_size,
                 '--fps-cap', FPS, '--idle-time-limit', 600, '--last-frame-duration', 0.1, cast, gif)
             width = subprocess.check_output(
                 ['magick', 'identify', '-format', '%w', f'{gif}[0]'], text=True)

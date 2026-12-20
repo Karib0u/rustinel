@@ -6,6 +6,8 @@ Active response terminates the process behind an alert.
 
     Test your rules and allowlists in dry-run mode (`prevention_enabled = false`) before enabling termination.
 
+[![Rustinel on Linux: a Sigma rule detects a reverse shell, then a YARA rule detects a payload and active response kills it](images/demo.gif)](images/demo.gif)
+
 ## How it works
 
 When an alert's severity is at least `response.min_severity`, Rustinel kills the process: `TerminateProcess` on Windows, `SIGKILL` on Linux and macOS.
