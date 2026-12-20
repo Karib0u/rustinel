@@ -1,0 +1,22 @@
+# Write rules: the same command before and after saving a rule, with the agent running.
+pane 84 11 rustinel :: bash
+pane 84 16 another terminal :: bash
+sleep 1
+0 type sudo ./rustinel run
+0 wait Agent ready
+sleep 1
+show as-is
+sleep 0.8
+1 type curl -s -o /tmp/stage2 http://127.0.0.1/
+sleep 1.8
+1 type cat download.yml
+sleep 2.5
+1 type cp download.yml rules/sigma/
+# The reload is logged to the file only: 2 s debounce, then the rules swap.
+sleep 4
+1 type curl -s -o /tmp/stage2 http://127.0.0.1/
+0 wait Detection triggered.*Download to
+sleep 2.5
+hide
+0 key c
+0 wait Shutdown complete

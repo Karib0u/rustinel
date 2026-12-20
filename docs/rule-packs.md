@@ -1,7 +1,7 @@
 # Manage rule packs
 
-[rustinel-rules](https://github.com/Karib0u/rustinel-rules) publishes versioned Sigma and YARA detection packs for each platform.
-The pack format also supports IOC sets; current packs contain no IOC indicators.
+[rustinel-rules](https://github.com/Karib0u/rustinel-rules) publishes versioned detection packs for each platform, built from Sigma and YARA rules.
+Advanced and Hunting packs also contain IOC sets.
 `rustinel setup` installs the Essential pack.
 Use `rustinel rules` to change or update it.
 
@@ -11,7 +11,7 @@ Use `rustinel rules` to change or update it.
 | --- | --- | --- |
 | Essential | High-confidence detections with low expected noise. Start here. | Windows, Linux, macOS |
 | Advanced | Broader coverage with more environment-dependent false positives. | Windows, Linux, macOS |
-| Hunting | Noisier leads for analysts. | Windows |
+| Hunting | Noisier leads for analysts. | Windows, Linux |
 
 Packs are cumulative: Advanced includes Essential, and Hunting includes Advanced.
 Load one pack per endpoint.

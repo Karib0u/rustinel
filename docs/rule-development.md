@@ -68,8 +68,12 @@ Path patterns are case-insensitive regular expressions.
 
 ## Check that rules load
 
-Rules reload a couple of seconds after you save them.
-Then run:
+Rules reload a few seconds after you save them, without a restart:
+
+[![The same curl command runs before and after a Sigma rule is copied into the rules folder: only the second run triggers a detection](images/hot-reload.gif)](images/hot-reload.gif)
+
+The reload is written to the log file, not to the console.
+To check the result, run:
 
 ```bash
 rustinel doctor
@@ -79,6 +83,42 @@ rustinel doctor
 `sigma_rules_inert` counts rules that loaded but have no collector on this platform.
 A rule file that fails to compile is left out and the rest load, so a broken edit removes that rule until you fix it.
 The log names the file, see [Rule edits are ignored](troubleshooting.md#rule-edits-are-ignored).
+
+## Check that rules can fire
+
+A rule can load and still never fire on a platform.
+`rustinel sigma doctor` explains why, for the configured rules or any other folder:
+
+```bash
+rustinel sigma doctor --platform linux --rules ./candidate/sigma
+```
+
+```text
+Sigma compatibility
+Platform: linux
+Field view: sysmon
+Rules: ./candidate/sigma
+Summary: 1 can fire (1 with caveats), 0 degraded, 1 can never fire
+
+[can-fire] detection Download to /tmp (5a3f7c1e-2b64-4c0e-9d52-7e1f0a9b8c33)
+  source: curl_to_tmp.yml
+  logsource: product: linux, category: process_creation
+  field CommandLine: conditional, fidelity: derived
+  field Image: always, fidelity: derived
+  caveat conditional_field: kernel argv capture or the live /proc entry is available. Observed for an IA32 exec on x86-64
+  caveat derived_field: CommandLine may be derived on this platform
+  caveat derived_field: Image may be derived on this platform
+
+[can-never-fire] detection Shell at High Integrity (0c9d4e77-61a5-4b1f-8a3e-b2f6d05c9e14)
+  source: high_integrity.yml
+  logsource: product: linux, category: process_creation
+  field Image: always, fidelity: derived
+  field IntegrityLevel: never
+  unavailable_field: Windows integrity levels do not exist on Linux
+```
+
+The second rule can never fire, because Linux has no integrity levels.
+The verdicts and reasons are explained in [Compatibility diagnostics](sigma.md#compatibility-diagnostics).
 
 ## Keep custom rules safe from pack updates
 
