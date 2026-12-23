@@ -75,7 +75,7 @@ pub static _license: [u8; 13] = *b"Dual MIT/GPL\0";
 /// program. Keep it in sync with `LINUX_EBPF_ABI_VERSION` in the loader.
 #[used]
 #[no_mangle]
-pub static RUSTINEL_ABI_VERSION: u32 = 11;
+pub static RUSTINEL_ABI_VERSION: u32 = 12;
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {

@@ -453,6 +453,9 @@ impl Btf {
             mount_mountpoint: self.file_field("mount", &["mnt_mountpoint"], Pointer("dentry"))?,
             mount_ns: self.file_field("mount", &["mnt_ns"], Pointer("mnt_namespace"))?,
             mnt_ns_inum: self.file_field("mnt_namespace", &["ns", "inum"], Scalar(4))?,
+            task_fs: self.file_field("task_struct", &["fs"], Pointer("fs_struct"))?,
+            fs_root_mnt: self.file_field("fs_struct", &["root", "mnt"], Pointer("vfsmount"))?,
+            fs_root_dentry: self.file_field("fs_struct", &["root", "dentry"], Pointer("dentry"))?,
         })
     }
 
@@ -1346,7 +1349,14 @@ mod exec_file_tests {
                 pointer(21),                                        // 22
                 composite("mm_struct", 4, 1400, vec![member("exe_file", 22, 936)]), // 23
                 pointer(23),                                        // 24
-                composite("task_struct", 4, 9000, vec![member("mm", 24, 2336)]), // 25
+                composite("fs_struct", 4, 64, vec![member("root", 19, 24)]), // 25
+                pointer(25),                                        // 26
+                composite(
+                    "task_struct",
+                    4,
+                    9000,
+                    vec![member("mm", 24, 2336), member("fs", 26, 2600)],
+                ), // 27
             ],
         }
     }
@@ -1361,6 +1371,10 @@ mod exec_file_tests {
         assert_eq!((offsets.dentry_hash_len, offsets.dentry_name), (32, 40));
         assert_eq!((offsets.mount_mnt, offsets.mount_root), (32, 32));
         assert_eq!((offsets.mount_ns, offsets.mnt_ns_inum), (224, 24));
+        assert_eq!(
+            (offsets.task_fs, offsets.fs_root_mnt, offsets.fs_root_dentry),
+            (2600, 24, 32)
+        );
     }
 
     #[test]

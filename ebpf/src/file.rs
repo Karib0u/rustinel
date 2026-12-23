@@ -80,7 +80,7 @@ use aya_ebpf::{
 
 use crate::events::{
     event_metadata, FileEvent, FileIndexEvent, FILE_FLAG_AUX_PATH_TRUNCATED,
-    FILE_FLAG_PATH_TRUNCATED, FILE_PATH_LEN,
+    FILE_FLAG_PATH_RESOLVED, FILE_FLAG_PATH_TRUNCATED, FILE_FLAG_ROOT_CAPTURED, FILE_PATH_LEN,
 };
 use crate::file_identity_abi::FileIdentityOffsets;
 use crate::process::current_process_start_time;
@@ -780,40 +780,45 @@ unsafe fn try_capture_mkdir_identity(_ctx: &RetProbeContext) -> Result<u32, i64>
 }
 
 #[inline(always)]
-unsafe fn try_capture_open_identity(fd: i32, kind: u32) -> Result<u32, i64> {
+unsafe fn current_fd_file(fd: i32) -> Option<u64> {
     if fd < 0 || fd >= 1_048_576 {
-        return Ok(0);
+        return None;
     }
-    let Some(offsets) = FILE_IDENTITY_OFFSETS.get(0) else {
-        return Ok(0);
-    };
+    let offsets = FILE_IDENTITY_OFFSETS.get(0)?;
     if offsets.enabled == 0 {
-        return Ok(0);
+        return None;
     }
     let task = bpf_get_current_task();
-    let Some(files) = read_kernel::<u64>(task, offsets.task_files) else {
-        return Ok(0);
-    };
-    let Some(fdtable) = read_kernel::<u64>(files, offsets.files_fdt) else {
-        return Ok(0);
-    };
-    let Some(max_fds) = read_kernel::<u32>(fdtable, offsets.fdtable_max_fds) else {
-        return Ok(0);
-    };
+    let files = read_kernel::<u64>(task, offsets.task_files)?;
+    let fdtable = read_kernel::<u64>(files, offsets.files_fdt)?;
+    let max_fds = read_kernel::<u32>(fdtable, offsets.fdtable_max_fds)?;
     if fd as u32 >= max_fds {
-        return Ok(0);
+        return None;
     }
-    let Some(entries) = read_kernel::<u64>(fdtable, offsets.fdtable_fd) else {
-        return Ok(0);
-    };
+    let entries = read_kernel::<u64>(fdtable, offsets.fdtable_fd)?;
     let slot = entries + ((fd as u64 & 0x000f_ffff) * 8);
-    let Some(file) = bpf_probe_read_kernel(slot as *const u64).ok() else {
-        return Ok(0);
+    let file = bpf_probe_read_kernel(slot as *const u64).ok()?;
+    (file != 0).then_some(file)
+}
+
+#[inline(always)]
+unsafe fn try_capture_open_file(fd: i32, kind: u32, pending: *mut FileEvent) {
+    let Some(file) = current_fd_file(fd) else {
+        return;
     };
-    let Some(inode) = read_kernel::<u64>(file, offsets.file_inode) else {
-        return Ok(0);
-    };
-    set_pending_identity(inode, kind)
+    if matches!(kind, FILE_KIND_CREATE | FILE_KIND_CHANGE) {
+        if let Some(offsets) = FILE_IDENTITY_OFFSETS.get(0) {
+            if let Some(inode) = read_kernel::<u64>(file, offsets.file_inode) {
+                let _ = set_pending_identity(inode, kind);
+            }
+        }
+    }
+    // Resolve the opened file's true mount-namespace path directly from
+    // `file->f_path`. This handles chrooted processes, `..`, symlinks, and
+    // unindexed directory descriptors without racing `/proc`.
+    if crate::exec_file::resolve_file_path(file, &mut (*pending).path) {
+        (*pending).flags = ((*pending).flags & !FILE_FLAG_PATH_TRUNCATED) | FILE_FLAG_PATH_RESOLVED;
+    }
 }
 
 #[inline(always)]
@@ -846,7 +851,7 @@ unsafe fn try_handle_creat(ctx: &TracePointContext) -> Result<u32, i64> {
     let path_ptr = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
         FILE_TRACEPOINT_OFFSETS.creat_path
     )))?;
-    queue_file_event_from_args(AT_FDCWD, path_ptr, FILE_KIND_CREATE)
+    queue_file_event_from_args(AT_FDCWD, path_ptr, FILE_KIND_CREATE, false)
 }
 
 #[inline(always)]
@@ -872,11 +877,11 @@ unsafe fn try_handle_openat2(ctx: &TracePointContext) -> Result<u32, i64> {
 unsafe fn try_queue_open(flags: u64, dfd: i32, path_ptr: u64) -> Result<u32, i64> {
     let tid = bpf_get_current_pid_tgid() as u32;
     if flags & O_CREAT != 0 {
-        return queue_file_event_from_args(dfd, path_ptr, FILE_KIND_CREATE);
+        return queue_file_event_from_args(dfd, path_ptr, FILE_KIND_CREATE, false);
     }
 
     if flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND) != 0 {
-        return queue_file_event_from_args(dfd, path_ptr, FILE_KIND_CHANGE);
+        return queue_file_event_from_args(dfd, path_ptr, FILE_KIND_CHANGE, false);
     }
 
     // A directory open is not a file event, but it is the only moment at which
@@ -885,7 +890,7 @@ unsafe fn try_queue_open(flags: u64, dfd: i32, path_ptr: u64) -> Result<u32, i64
     // drained answers for whatever the number points at *then*, and a process
     // that walks a tree recycles fd numbers faster than that.
     if flags & (O_DIRECTORY | O_PATH) != 0 {
-        return queue_file_event_from_args(dfd, path_ptr, FILE_KIND_DIR_OPEN);
+        return queue_file_event_from_args(dfd, path_ptr, FILE_KIND_DIR_OPEN, false);
     }
 
     // A read-only open queues nothing, and the thread cannot be inside another
@@ -908,24 +913,26 @@ unsafe fn try_handle_open_exit(ctx: &TracePointContext, ret_offset: usize) -> Re
         // Check the existing pending map first so ordinary read-only opens do
         // not pay for the task -> fdtable -> file -> inode pointer walk or a
         // second lookup in `emit_pending_file_event`.
-        let Some(pending_kind) = FILE_PENDING.get(&tid).map(|pending| pending.kind) else {
+        let Some(pending) = FILE_PENDING.get_ptr_mut(&tid) else {
             return Ok(0);
         };
-        if matches!(pending_kind, FILE_KIND_CREATE | FILE_KIND_CHANGE) {
-            let _ = try_capture_open_identity(fd, pending_kind);
+        let pending_kind = (*pending).kind;
+        if matches!(
+            pending_kind,
+            FILE_KIND_CREATE | FILE_KIND_CHANGE | FILE_KIND_DIR_OPEN
+        ) {
+            try_capture_open_file(fd, pending_kind, pending);
         }
         let pid = (bpf_get_current_pid_tgid() >> 32) as u32;
         if pending_kind == FILE_KIND_DIR_OPEN {
-            if let Some(pending) = FILE_PENDING.get_ptr_mut(&tid) {
-                let token = bpf_ktime_get_ns() | 1;
-                let state = TrackedDirFd {
-                    token,
-                    epoch: current_dir_epoch(pid),
-                };
-                let _ = DIR_FD_TOKENS.insert(&dir_fd_key(pid, fd), &state, 0);
-                (*pending).dfd = fd;
-                (*pending).dfd_token = token;
-            }
+            let token = bpf_ktime_get_ns() | 1;
+            let state = TrackedDirFd {
+                token,
+                epoch: current_dir_epoch(pid),
+            };
+            let _ = DIR_FD_TOKENS.insert(&dir_fd_key(pid, fd), &state, 0);
+            (*pending).dfd = fd;
+            (*pending).dfd_token = token;
         }
     }
     emit_pending_file_event(
@@ -953,7 +960,7 @@ unsafe fn try_handle_legacy_file_event(
     path_offset: usize,
 ) -> Result<u32, i64> {
     let path_ptr = ctx.read_at::<u64>(path_offset)?;
-    queue_file_event_from_args(AT_FDCWD, path_ptr, kind)
+    queue_file_event_from_args(AT_FDCWD, path_ptr, kind, true)
 }
 
 #[inline(always)]
@@ -1023,11 +1030,16 @@ unsafe fn queue_file_event(
 ) -> Result<u32, i64> {
     let dfd = ctx.read_at::<i64>(dfd_offset)? as i32;
     let path_ptr: u64 = ctx.read_at::<u64>(path_offset)?;
-    queue_file_event_from_args(dfd, path_ptr, kind)
+    queue_file_event_from_args(dfd, path_ptr, kind, true)
 }
 
 #[inline(always)]
-unsafe fn queue_file_event_from_args(dfd: i32, path_ptr: u64, kind: u32) -> Result<u32, i64> {
+unsafe fn queue_file_event_from_args(
+    dfd: i32,
+    path_ptr: u64,
+    kind: u32,
+    capture_root: bool,
+) -> Result<u32, i64> {
     if path_ptr == 0 {
         return Ok(0);
     }
@@ -1040,20 +1052,29 @@ unsafe fn queue_file_event_from_args(dfd: i32, path_ptr: u64, kind: u32) -> Resu
         return Ok(0);
     };
 
-    let pid_tgid = bpf_get_current_pid_tgid();
-    (*event).kind = kind;
-    (*event).pid = (pid_tgid >> 32) as u32;
-    (*event).uid = crate::task_identity::effective_uid().unwrap_or(u32::MAX);
-    (*event).flags = if truncated {
+    let mut flags = if truncated {
         FILE_FLAG_PATH_TRUNCATED
     } else {
         0
     };
+    (*event).aux_path[0] = 0;
+    if capture_root
+        && (*event).path[0] == b'/'
+        && crate::exec_file::capture_chroot_root(&mut (*event).aux_path)
+    {
+        flags |= FILE_FLAG_ROOT_CAPTURED;
+    }
+
+    let pid_tgid = bpf_get_current_pid_tgid();
+    (*event).kind = kind;
+    (*event).pid = (pid_tgid >> 32) as u32;
+    (*event).uid = crate::task_identity::effective_uid().unwrap_or(u32::MAX);
+    (*event).flags = flags;
     (*event).dfd = dfd;
     // `path` may itself be relative to `dfd`, and for a directory open the exit
     // overwrites `dfd` with the descriptor the open produced, so the base is
-    // kept here as well. For the other kinds `aux_path` is empty and nothing
-    // reads it.
+    // kept here as well. For the other kinds `aux_path` holds either empty or
+    // the process's chroot root when `FILE_FLAG_ROOT_CAPTURED` is set.
     (*event).aux_dfd = dfd;
     let dfd_token = current_dir_token((*event).pid, dfd);
     (*event).dfd_token = dfd_token;
@@ -1061,7 +1082,6 @@ unsafe fn queue_file_event_from_args(dfd: i32, path_ptr: u64, kind: u32) -> Resu
     (*event).inode = 0;
     (*event).device = 0;
     (*event)._identity_pad = 0;
-    (*event).aux_path[0] = 0;
     (*event).comm = bpf_get_current_comm().unwrap_or([0u8; 16]);
     (*event).process_start_time = current_process_start_time((*event).pid);
 

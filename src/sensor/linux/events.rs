@@ -11,8 +11,8 @@ pub use rustinel_ebpf_common::events::{
     CONNECT_RESULT_ERESTARTSYS, CONNECT_RESULT_ERESTART_RESTARTBLOCK, CONNECT_RESULT_OK,
     DNS_EVENT_QUERY, DNS_EVENT_RESPONSE, DNS_FLAG_TCP, DNS_FLAG_TRUNCATED, DNS_PAYLOAD_CAPACITY,
     EXEC_FILE_MEASURED, EXEC_FILE_MEMFD, EXEC_FILE_SGID, EXEC_FILE_SUID, EXEC_FILE_UNLINKED,
-    EXEC_PATH_CAPACITY, FILE_FLAG_AUX_PATH_TRUNCATED, FILE_FLAG_PATH_TRUNCATED, FILE_PATH_LEN,
-    PROCESS_IMAGE_CAPACITY,
+    EXEC_PATH_CAPACITY, FILE_FLAG_AUX_PATH_TRUNCATED, FILE_FLAG_PATH_RESOLVED,
+    FILE_FLAG_PATH_TRUNCATED, FILE_FLAG_ROOT_CAPTURED, FILE_PATH_LEN, PROCESS_IMAGE_CAPACITY,
 };
 pub use rustinel_ebpf_common::events::{EXEC_SYSCALL_EXECVE, EXEC_SYSCALL_EXECVEAT};
 pub use rustinel_ebpf_common::task_identity_abi;
@@ -310,7 +310,7 @@ pub mod mapping {
     use super::super::paths::{resolve_at_path, truncation_marker, DirFdIndex};
     use super::{
         bytes_to_string, BootTimeConverter, DnsEvent, FileEvent, NetworkEvent, NetworkEventExt,
-        ProcessEvent, ProcessEventExt,
+        ProcessEvent, ProcessEventExt, FILE_FLAG_PATH_RESOLVED, FILE_FLAG_ROOT_CAPTURED,
     };
 
     const PROVIDER: &str = "ebpf";
@@ -453,13 +453,25 @@ pub mod mapping {
         let normalization = SensorNormalization::for_file_action(action)
             .expect("file actions are covered by the shared file normalization table");
 
-        let target_filename = resolve_at_path(
-            index,
-            event.pid,
-            event.dfd,
-            event.dfd_token,
-            &bytes_to_string(&event.path),
-        )?;
+        let raw_path = bytes_to_string(&event.path);
+        let kernel_resolved =
+            event.flags & FILE_FLAG_PATH_RESOLVED != 0 && raw_path.starts_with('/');
+        let captured_root = (action != SensorAction::Rename
+            && event.flags & FILE_FLAG_ROOT_CAPTURED != 0)
+            .then(|| bytes_to_string(&event.aux_path))
+            .filter(|root| root.starts_with('/') && root != "/");
+        let target_filename = if kernel_resolved {
+            raw_path.clone()
+        } else {
+            super::super::paths::resolve_at_path_with_root(
+                index,
+                event.pid,
+                event.dfd,
+                event.dfd_token,
+                &raw_path,
+                captured_root.as_deref(),
+            )?
+        };
         let source_filename = (action == SensorAction::Rename)
             .then(|| bytes_to_string(&event.aux_path))
             .filter(|value| !value.is_empty())
@@ -471,7 +483,7 @@ pub mod mapping {
             process_name: Some(bytes_to_string(&event.comm)).filter(|name| !name.is_empty()),
             provenance: {
                 let mut provenance = crate::models::Provenance::default();
-                if !bytes_to_string(&event.path).starts_with('/') {
+                if !kernel_resolved && (!raw_path.starts_with('/') || captured_root.is_some()) {
                     provenance.mark_derived("TargetFilename");
                 }
                 if source_filename.is_some() && !bytes_to_string(&event.aux_path).starts_with('/') {

@@ -30,6 +30,12 @@ pub struct ExecFileOffsets {
     pub mount_ns: u32,
     /// `mnt_namespace.ns.inum`.
     pub mnt_ns_inum: u32,
+    /// `task_struct.fs` (`struct fs_struct *`).
+    pub task_fs: u32,
+    /// `fs_struct.root.mnt`.
+    pub fs_root_mnt: u32,
+    /// `fs_struct.root.dentry`.
+    pub fs_root_dentry: u32,
 }
 
 #[cfg(feature = "aya")]
