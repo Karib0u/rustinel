@@ -4,7 +4,7 @@ use crate::runtime::live::run_live;
 use crate::runtime::logging::TARGET_CONSOLE;
 use crate::runtime::sensors::{
     BoxFuture, LiveSensor, Member, PlatformRuntime, RunMode, SensorSet, ShutdownFuture,
-    StartFailure,
+    ShutdownTrigger, StartFailure,
 };
 use crate::sensor::windows::EtwSensor;
 use crate::sensor::{RawEvent, Sensor};
@@ -356,7 +356,7 @@ fn shutdown_future(mode: ShutdownMode) -> ShutdownFuture {
         ShutdownMode::Console => {
             let listener = tokio::spawn(async {
                 match tokio::signal::ctrl_c().await {
-                    Ok(()) => Some("Ctrl+C".to_string()),
+                    Ok(()) => Some(ShutdownTrigger::from_label("Ctrl+C")),
                     Err(err) => {
                         error!("Failed to listen for Ctrl+C: {}", err);
                         None
@@ -367,7 +367,7 @@ fn shutdown_future(mode: ShutdownMode) -> ShutdownFuture {
         }
         ShutdownMode::Service(mut shutdown_rx) => Box::pin(async move {
             if shutdown_rx.changed().await.is_ok() {
-                Some("service stop".to_string())
+                Some(ShutdownTrigger::from_label("service stop"))
             } else {
                 warn!("Service shutdown channel dropped");
                 None
@@ -386,7 +386,7 @@ fn capture_shutdown_future() -> ShutdownFuture {
             Err(err) => {
                 error!("Failed to listen for Ctrl+Break: {}", err);
                 return match tokio::signal::ctrl_c().await {
-                    Ok(()) => Some("Ctrl+C".to_string()),
+                    Ok(()) => Some(ShutdownTrigger::from_label("Ctrl+C")),
                     Err(err) => {
                         error!("Failed to listen for Ctrl+C: {}", err);
                         None
@@ -397,14 +397,14 @@ fn capture_shutdown_future() -> ShutdownFuture {
 
         tokio::select! {
             result = tokio::signal::ctrl_c() => match result {
-                Ok(()) => Some("Ctrl+C".to_string()),
+                Ok(()) => Some(ShutdownTrigger::from_label("Ctrl+C")),
                 Err(err) => {
                     error!("Failed to listen for Ctrl+C: {}", err);
                     None
                 }
             },
             signal = ctrl_break.recv() => match signal {
-                Some(()) => Some("Ctrl+Break".to_string()),
+                Some(()) => Some(ShutdownTrigger::from_label("Ctrl+Break")),
                 None => {
                     error!("Ctrl+Break listener closed before shutdown");
                     None

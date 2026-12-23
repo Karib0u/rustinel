@@ -384,7 +384,9 @@ mod tests {
                 None,
                 None,
                 crate::runtime::lifecycle::Lifecycle::disabled(&AlertSink::new(writer)),
-                crate::runtime::lifecycle::StopReason::Signal,
+                crate::runtime::lifecycle::StopDetails::from_reason(
+                    crate::runtime::lifecycle::StopReason::Signal,
+                ),
             ),
         )
         .await

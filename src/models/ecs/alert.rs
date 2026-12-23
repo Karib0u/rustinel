@@ -274,6 +274,13 @@ pub struct EcsAlert {
         skip_serializing_if = "Option::is_none"
     )]
     pub edr_process_effective_group_id: Option<String>,
+    /// Audit login UID on Linux (`/proc/<pid>/loginuid`), preserved across
+    /// `sudo` and `su`.
+    #[serde(
+        rename = "edr.process.logon_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edr_process_logon_id: Option<String>,
     #[serde(
         rename = "edr.process.mount_namespace",
         skip_serializing_if = "Option::is_none"
@@ -807,15 +814,65 @@ pub enum LifecycleKind {
     UncleanShutdown,
 }
 
+/// Process and user that requested a graceful stop, when known.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LifecycleActor {
+    /// PID of the process that sent the stop signal.
+    #[serde(
+        rename = "edr.agent.lifecycle.stopped_by.pid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pid: Option<u64>,
+    /// Executable path of the process that sent the stop signal.
+    #[serde(
+        rename = "edr.agent.lifecycle.stopped_by.executable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub executable: Option<String>,
+    /// Username of the account that sent the stop signal.
+    #[serde(
+        rename = "edr.agent.lifecycle.stopped_by.user",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user: Option<String>,
+    /// Numeric UID of the account that sent the stop signal.
+    #[serde(
+        rename = "edr.agent.lifecycle.stopped_by.uid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub uid: Option<String>,
+    /// Linux audit login UID of the stopping process, when known and set.
+    #[serde(
+        rename = "edr.agent.lifecycle.stopped_by.logon_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub logon_id: Option<String>,
+}
+
 /// What a lifecycle alert reports.
 #[derive(Serialize)]
 pub struct AgentLifecycle {
     #[serde(skip)]
     pub kind: LifecycleKind,
+    /// PID of the agent process emitting this alert. Lifted into `process.pid`.
+    #[serde(skip)]
+    pub pid: Option<u64>,
     /// Why the agent is stopping: `signal`, `service_stop`, or `sensor_failure`.
     /// For `unclean_shutdown` it is `no_clean_stop_marker`.
     #[serde(rename = "edr.agent.lifecycle.reason")]
     pub reason: &'static str,
+    /// Signal that triggered the stop, when stopped by a signal (e.g. `SIGTERM`).
+    #[serde(
+        rename = "edr.agent.lifecycle.signal",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub signal: Option<String>,
+    /// PID recorded by the previous run in `run-state`, when known on `unclean_shutdown`.
+    #[serde(
+        rename = "edr.agent.lifecycle.previous_pid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub previous_pid: Option<u64>,
     /// RFC 3339 time of the previous run's last telemetry snapshot, when one
     /// was found. Only set on `unclean_shutdown`.
     #[serde(
@@ -823,6 +880,9 @@ pub struct AgentLifecycle {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_snapshot_at: Option<String>,
+    /// Process and user that requested the stop, when known.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<LifecycleActor>,
 }
 
 /// What a sensor loss alert measured.
@@ -861,7 +921,11 @@ pub struct ReplayProvenance {
 }
 
 impl EcsAlert {
-    pub(super) fn apply_process_context(ecs: &mut EcsAlert, context: &ProcessContext) {
+    pub(super) fn apply_process_context(
+        ecs: &mut EcsAlert,
+        platform: crate::vocab::Platform,
+        context: &ProcessContext,
+    ) {
         if ecs.process_executable.is_none() {
             ecs.process_executable = context.image.clone();
         }
@@ -908,6 +972,15 @@ impl EcsAlert {
             ecs.process_file_version = context.file_version.clone();
         }
         apply_user_fields(ecs, context.user.as_deref());
+        match platform {
+            crate::vocab::Platform::Linux if ecs.edr_process_logon_id.is_none() => {
+                ecs.edr_process_logon_id = context.logon_id.clone();
+            }
+            crate::vocab::Platform::Windows if ecs.winlog_logon_id.is_none() => {
+                ecs.winlog_logon_id = context.logon_id.clone();
+            }
+            _ => {}
+        }
 
         if ecs.process_name.is_none() {
             ecs.process_name = ecs.process_executable.as_deref().and_then(basename);

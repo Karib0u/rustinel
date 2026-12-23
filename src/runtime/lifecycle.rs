@@ -21,7 +21,7 @@ use tracing_appender::non_blocking::WorkerGuard;
 use crate::alerts::{AlertSink, AlertWriterMetrics};
 use crate::config::AppConfig;
 use crate::identity::Identity;
-use crate::models::ecs::{AgentLifecycle, EcsAlert, LifecycleKind};
+use crate::models::ecs::{AgentLifecycle, EcsAlert, LifecycleActor, LifecycleKind};
 use crate::runtime::logging::open_daily_appender;
 use crate::runtime::telemetry::host_platform;
 use crate::telemetry::{snapshot_path, PipelineProbes, TelemetrySnapshot, HEARTBEAT_FILE_NAME};
@@ -59,6 +59,34 @@ impl StopReason {
             Self::Signal => "signal",
             Self::ServiceStop => "service_stop",
             Self::SensorFailure => "sensor_failure",
+        }
+    }
+}
+
+/// Context describing why and by whom the agent is stopping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopDetails {
+    pub reason: StopReason,
+    pub signal: Option<String>,
+    pub stopped_by: Option<LifecycleActor>,
+}
+
+impl StopDetails {
+    pub fn from_reason(reason: StopReason) -> Self {
+        Self {
+            reason,
+            signal: None,
+            stopped_by: None,
+        }
+    }
+
+    pub(crate) fn from_trigger(trigger: &crate::runtime::sensors::ShutdownTrigger) -> Self {
+        let reason = StopReason::from_signal(&trigger.label);
+        let signal = (reason == StopReason::Signal).then(|| trigger.label.clone());
+        Self {
+            reason,
+            signal,
+            stopped_by: trigger.stopped_by.clone(),
         }
     }
 }
@@ -132,11 +160,12 @@ impl Lifecycle {
             info!("Another agent instance is running; this run does not track its stop");
             None
         } else {
-            if previous.as_deref().and_then(running_process).is_some() {
+            if let Some((previous_pid, _)) = previous.as_deref().and_then(running_process) {
                 let last_snapshot_at =
                     TelemetrySnapshot::read_from(&snapshot_path(&cfg.logging.directory))
                         .map(|snapshot| snapshot.captured_at);
                 warn!(
+                    previous_pid = (previous_pid != 0).then_some(previous_pid),
                     last_snapshot_at = last_snapshot_at.as_deref(),
                     "The previous run did not stop cleanly"
                 );
@@ -145,8 +174,12 @@ impl Lifecycle {
                     now(),
                     AgentLifecycle {
                         kind: LifecycleKind::UncleanShutdown,
+                        pid: Some(u64::from(std::process::id())),
                         reason: "no_clean_stop_marker",
+                        signal: None,
+                        previous_pid: (previous_pid != 0).then(|| u64::from(previous_pid)),
                         last_snapshot_at,
+                        stopped_by: None,
                     },
                 ));
             }
@@ -191,8 +224,8 @@ impl Lifecycle {
 
     /// Write the `stopping` alert. Call after the sensors have drained and
     /// before the sink closes.
-    pub fn stopping(&self, reason: StopReason) {
-        write_stopping(&self.alert_sink, self.platform, reason);
+    pub fn stopping(&self, stop: StopDetails) {
+        write_stopping(&self.alert_sink, self.platform, stop);
     }
 
     /// Record that this run ended and said why, so the next start does not
@@ -223,14 +256,18 @@ impl Lifecycle {
 }
 
 /// The `stopping` alert for a path that exits without draining.
-pub fn write_stopping(alert_sink: &AlertSink, platform: Platform, reason: StopReason) {
+pub fn write_stopping(alert_sink: &AlertSink, platform: Platform, stop: StopDetails) {
     alert_sink.write_ecs(&EcsAlert::agent_lifecycle(
         platform,
         now(),
         AgentLifecycle {
             kind: LifecycleKind::Stopping,
-            reason: reason.as_str(),
+            pid: Some(u64::from(std::process::id())),
+            reason: stop.reason.as_str(),
+            signal: stop.signal,
+            previous_pid: None,
             last_snapshot_at: None,
+            stopped_by: stop.stopped_by,
         },
     ));
 }
@@ -392,19 +429,53 @@ mod tests {
     }
 
     #[test]
-    fn stopping_alert_carries_reason_and_severity() {
+    fn stopping_alert_carries_reason_pid_actor_and_severity() {
         let alerts = alerts_written(|sink| {
-            write_stopping(sink, Platform::Linux, StopReason::Signal);
-            write_stopping(sink, Platform::Linux, StopReason::SensorFailure);
+            write_stopping(
+                sink,
+                Platform::Linux,
+                StopDetails {
+                    reason: StopReason::Signal,
+                    signal: Some("SIGTERM".to_string()),
+                    stopped_by: Some(LifecycleActor {
+                        pid: Some(4242),
+                        executable: Some("/usr/bin/kill".to_string()),
+                        user: Some("root".to_string()),
+                        uid: Some("0".to_string()),
+                        logon_id: Some("1000".to_string()),
+                    }),
+                },
+            );
+            write_stopping(
+                sink,
+                Platform::Linux,
+                StopDetails::from_reason(StopReason::SensorFailure),
+            );
         });
         assert_eq!(alerts.len(), 2);
         assert_eq!(alerts[0]["rule.name"], "agent::lifecycle::stopping");
         assert_eq!(alerts[0]["edr.rule.engine"], "Agent");
         assert_eq!(alerts[0]["event.dataset"], "edr.agent");
+        assert_eq!(alerts[0]["process.pid"], u64::from(std::process::id()));
         assert_eq!(alerts[0]["edr.agent.lifecycle.reason"], "signal");
+        assert_eq!(alerts[0]["edr.agent.lifecycle.signal"], "SIGTERM");
+        assert_eq!(alerts[0]["edr.agent.lifecycle.stopped_by.pid"], 4242);
+        assert_eq!(
+            alerts[0]["edr.agent.lifecycle.stopped_by.executable"],
+            "/usr/bin/kill"
+        );
+        assert_eq!(alerts[0]["edr.agent.lifecycle.stopped_by.user"], "root");
+        assert_eq!(alerts[0]["edr.agent.lifecycle.stopped_by.uid"], "0");
+        assert_eq!(alerts[0]["edr.agent.lifecycle.stopped_by.logon_id"], "1000");
+        assert_eq!(alerts[0]["user.name"], "root");
+        assert_eq!(alerts[0]["user.id"], "0");
         assert_eq!(alerts[0]["edr.rule.severity"], "Low");
+        assert_eq!(alerts[1]["process.pid"], u64::from(std::process::id()));
         assert_eq!(alerts[1]["edr.agent.lifecycle.reason"], "sensor_failure");
         assert_eq!(alerts[1]["edr.rule.severity"], "High");
+        assert!(alerts[1]
+            .get("edr.agent.lifecycle.stopped_by.pid")
+            .is_none());
     }
 
     #[tokio::test]
@@ -438,6 +509,11 @@ mod tests {
         let alerts = run(1);
         assert_eq!(alerts[0]["rule.name"], "agent::lifecycle::unclean_shutdown");
         assert_eq!(alerts[0]["edr.rule.severity"], "High");
+        assert_eq!(alerts[0]["process.pid"], u64::from(std::process::id()));
+        assert_eq!(
+            alerts[0]["edr.agent.lifecycle.previous_pid"],
+            u64::from(std::process::id())
+        );
 
         // A clean stop clears it.
         let marker = cfg.agent.directory.join(RUN_STATE_FILE_NAME);

@@ -87,22 +87,35 @@ fn seed_inner(bpf: &mut Ebpf, host: &HostState, snapshot: &mut InventorySnapshot
             identity_time,
         };
         inventory.insert(&pid, &row, 0)?;
-        cache.add(
+        let mut provenance = crate::models::Provenance::default();
+        let logon_id = details.login_uid.map(|uid| uid.to_string());
+        if logon_id.is_some() {
+            provenance.mark_derived("LogonId");
+        }
+        cache.insert(
             pid,
-            identity_time,
-            image,
-            details.command_line,
-            user,
-            details.parent_process_id,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            details.current_directory,
-            None,
+            crate::state::ProcessMetadata {
+                provenance,
+                image_name: image,
+                exec_path: None,
+                command_line: details.command_line,
+                user,
+                logon_id,
+                creation_time: identity_time,
+                parent_pid: details.parent_process_id,
+                parent_start_time: None,
+                parent_image: None,
+                parent_exec_path: None,
+                parent_command_line: None,
+                original_filename: None,
+                product: None,
+                description: None,
+                company: None,
+                file_version: None,
+                current_directory: details.current_directory,
+                integrity_level: None,
+            },
+            std::time::SystemTime::now(),
         );
         snapshot.seeded += 1;
     }

@@ -87,6 +87,102 @@ fn linux_executed_file_maps_to_ecs_beside_the_invoked_path() {
 }
 
 #[test]
+fn linux_logon_id_reaches_process_file_and_network_ecs_alerts() {
+    let fixture = TestNormalizer::new();
+    let mut start = process_start_event(Platform::Linux);
+    let RawPayload::Process(fields) = &mut start.payload else {
+        panic!("expected process payload");
+    };
+    fields.user = Some(rustinel::sensor::RawUserId::Name("root".to_string()));
+    fields.logon_id = Some("1000".to_string());
+
+    let normalized_start = fixture
+        .normalizer
+        .normalize(&start)
+        .expect("normalize Linux process start");
+    let mut proc_alert = alert(EventCategory::Process, 1, 1, normalized_start.fields);
+    proc_alert.event.platform = Platform::Linux;
+    proc_alert.event.provider = "ebpf".to_string();
+    let proc_json = ecs_json(&proc_alert);
+    assert_ecs_field_eq(&proc_json, "user.name", "root");
+    assert_ecs_field_eq(&proc_json, "edr.process.logon_id", "1000");
+
+    let start_key = Some(ProcessStartKey {
+        pid: TEST_PID,
+        start_time: common::TEST_PROCESS_START_TIME,
+    });
+
+    let mut file = fixture
+        .normalizer
+        .normalize(&file_create_event(Platform::Linux))
+        .expect("normalize Linux file event");
+    fixture
+        .normalizer
+        .enrich_process_context(&mut file, start_key);
+    let mut file_alert = alert(EventCategory::File, 11, 64, file.fields);
+    file_alert.event.platform = Platform::Linux;
+    file_alert.event.provider = "ebpf".to_string();
+    file_alert.event.process_context = file.process_context;
+    let file_json = ecs_json(&file_alert);
+    assert_ecs_field_eq(&file_json, "edr.process.logon_id", "1000");
+
+    let mut net = fixture
+        .normalizer
+        .normalize(&network_connect_event(Platform::Linux))
+        .expect("normalize Linux network event");
+    fixture
+        .normalizer
+        .enrich_process_context(&mut net, start_key);
+    let mut net_alert = alert(EventCategory::Network, 3, 12, net.fields);
+    net_alert.event.platform = Platform::Linux;
+    net_alert.event.provider = "ebpf".to_string();
+    net_alert.event.process_context = net.process_context;
+    let net_json = ecs_json(&net_alert);
+    assert_ecs_field_eq(&net_json, "edr.process.logon_id", "1000");
+}
+
+#[test]
+fn linux_child_inherits_parent_logon_id_when_proc_lookup_missed() {
+    let fixture = TestNormalizer::new();
+    let mut parent = process_start_event(Platform::Linux);
+    let RawPayload::Process(parent_fields) = &mut parent.payload else {
+        panic!("expected process payload");
+    };
+    parent_fields.logon_id = Some("1000".to_string());
+    fixture
+        .normalizer
+        .normalize(&parent)
+        .expect("normalize parent");
+
+    let mut child = process_start_event(Platform::Linux);
+    child.pid = Some(TEST_PID + 1);
+    child.process_start_key = Some(ProcessStartKey {
+        pid: TEST_PID + 1,
+        start_time: common::TEST_PROCESS_START_TIME + 1,
+    });
+    child.parent_process_start_key = Some(ProcessStartKey {
+        pid: TEST_PID,
+        start_time: common::TEST_PROCESS_START_TIME,
+    });
+    let RawPayload::Process(child_fields) = &mut child.payload else {
+        panic!("expected process payload");
+    };
+    child_fields.process_id = TEST_PID + 1;
+    child_fields.parent_process_id = Some(TEST_PID);
+    child_fields.logon_id = None;
+
+    let normalized_child = fixture
+        .normalizer
+        .normalize(&child)
+        .expect("normalize child");
+    assert_eq!(normalized_child.get_field("LogonId"), Some("1000"));
+    let mut child_alert = alert(EventCategory::Process, 1, 1, normalized_child.fields);
+    child_alert.event.platform = Platform::Linux;
+    let child_json = ecs_json(&child_alert);
+    assert_ecs_field_eq(&child_json, "edr.process.logon_id", "1000");
+}
+
+#[test]
 fn linux_process_image_source_survives_normalization_and_maps_to_ecs() {
     for source in ["proc", "execve", "exe_file"] {
         let fixture = TestNormalizer::new();

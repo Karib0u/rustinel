@@ -16,7 +16,7 @@ use tracing::{error, info};
 use tracing_appender::non_blocking::WorkerGuard;
 
 use crate::response::ResponseEngine;
-use crate::runtime::lifecycle::{write_stopping, StopReason};
+use crate::runtime::lifecycle::{write_stopping, StopDetails, StopReason};
 use crate::runtime::logging::TARGET_CONSOLE;
 use crate::runtime::pipeline::{LivePipeline, SharedState};
 use crate::runtime::sensors::{PlatformRuntime, RunMode, ShutdownFuture};
@@ -85,10 +85,10 @@ pub(super) async fn run_live(
     // The sensors hold their own senders; the channel closes once they stop.
     drop(sensor_tx);
 
-    let mut stop_reason = StopReason::Signal;
+    let mut stop_details = StopDetails::from_reason(StopReason::Signal);
     let outcome = match started {
         Err(failed) => {
-            stop_reason = StopReason::SensorFailure;
+            stop_details = StopDetails::from_reason(StopReason::SensorFailure);
             Err(failed.error)
         }
         Ok(()) => {
@@ -98,21 +98,29 @@ pub(super) async fn run_live(
             );
             tokio::select! {
                 biased;
-                signal = &mut shutdown => match signal {
-                    Some(signal) => {
-                        stop_reason = StopReason::from_signal(&signal);
-                        info!(target: TARGET_CONSOLE, "Received {}, shutting down", signal);
+                trigger = &mut shutdown => match trigger {
+                    Some(trigger) => {
+                        stop_details = StopDetails::from_trigger(&trigger);
+                        info!(target: TARGET_CONSOLE, "Received {}, shutting down", trigger.label);
                         Ok(())
                     }
                     None => Err(anyhow::anyhow!("Shutdown signal listener closed unexpectedly")),
                 },
                 (name, result) = pipeline.critical_worker_exit(&mut sensor_worker_handle, &mut response_worker_handle) => {
-                    write_stopping(&alert_sink, runtime.platform, StopReason::SensorFailure);
+                    write_stopping(
+                        &alert_sink,
+                        runtime.platform,
+                        StopDetails::from_reason(StopReason::SensorFailure),
+                    );
                     lifecycle.mark_stopped();
                     exit_on_critical_worker_failure(name, result, _guards);
                 }
                 (name, reason) = sensors.first_ended() => {
-                    write_stopping(&alert_sink, runtime.platform, StopReason::SensorFailure);
+                    write_stopping(
+                        &alert_sink,
+                        runtime.platform,
+                        StopDetails::from_reason(StopReason::SensorFailure),
+                    );
                     lifecycle.mark_stopped();
                     exit_on_sensor_end(name, &reason, _guards);
                 }
@@ -132,7 +140,7 @@ pub(super) async fn run_live(
             telemetry_reporter,
             loss_alerter,
             lifecycle,
-            stop_reason,
+            stop_details,
         )
         .await;
 
