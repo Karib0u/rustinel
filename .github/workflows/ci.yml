@@ -711,14 +711,19 @@ jobs:
 
   atomic-macos:
     name: Atomic (macOS)
-    # Run signed macOS atomics on main pushes and same-repo PRs (fork PRs do not
-    # have access to the Apple signing secrets).
+    # Run signed macOS atomics on main pushes and same-repo PRs, excluding
+    # forks and Dependabot PRs (neither has access to Apple signing secrets).
     if: >-
       ${{
         !inputs.skip_atomics &&
+        github.actor != 'dependabot[bot]' &&
         (
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+          (
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.user.login != 'dependabot[bot]'
+          )
         )
       }}
     runs-on: macos-latest
