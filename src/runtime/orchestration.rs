@@ -59,9 +59,16 @@ pub fn run() -> anyhow::Result<()> {
 
     match cli.command {
         Some(Commands::Update) => unreachable!("update is handled before platform dispatch"),
-        Some(Commands::Run { no_console, .. }) => {
-            crate::runtime::windows::run_console(!no_console, cli.log_level, cli.config)
-        }
+        Some(Commands::Run {
+            no_console,
+            allow_duplicate,
+            ..
+        }) => crate::runtime::windows::run_console(
+            !no_console,
+            cli.log_level,
+            cli.config,
+            allow_duplicate,
+        ),
         Some(Commands::Capture { output }) => {
             crate::runtime::windows::run_capture(CaptureOptions {
                 output,
@@ -69,7 +76,7 @@ pub fn run() -> anyhow::Result<()> {
                 config_path: cli.config,
             })
         }
-        None => crate::runtime::windows::run_console(true, cli.log_level, cli.config),
+        None => crate::runtime::windows::run_console(true, cli.log_level, cli.config, false),
         Some(Commands::Doctor { .. }) => unreachable!("doctor is handled before service dispatch"),
         Some(Commands::Replay { .. }) => {
             unreachable!("replay is handled before service dispatch")
@@ -128,15 +135,17 @@ pub fn run() -> anyhow::Result<()> {
             force,
             catalog_url,
         }),
-        Some(Commands::Run { no_console, .. }) => {
-            platform_runtime::run(!no_console, cli.log_level, cli.config)
-        }
+        Some(Commands::Run {
+            no_console,
+            allow_duplicate,
+            ..
+        }) => platform_runtime::run(!no_console, cli.log_level, cli.config, allow_duplicate),
         Some(Commands::Capture { output }) => platform_runtime::run_capture(CaptureOptions {
             output,
             log_level: cli.log_level,
             config_path: cli.config,
         }),
-        None => platform_runtime::run(true, cli.log_level, cli.config),
+        None => platform_runtime::run(true, cli.log_level, cli.config, false),
     }
 }
 

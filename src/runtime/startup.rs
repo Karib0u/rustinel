@@ -62,6 +62,7 @@ impl RuntimeLogging {
         cfg: &config::AppConfig,
         runtime_label: &str,
         config_path: Option<&std::path::Path>,
+        allow_duplicate: bool,
     ) -> anyhow::Result<Self> {
         let probes = crate::telemetry::PipelineProbes::default();
         let (app_guard, alert_guard, mut alert_sink) = init_logging(cfg)?;
@@ -109,7 +110,8 @@ impl RuntimeLogging {
             identity,
             alert_sink.writer_metrics(),
             probes.clone(),
-        );
+            allow_duplicate,
+        )?;
 
         // 2d. Pipeline drop counters, published for `rustinel doctor`
         let telemetry_reporter = TelemetryReporter::start(cfg, &alert_sink, probes.clone());
@@ -148,7 +150,9 @@ mod tests {
         )
         .unwrap();
 
-        let error = RuntimeLogging::start(&cfg, "test", None).err().unwrap();
+        let error = RuntimeLogging::start(&cfg, "test", None, false)
+            .err()
+            .unwrap();
         assert!(error.to_string().contains("failed to open alerts log file"));
     }
 }

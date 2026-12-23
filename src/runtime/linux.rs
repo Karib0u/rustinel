@@ -66,6 +66,7 @@ pub fn run(
     console_output: bool,
     log_level: Option<String>,
     config_path: Option<std::path::PathBuf>,
+    allow_duplicate: bool,
 ) -> anyhow::Result<()> {
     let runtime = Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(async {
@@ -76,6 +77,7 @@ pub fn run(
             Some(console_output),
             log_level,
             config_path,
+            allow_duplicate,
         )
         .await
     })

@@ -13,8 +13,8 @@ mod threat;
 mod user;
 
 pub use alert::{
-    AgentLifecycle, AgentLoss, AgentTamper, DnsAnswer, EcsAlert, LifecycleActor, LifecycleKind,
-    ReplayProvenance,
+    AgentLifecycle, AgentLoss, AgentTamper, DnsAnswer, DuplicateInstanceInfo, EcsAlert,
+    LifecycleActor, LifecycleKind, ReplayProvenance,
 };
 
 use crate::models::{
@@ -128,6 +128,14 @@ impl EcsAlert {
                     .to_string(),
                 "agent-unclean-shutdown",
             ),
+            LifecycleKind::DuplicateInstance => (
+                AlertSeverity::Medium,
+                "agent::lifecycle::duplicate_instance",
+                "Another Rustinel agent instance was started while this instance was already \
+                 running"
+                    .to_string(),
+                "agent-duplicate-instance",
+            ),
         };
         let mut ecs = Self::agent_alert(
             platform,
@@ -145,18 +153,27 @@ impl EcsAlert {
             if ecs.user_id.is_none() {
                 ecs.user_id = actor.uid.clone();
             }
-            let mut related_users = Vec::new();
-            if let Some(user) = ecs.user_name.as_ref() {
-                related_users.push(user.clone());
+        }
+        if let Some(duplicate) = &lifecycle.duplicate {
+            if duplicate.pid.is_some() {
+                ecs.process_pid = duplicate.pid;
             }
-            if let Some(user_id) = ecs.user_id.as_ref() {
-                related_users.push(user_id.clone());
-            }
-            related_users.sort();
-            related_users.dedup();
-            if !related_users.is_empty() {
-                ecs.related_user = Some(related_users);
-            }
+            ecs.process_executable = duplicate.executable.clone();
+            ecs.process_name = ecs.process_executable.as_deref().and_then(basename);
+            ecs.process_command_line = duplicate.command_line.clone();
+            apply_user_fields(&mut ecs, duplicate.user.as_deref());
+        }
+        let mut related_users = Vec::new();
+        if let Some(user) = ecs.user_name.as_ref() {
+            related_users.push(user.clone());
+        }
+        if let Some(user_id) = ecs.user_id.as_ref() {
+            related_users.push(user_id.clone());
+        }
+        related_users.sort();
+        related_users.dedup();
+        if !related_users.is_empty() {
+            ecs.related_user = Some(related_users);
         }
         ecs.edr_agent_lifecycle = Some(lifecycle);
         ecs

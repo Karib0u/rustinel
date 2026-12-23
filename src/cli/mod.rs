@@ -67,6 +67,9 @@ pub enum Commands {
         /// Disable console output
         #[arg(long)]
         no_console: bool,
+        /// Allow starting even when another agent instance is already running
+        #[arg(long)]
+        allow_duplicate: bool,
     },
     /// Record endpoint behavior to a replayable file without evaluating detections
     ///
@@ -267,10 +270,25 @@ mod tests {
             Some(Commands::Run {
                 console,
                 no_console,
-                ..
+                allow_duplicate,
             }) => {
                 assert!(!console);
                 assert!(!no_console);
+                assert!(!allow_duplicate);
+            }
+            _ => panic!("expected run command"),
+        }
+    }
+
+    #[test]
+    fn run_accepts_allow_duplicate() {
+        let cli = Cli::try_parse_from(["rustinel", "run", "--allow-duplicate"]).expect("valid CLI");
+
+        match cli.command {
+            Some(Commands::Run {
+                allow_duplicate, ..
+            }) => {
+                assert!(allow_duplicate);
             }
             _ => panic!("expected run command"),
         }
