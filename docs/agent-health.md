@@ -50,5 +50,5 @@ A `sensor_failure` exit writes `stopping` and marks the run `stopped`, so the su
 A first run, with no file, writes nothing.
 A second agent started while the first is alive refuses to start unless `--allow-duplicate` is passed, leaving `run-state` untouched.
 When `--allow-duplicate` is set, the second instance logs a warning and still leaves `run-state` to the primary instance.
-In either case — including when the second copy points at a different configuration file — the running agent emits `agent::lifecycle::duplicate_instance` with `edr.agent.lifecycle.duplicate.pid`, `edr.agent.lifecycle.duplicate.executable`, `edr.agent.lifecycle.duplicate.config_path` (when `--config` was given), and `edr.agent.lifecycle.duplicate.user`.
+In either case, including when the second copy points at a different configuration file, the running agent emits `agent::lifecycle::duplicate_instance` with `edr.agent.lifecycle.duplicate.pid`, `edr.agent.lifecycle.duplicate.executable`, `edr.agent.lifecycle.duplicate.config_path` (when `--config` was given), and `edr.agent.lifecycle.duplicate.user`.
 A host reboot that ends the agent without a graceful stop still raises `unclean_shutdown` at the next start.
