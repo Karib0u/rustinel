@@ -67,7 +67,9 @@ Kernel probes report both, and Rustinel raises an alert naming the process that 
 | `event.dataset` | `edr.agent` |
 | `process.pid`, `process.name`, `process.executable` | The process that made the attempt. `process.name` is the kernel's name for it, at most 15 characters |
 | `user.id`, `user.name`, `edr.process.logon_id` | Its user, and the audit login UID when set |
+| `event.outcome` | `success` when the kernel allowed at least one of the attempts, `failure` when it refused them all |
 | `edr.agent.access.attempts` | Attempts grouped into this alert |
+| `edr.agent.access.allowed` | Attempts the kernel allowed |
 | `edr.agent.access.targets` | For `bpf_object_access`, the objects asked for, such as `map PROCESS_RING (id 12)`, at most 16 |
 | `edr.agent.access.targets_omitted` | Objects asked for beyond those listed |
 | `edr.agent.access.ptrace_modes` | For `ptrace_access`, the distinct access modes the kernel checked: `attach_realcreds` for `ptrace`, `pidfd_getfd` and `process_vm_readv`, `attach_fscreds` for `/proc/<pid>/mem` |
@@ -75,7 +77,9 @@ Kernel probes report both, and Rustinel raises an alert naming the process that 
 The bpf alert covers `BPF_MAP_GET_FD_BY_ID`, `BPF_PROG_GET_FD_BY_ID` and `BPF_LINK_GET_FD_BY_ID` for any object the agent loaded.
 The ptrace alert covers attach-mode access checks: `ptrace` itself, `pidfd_getfd`, `process_vm_readv` and `process_vm_writev`, and `/proc/<pid>/mem`.
 Read-mode access such as `ps` or listing `/proc/<pid>/fd` is not reported.
-An alert reports the attempt, whether or not the kernel then allowed it.
+An alert reports every attempt the probes see, with what the kernel answered: a `bpf_object_access` alert with `failure` is a process without `CAP_SYS_ADMIN` trying, one with `success` got a descriptor to the object.
+For ptrace, `success` means the kernel's checks and every LSM allowed the access, and `failure` that one of them, such as Yama, refused it.
+The alert does not say what the process then did with the object or the access.
 The kernel turns some attempts down before the probes see them: an unprivileged `bpf(2)` lookup still alerts, but a ptrace attach by a user who neither owns the agent nor holds `CAP_SYS_PTRACE` does not.
 
 Attempts by one process are grouped for a second into one alert per kind, so `bpftool prog show` run as root, which opens every program on the host, raises a single alert listing the agent's.

@@ -199,6 +199,12 @@ impl EcsAlert {
             }
             format!("{who} asked the kernel for the agent's eBPF objects by ID: {targets}")
         };
+        let answer = match access.allowed {
+            0 => "the kernel refused".to_string(),
+            n if n == access.attempts => "the kernel allowed it".to_string(),
+            n => format!("the kernel allowed {n} of {} attempts", access.attempts),
+        };
+        let description = format!("{description}; {answer}");
         let mut ecs = Self::agent_alert(
             platform,
             timestamp,
@@ -206,6 +212,14 @@ impl EcsAlert {
             format!("agent::tamper::{}", access.kind),
             description,
             access.kind,
+        );
+        ecs.event_outcome = Some(
+            if access.allowed > 0 {
+                "success"
+            } else {
+                "failure"
+            }
+            .to_string(),
         );
         ecs.process_pid = Some(u64::from(actor.pid));
         ecs.process_name = Some(actor.name.clone()).filter(|name| !name.is_empty());
