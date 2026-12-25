@@ -60,11 +60,15 @@ pub struct AgentAccessEvent {
     pub ret: i32,
     pub _pad: u32,
     pub event_time_ns: u64,
+    /// Start time of the accessing process, the key of the agent's process
+    /// cache; zero when unknown.
+    pub process_start_time: u64,
+    /// Name of the calling thread.
     pub comm: [u8; 16],
 }
 
 const _: () = assert!(core::mem::size_of::<AgentAccessConfig>() == 8);
-const _: () = assert!(core::mem::size_of::<AgentAccessEvent>() == 56);
+const _: () = assert!(core::mem::size_of::<AgentAccessEvent>() == 64);
 
 #[cfg(feature = "aya")]
 crate::impl_pod!(AgentAccessConfig, AgentAccessEvent);

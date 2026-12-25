@@ -185,7 +185,18 @@ impl EcsAlert {
     /// Shaped like [`EcsAlert::agent_tamper`]: it goes straight to the sink.
     pub fn agent_access(platform: Platform, timestamp: String, access: AgentAccess) -> Self {
         let actor = &access.actor;
-        let who = format!("{} (PID {})", actor.name, actor.pid);
+        let name = actor
+            .executable
+            .as_deref()
+            .and_then(basename)
+            .unwrap_or_else(|| actor.thread_name.clone());
+        let who = match (&actor.logon_user, &actor.user) {
+            (Some(login), Some(user)) if login != user => {
+                format!("{name} (PID {}, {user}, logged in as {login})", actor.pid)
+            }
+            (_, Some(user)) => format!("{name} (PID {}, {user})", actor.pid),
+            _ => format!("{name} (PID {})", actor.pid),
+        };
         let description = if access.kind == "ptrace_access" {
             format!(
                 "{who} asked for ptrace access to the agent ({}): it can read and \
@@ -222,15 +233,26 @@ impl EcsAlert {
             .to_string(),
         );
         ecs.process_pid = Some(u64::from(actor.pid));
-        ecs.process_name = Some(actor.name.clone()).filter(|name| !name.is_empty());
+        ecs.process_name = Some(name).filter(|name| !name.is_empty());
         ecs.process_executable = actor.executable.clone();
+        ecs.process_command_line = actor.command_line.clone();
+        ecs.process_working_directory = actor.working_directory.clone();
+        ecs.process_parent_pid = actor.parent_pid.map(u64::from);
+        ecs.process_parent_executable = actor.parent_executable.clone();
+        ecs.process_parent_name = actor.parent_executable.as_deref().and_then(basename);
+        ecs.process_parent_command_line = actor.parent_command_line.clone();
         ecs.edr_process_logon_id = actor.logon_id.clone();
         apply_user_fields(&mut ecs, actor.user.as_deref());
         if ecs.user_id.is_none() {
             ecs.user_id = Some(actor.uid.to_string());
         }
-        let mut related_users: Vec<String> =
-            ecs.user_name.iter().chain(&ecs.user_id).cloned().collect();
+        let mut related_users: Vec<String> = ecs
+            .user_name
+            .iter()
+            .chain(&ecs.user_id)
+            .chain(&actor.logon_user)
+            .cloned()
+            .collect();
         related_users.sort();
         related_users.dedup();
         ecs.related_user = Some(related_users);

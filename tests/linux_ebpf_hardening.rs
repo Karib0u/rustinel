@@ -242,6 +242,11 @@ async fn live_access_to_the_agent_raises_alerts() {
     let agent = std::process::id();
     let probe = 0x5au8;
 
+    // The child waits on this pipe until the alerts are in, so the agent can
+    // still read it from `/proc`: this test does not feed the process cache.
+    let mut hold = [0; 2];
+    // SAFETY: `hold` has room for both descriptors.
+    assert_eq!(unsafe { libc::pipe(hold.as_mut_ptr()) }, 0);
     // SAFETY: the child only makes raw system calls and exits.
     let child = unsafe { libc::fork() };
     assert!(child >= 0, "fork: {}", io::Error::last_os_error());
@@ -266,12 +271,13 @@ async fn live_access_to_the_agent_raises_alerts() {
             if libc::setresuid(65534, 65534, 65534) == 0 {
                 let _ = bpf(BPF_MAP_GET_FD_BY_ID, &mut attr);
             }
+            libc::close(hold[1]);
+            libc::read(hold[0], (&mut byte as *mut u8).cast(), 1);
             libc::_exit(0);
         }
     }
-    let mut status = 0;
-    // SAFETY: `child` is this process's child; `status` is a valid pointer.
-    assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+    // SAFETY: closes this process's copy of the read end.
+    unsafe { libc::close(hold[0]) };
 
     let rule = |name: &str| {
         let alerts = alerts.lock().unwrap();
@@ -288,6 +294,13 @@ async fn live_access_to_the_agent_raises_alerts() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     sensor.shutdown();
+    let mut status = 0;
+    // SAFETY: closing the write end lets the child exit; `child` is this
+    // process's child and `status` a valid pointer.
+    unsafe {
+        libc::close(hold[1]);
+        assert_eq!(libc::waitpid(child, &mut status, 0), child);
+    }
 
     let bpf = rule("agent::tamper::bpf_object_access")
         .unwrap_or_else(|| panic!("no bpf alert in {:#?}", alerts.lock().unwrap()));
@@ -306,6 +319,12 @@ async fn live_access_to_the_agent_raises_alerts() {
         serde_json::json!(["attach_realcreds"])
     );
     assert_eq!(ptrace["event.outcome"], "success", "{ptrace:#}");
+    // The child of this test process, with the tree above it.
+    let exe = std::env::current_exe().unwrap();
+    let exe = exe.to_str().unwrap();
+    assert_eq!(ptrace["process.executable"], exe, "{ptrace:#}");
+    assert_eq!(ptrace["process.parent.pid"], agent, "{ptrace:#}");
+    assert_eq!(ptrace["edr.agent.access.ancestors"][0], exe, "{ptrace:#}");
     assert!(
         !alerts
             .lock()
