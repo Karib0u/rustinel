@@ -3218,9 +3218,9 @@ dependencies = [
 
 [[package]]
 name = "rsigma-eval"
-version = "0.29.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01d34e07b3a8f1ef95b293f060b37e653bfb2e94820f98ca323fe6dfea54d9b5"
+checksum = "305b213967334eec7acf4583ff0a4d8b9c67acf45dd8ce50fe9afccb897865d2"
 dependencies = [
  "ahash",
  "aho-corasick",
@@ -3243,14 +3243,15 @@ dependencies = [
 
 [[package]]
 name = "rsigma-ir"
-version = "0.29.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ec721202bf90ba9d6c81114798fa520c802d65e8203b2b5278e8e15840bfab6"
+checksum = "1b62150eceb2d7f3615994a3f9760cf646b12c25851860ce14828648ed6415d7"
 dependencies = [
  "base64 0.23.1",
  "ciborium",
  "rsigma-parser",
  "serde",
+ "serde_ignored",
  "serde_json",
  "stacker",
  "thiserror 2.0.21",
@@ -3259,9 +3260,9 @@ dependencies = [
 
 [[package]]
 name = "rsigma-parser"
-version = "0.29.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5efb63e96bd24e6105f807caae4df292fa294692e0733e38d52c1baf7806e5bb"
+checksum = "808e759433b73e5e0459553b3a5faa802f7a78ca18d05211a68c8aabd3f5e5cb"
 dependencies = [
  "fancy-regex",
  "globset",
@@ -3625,6 +3626,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_ignored"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798"
+dependencies = [
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
