@@ -104,10 +104,10 @@ impl ManagedServicePaths {
             InstallPlatform::Macos => Self {
                 platform,
                 binary_path: PathBuf::from(
-                    "/usr/local/var/rustinel/Rustinel.app/Contents/MacOS/rustinel",
+                    "/Library/Rustinel/Rustinel.app/Contents/MacOS/rustinel",
                 ),
                 config_path: layout.config_file,
-                working_dir: PathBuf::from("/usr/local/var/rustinel"),
+                working_dir: PathBuf::from("/Library/Rustinel"),
                 systemd_unit_path: None,
                 launchd_plist_path: Some(PathBuf::from(
                     "/Library/LaunchDaemons/com.rustinel.agent.plist",
@@ -410,9 +410,12 @@ mod tests {
         let definition = LaunchdDefinition::managed(&paths);
 
         assert_eq!(definition.label, "com.rustinel.agent");
-        assert!(definition.contents.contains(
-            "<string>/usr/local/var/rustinel/Rustinel.app/Contents/MacOS/rustinel</string>"
-        ));
+        assert!(definition
+            .contents
+            .contains("<string>/Library/Rustinel/Rustinel.app/Contents/MacOS/rustinel</string>"));
+        assert!(definition
+            .contents
+            .contains("<key>WorkingDirectory</key>\n<string>/Library/Rustinel</string>"));
         assert!(definition
             .contents
             .contains("<string>/Library/Application Support/Rustinel/config.toml</string>"));

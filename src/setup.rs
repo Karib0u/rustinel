@@ -27,6 +27,8 @@ pub fn run_cli(options: SetupOptions) -> Result<()> {
     let service_paths = ManagedServicePaths::current();
 
     println!("Preparing managed setup for Rustinel.");
+    #[cfg(target_os = "macos")]
+    validate_macos_binary_ancestors(&service_paths.binary_path, false)?;
     create_managed_directories(&layout, &service_paths)?;
     prepare_config(&layout, options.force)?;
 
@@ -138,8 +140,15 @@ fn managed_directories(
     if let Some(parent) = layout.config_file.parent() {
         dirs.push(parent.to_path_buf());
     }
-    if let Some(parent) = service_paths.binary_path.parent() {
-        dirs.push(parent.to_path_buf());
+    let binary_dir = if layout.platform == InstallPlatform::Macos {
+        app_bundle_root(&service_paths.binary_path)
+            .and_then(|bundle| bundle.parent().map(Path::to_path_buf))
+            .or_else(|| service_paths.binary_path.parent().map(Path::to_path_buf))
+    } else {
+        service_paths.binary_path.parent().map(Path::to_path_buf)
+    };
+    if let Some(parent) = binary_dir {
+        dirs.push(parent);
     }
     dirs
 }
@@ -404,28 +413,89 @@ fn install_macos_bundle(current_exe: &Path, binary_path: &Path) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn validate_macos_binary_parents(binary_path: &Path) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
+    validate_macos_binary_ancestors(binary_path, true)
+}
 
-    let mut parent = binary_path.parent();
+#[cfg(target_os = "macos")]
+fn validate_macos_binary_ancestors(binary_path: &Path, require_bundle_parent: bool) -> Result<()> {
+    let bundle_root = app_bundle_root(binary_path);
+    let mut parent = bundle_root
+        .as_deref()
+        .and_then(Path::parent)
+        .or_else(|| binary_path.parent());
+    let mut checked_any = false;
+
     while let Some(path) = parent {
-        let metadata = fs::symlink_metadata(path)
-            .with_context(|| format!("inspect managed binary parent {}", path.display()))?;
-        // SAFETY: geteuid takes no arguments and cannot fail.
-        let euid = unsafe { libc::geteuid() };
-        if !metadata.is_dir() || (metadata.uid() != 0 && metadata.uid() != euid) {
-            bail!(
-                "managed binary parent {} is not a trusted directory",
-                path.display()
-            );
+        if path.as_os_str().is_empty() {
+            break;
         }
-        let mode = metadata.mode();
-        if mode & 0o022 != 0 && mode & 0o1000 == 0 {
-            bail!(
-                "managed binary parent {} is writable by other accounts",
-                path.display()
-            );
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                validate_macos_directory(path, &metadata)?;
+                checked_any = true;
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound && !require_bundle_parent => {}
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("inspect managed binary parent {}", path.display()));
+            }
         }
         parent = path.parent();
+    }
+
+    if !checked_any {
+        bail!(
+            "managed binary parent for {} has no existing trusted ancestor",
+            binary_path.display()
+        );
+    }
+
+    if let Some(app) = bundle_root {
+        match fs::symlink_metadata(&app) {
+            Ok(metadata) => validate_macos_directory(&app, &metadata)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("inspect managed app bundle {}", app.display()));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn validate_macos_directory(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    if !metadata.is_dir() {
+        bail!(
+            "managed binary parent {} is not a trusted directory (symlinks and non-directories are rejected)",
+            path.display()
+        );
+    }
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let uid = metadata.uid();
+    if uid != 0 && uid != euid {
+        if euid == 0 {
+            bail!(
+                "managed binary parent {} is not a trusted directory (owned by uid {uid}, expected root uid 0)",
+                path.display()
+            );
+        }
+        bail!(
+            "managed binary parent {} is not a trusted directory (owned by uid {uid}, expected uid 0 or {euid})",
+            path.display()
+        );
+    }
+    let mode = metadata.mode();
+    if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+        bail!(
+            "managed binary parent {} is writable by other accounts (mode {:o})",
+            path.display(),
+            mode & 0o7777
+        );
     }
     Ok(())
 }
@@ -688,22 +758,46 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_binary_parents_must_be_trusted() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{symlink, PermissionsExt};
 
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path().canonicalize().expect("resolve tempdir");
         let parent = root.join("managed");
-        fs::create_dir(&parent).expect("managed directory");
         let binary = parent.join("Rustinel.app/Contents/MacOS/rustinel");
 
-        validate_macos_binary_parents(&binary).expect_err("missing parents must fail");
-        fs::create_dir_all(binary.parent().expect("binary parent")).expect("binary directories");
-        validate_macos_binary_parents(&binary).expect("trusted parents");
+        validate_macos_binary_ancestors(&binary, false)
+            .expect("preflight accepts missing bundle parent when ancestors are trusted");
+        validate_macos_binary_parents(&binary).expect_err("missing bundle parent must fail");
+
+        fs::create_dir(&parent).expect("managed directory");
+        validate_macos_binary_parents(&binary)
+            .expect("trusted bundle parent succeeds without pre-creating Rustinel.app");
+
+        let app_link = parent.join("Rustinel.app");
+        symlink(&root, &app_link).expect("symlink app bundle");
+        let err = validate_macos_binary_parents(&binary).expect_err("symlink app bundle must fail");
+        assert!(err.to_string().contains("not a trusted directory"));
+        fs::remove_file(&app_link).expect("remove symlink");
 
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o777))
             .expect("make parent writable");
         let err = validate_macos_binary_parents(&binary).expect_err("unsafe parent must fail");
         assert!(err.to_string().contains("writable by other accounts"));
+        let err = validate_macos_binary_ancestors(&binary, false)
+            .expect_err("preflight must also reject unsafe existing parent");
+        assert!(err.to_string().contains("writable by other accounts"));
+    }
+
+    #[test]
+    fn macos_managed_directories_do_not_precreate_empty_app_bundle() {
+        let layout = InstallLayout::managed(InstallPlatform::Macos);
+        let service_paths = ManagedServicePaths::for_platform(InstallPlatform::Macos);
+        let dirs = managed_directories(&layout, &service_paths);
+
+        assert!(dirs.contains(&PathBuf::from("/Library/Rustinel")));
+        assert!(dirs
+            .iter()
+            .all(|dir| !dir.to_string_lossy().contains("Rustinel.app")));
     }
 
     #[test]
@@ -730,11 +824,11 @@ mod tests {
 
     #[test]
     fn app_bundle_root_finds_signed_bundle_from_binary_paths() {
-        let binary = Path::new("/usr/local/var/rustinel/Rustinel.app/Contents/MacOS/rustinel");
+        let binary = Path::new("/Library/Rustinel/Rustinel.app/Contents/MacOS/rustinel");
 
         assert_eq!(
             app_bundle_root(binary),
-            Some(PathBuf::from("/usr/local/var/rustinel/Rustinel.app"))
+            Some(PathBuf::from("/Library/Rustinel/Rustinel.app"))
         );
         assert_eq!(app_bundle_root(Path::new("/opt/rustinel/rustinel")), None);
     }

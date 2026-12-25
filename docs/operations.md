@@ -30,7 +30,7 @@ Run it from the install folder:
 - An existing managed configuration is kept.
   `--force` replaces it.
 
-On macOS, grant Full Disk Access to `/usr/local/var/rustinel/Rustinel.app` before the service starts.
+On macOS, grant Full Disk Access to `/Library/Rustinel/Rustinel.app` before the service starts.
 See [macOS permissions](macos-permissions.md).
 
 ## Managed paths
@@ -38,7 +38,7 @@ See [macOS permissions](macos-permissions.md).
 | | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | Service | SCM | systemd | launchd |
-| Binary | `C:\Program Files\Rustinel\rustinel.exe` | `/opt/rustinel/rustinel` | `/usr/local/var/rustinel/Rustinel.app` |
+| Binary | `C:\Program Files\Rustinel\rustinel.exe` | `/opt/rustinel/rustinel` | `/Library/Rustinel/Rustinel.app` |
 | Config | `C:\ProgramData\Rustinel\config.toml` | `/etc/rustinel/config.toml` | `/Library/Application Support/Rustinel/config.toml` |
 | Rules | `C:\ProgramData\Rustinel\rules` | `/var/lib/rustinel/rules` | `/Library/Application Support/Rustinel/rules` |
 | Logs and alerts | `C:\ProgramData\Rustinel\logs` | `/var/log/rustinel` | `/Library/Logs/Rustinel` |
