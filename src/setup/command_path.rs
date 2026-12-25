@@ -28,6 +28,9 @@ impl CommandExposure {
 
 #[cfg(unix)]
 const COMMAND_LINK: &str = "/usr/local/bin/rustinel";
+#[cfg(unix)]
+const LEGACY_MANAGED_TARGETS: &[&str] =
+    &["/usr/local/var/rustinel/Rustinel.app/Contents/MacOS/rustinel"];
 
 pub(crate) fn expose(binary: &Path) -> CommandExposure {
     #[cfg(unix)]
@@ -48,9 +51,19 @@ pub(crate) fn expose(binary: &Path) -> CommandExposure {
 }
 
 /// Point `link` at `target`. An existing link to `target` is kept, a dangling
-/// link is replaced, and anything else is left alone.
+/// link or a link to a previous managed Rustinel path is replaced, and anything
+/// else is left alone.
 #[cfg(unix)]
 fn link_command(link: &Path, target: &Path) -> std::io::Result<CommandExposure> {
+    link_command_with_legacy(link, target, LEGACY_MANAGED_TARGETS)
+}
+
+#[cfg(unix)]
+fn link_command_with_legacy(
+    link: &Path,
+    target: &Path,
+    legacy_targets: &[&str],
+) -> std::io::Result<CommandExposure> {
     use std::io::ErrorKind;
 
     match std::fs::symlink_metadata(link) {
@@ -63,8 +76,12 @@ fn link_command(link: &Path, target: &Path) -> std::io::Result<CommandExposure> 
                     target.display()
                 )));
             }
-            // `exists` follows the link: a live link belongs to someone else.
-            if link.exists() {
+            let is_legacy = legacy_targets
+                .iter()
+                .any(|legacy| current == Path::new(legacy));
+            // `exists` follows the link: a live link belongs to someone else,
+            // unless it points to a previous managed Rustinel install path.
+            if link.exists() && !is_legacy {
                 return Ok(CommandExposure::Skipped(format!(
                     "{} already points to {} and was left in place",
                     link.display(),
@@ -401,6 +418,28 @@ mod tests {
                 Ok(CommandExposure::Added(_))
             ));
             assert_eq!(std::fs::read_link(&link).unwrap(), target);
+        }
+
+        #[test]
+        fn migrates_a_live_legacy_managed_symlink() {
+            let (temp, link, target) = setup();
+            let legacy = temp
+                .path()
+                .join("usr/local/var/rustinel/Rustinel.app/Contents/MacOS/rustinel");
+            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+            std::fs::write(&legacy, b"old-binary").unwrap();
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&legacy, &link).unwrap();
+            assert!(link.exists(), "legacy link must be live for this test");
+
+            let legacy_str = legacy.to_string_lossy();
+            assert!(matches!(
+                link_command_with_legacy(&link, &target, &[legacy_str.as_ref()]),
+                Ok(CommandExposure::Added(_))
+            ));
+            assert_eq!(std::fs::read_link(&link).unwrap(), target);
+            assert!(LEGACY_MANAGED_TARGETS
+                .contains(&"/usr/local/var/rustinel/Rustinel.app/Contents/MacOS/rustinel"));
         }
     }
 }

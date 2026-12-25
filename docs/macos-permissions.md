@@ -14,7 +14,7 @@ Rustinel uses Apple's Endpoint Security framework, which needs three things:
 Open *System Settings > Privacy & Security > Full Disk Access*.
 
 - **Running from a terminal with `sudo`:** add your terminal app (Terminal, iTerm, Ghostty, and so on), then quit and reopen it. macOS attributes the permission to the terminal, so Rustinel does not appear in the list.
-- **Running as a service:** add `/usr/local/var/rustinel/Rustinel.app`, the bundle `rustinel setup` installs.
+- **Running as a service:** add `/Library/Rustinel/Rustinel.app`, the bundle `rustinel setup` installs.
   On managed Macs, deploy a PPPC profile instead.
 
 Install into a stable folder first. macOS may not keep the approval for an app started from a temporary path such as `/tmp`.
