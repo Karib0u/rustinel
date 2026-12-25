@@ -176,7 +176,7 @@ impl AgentAccessReporter {
             targets: BTreeSet::new(),
             targets_omitted: 0,
             modes: BTreeSet::new(),
-            actor: actor(event),
+            actor: actor(&self.host, event),
         });
         pending.attempts += 1;
         if event.ret >= 0 {
@@ -241,21 +241,81 @@ impl AgentAccessReporter {
     }
 }
 
-fn actor(event: &AgentAccessEvent) -> AccessActor {
+/// Ancestors listed in an alert, like the agent's process cache keeps.
+const MAX_ANCESTORS: usize = 8;
+
+/// The accessing process: from the agent's process cache when it knows the
+/// process, which also covers one that has exited, and from `/proc` otherwise.
+fn actor(host: &crate::state::HostState, event: &AgentAccessEvent) -> AccessActor {
     let end = event.comm.iter().position(|&b| b == 0).unwrap_or(16);
-    let details = crate::utils::query_process_details(event.pid);
-    AccessActor {
+    let mut actor = AccessActor {
         pid: event.pid,
         tid: event.tid,
         uid: event.uid,
-        name: String::from_utf8_lossy(&event.comm[..end]).into_owned(),
-        executable: details.as_ref().and_then(|details| details.image.clone()),
+        thread_name: String::from_utf8_lossy(&event.comm[..end]).into_owned(),
         user: crate::utils::lookup_username_by_uid(event.uid),
-        logon_id: details
-            .and_then(|details| details.login_uid)
-            .filter(|id| *id != u32::MAX)
-            .map(|id| id.to_string()),
+        ..AccessActor::default()
+    };
+    let cached = (event.process_start_time != 0)
+        .then(|| {
+            host.processes
+                .get_metadata_by_key(event.pid, event.process_start_time)
+        })
+        .flatten();
+    // A fork the cache knows without an executable still has its parent.
+    if let Some(meta) = cached {
+        actor.executable = Some(meta.image_name).filter(|image| !image.is_empty());
+        actor.command_line = meta.command_line;
+        actor.working_directory = meta.current_directory;
+        actor.parent_pid = meta.parent_pid;
+        actor.parent_executable = meta.parent_image;
+        actor.parent_command_line = meta.parent_command_line;
+        actor.logon_id = meta.logon_id;
     }
+    if actor.executable.is_none() {
+        if let Some(details) = crate::utils::query_process_details(event.pid) {
+            actor.executable = details.image;
+            actor.command_line = details.command_line;
+            actor.working_directory = details.current_directory;
+            actor.parent_pid = details.parent_process_id;
+            actor.parent_executable = details.parent_image;
+            actor.parent_command_line = details.parent_command_line;
+            actor.logon_id = details.login_uid.map(|id| id.to_string());
+        }
+    }
+    actor.ancestors = proc_ancestors(actor.parent_pid);
+    // A process seeded from the startup inventory has its parent's PID only.
+    if actor.parent_executable.is_none() {
+        actor.parent_executable = actor.ancestors.first().cloned();
+    }
+    // `(uid_t)-1` is the kernel's "no login session", as for services. The
+    // login UID names the person behind `sudo` or `su`.
+    actor.logon_id = actor.logon_id.filter(|id| id != &u32::MAX.to_string());
+    actor.logon_user = actor
+        .logon_id
+        .as_deref()
+        .and_then(|id| id.parse().ok())
+        .and_then(crate::utils::lookup_username_by_uid);
+    actor
+}
+
+/// Ancestor executables read from `/proc`, parent first, up to `init`.
+fn proc_ancestors(mut pid: Option<u32>) -> Vec<String> {
+    let mut ancestors = Vec::new();
+    while let Some(current) = pid.filter(|pid| *pid != 0) {
+        if ancestors.len() == MAX_ANCESTORS {
+            break;
+        }
+        let Some(details) = crate::utils::query_process_details(current) else {
+            break;
+        };
+        ancestors.push(details.image.unwrap_or_else(|| format!("(pid {current})")));
+        if current == 1 {
+            break;
+        }
+        pid = details.parent_process_id;
+    }
+    ancestors
 }
 
 /// The credential bits of a `PTRACE_MODE_ATTACH` check as a name, such as
@@ -293,6 +353,7 @@ mod tests {
             ret,
             _pad: 0,
             event_time_ns: 1_000_000_000,
+            process_start_time: 0,
             comm,
         }
     }
@@ -428,6 +489,133 @@ mod tests {
             .as_str()
             .unwrap()
             .ends_with("the kernel allowed 1 of 2 attempts"));
+    }
+
+    #[test]
+    fn a_cached_process_brings_its_command_line_and_parent() {
+        let host = crate::state::HostState::default();
+        host.processes.add(
+            4242,
+            77,
+            "/usr/sbin/bpftool".into(),
+            Some("bpftool prog show".into()),
+            None,
+            Some(4100),
+            Some("/usr/bin/sudo".into()),
+            Some("sudo bpftool prog show".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("/root".into()),
+            None,
+        );
+        let mut access = event(ACCESS_BPF_PROG, 4242, 1, 0);
+        access.process_start_time = 77;
+        access.comm = *b"tokio-worker\0\0\0\0";
+        let actor = actor(&host, &access);
+        assert_eq!(actor.executable.as_deref(), Some("/usr/sbin/bpftool"));
+        assert_eq!(actor.command_line.as_deref(), Some("bpftool prog show"));
+        assert_eq!(actor.working_directory.as_deref(), Some("/root"));
+        assert_eq!(actor.parent_pid, Some(4100));
+        assert_eq!(actor.parent_executable.as_deref(), Some("/usr/bin/sudo"));
+        assert_eq!(actor.thread_name, "tokio-worker");
+    }
+
+    #[test]
+    fn an_exited_fork_without_an_executable_keeps_its_parent() {
+        let host = crate::state::HostState::default();
+        let parent = std::process::id();
+        host.processes.add(
+            u32::MAX - 1,
+            77,
+            String::new(),
+            None,
+            None,
+            Some(parent),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let mut access = event(ACCESS_PTRACE, u32::MAX - 1, 1, 0x12);
+        access.process_start_time = 77;
+        let actor = actor(&host, &access);
+        assert_eq!(actor.executable, None);
+        assert_eq!(actor.parent_pid, Some(parent));
+        assert_eq!(
+            actor.parent_executable.as_deref(),
+            std::env::current_exe().unwrap().to_str()
+        );
+    }
+
+    #[test]
+    fn the_process_is_named_by_its_executable_and_the_login_user_is_kept() {
+        let actor = AccessActor {
+            pid: 4242,
+            tid: 4250,
+            thread_name: "tokio-worker".into(),
+            executable: Some("/usr/sbin/bpftool".into()),
+            command_line: Some("bpftool prog show".into()),
+            parent_executable: Some("/usr/bin/sudo".into()),
+            user: Some("root".into()),
+            logon_id: Some("1000".into()),
+            logon_user: Some("alice".into()),
+            ancestors: vec!["/usr/bin/sudo".into(), "/usr/bin/zsh".into()],
+            ..AccessActor::default()
+        };
+        let alert = serde_json::to_value(EcsAlert::agent_access(
+            Platform::Linux,
+            String::new(),
+            AgentAccess {
+                kind: BPF_OBJECT_ACCESS,
+                attempts: 1,
+                allowed: 1,
+                targets: vec!["program (id 1)".into()],
+                targets_omitted: 0,
+                ptrace_modes: Vec::new(),
+                actor,
+            },
+        ))
+        .unwrap();
+        assert_eq!(alert["process.name"], "bpftool");
+        assert_eq!(alert["process.thread.name"], "tokio-worker");
+        assert_eq!(alert["process.thread.id"], 4250);
+        assert_eq!(alert["process.parent.name"], "sudo");
+        assert_eq!(alert["process.command_line"], "bpftool prog show");
+        assert_eq!(alert["user.name"], "root");
+        assert_eq!(alert["edr.process.logon_id"], "1000");
+        assert_eq!(alert["edr.process.logon_user"], "alice");
+        assert_eq!(
+            alert["related.user"],
+            serde_json::json!(["0", "alice", "root"])
+        );
+        assert_eq!(
+            alert["edr.agent.access.ancestors"],
+            serde_json::json!(["/usr/bin/sudo", "/usr/bin/zsh"])
+        );
+        assert!(alert["rule.description"]
+            .as_str()
+            .unwrap()
+            .starts_with("bpftool (PID 4242, root, logged in as alice)"));
+    }
+
+    #[test]
+    fn an_unknown_process_is_read_from_proc() {
+        let host = crate::state::HostState::default();
+        let own = event(ACCESS_PTRACE, std::process::id(), 1, 0x12);
+        let actor = actor(&host, &own);
+        assert_eq!(
+            actor.executable.as_deref(),
+            std::env::current_exe().unwrap().to_str()
+        );
+        assert!(!actor.ancestors.is_empty(), "{actor:#?}");
     }
 
     #[test]

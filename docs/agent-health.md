@@ -65,8 +65,12 @@ Kernel probes report both, and Rustinel raises an alert naming the process that 
 | `edr.rule.engine` | `Agent`, not a detection engine |
 | `edr.rule.severity` | `High` |
 | `event.dataset` | `edr.agent` |
-| `process.pid`, `process.name`, `process.executable` | The process that made the attempt. `process.name` is the kernel's name for it, at most 15 characters |
-| `user.id`, `user.name`, `edr.process.logon_id` | Its user, and the audit login UID when set |
+| `process.pid`, `process.name`, `process.executable`, `process.command_line`, `process.working_directory` | The process that made the attempt |
+| `process.thread.id`, `process.thread.name` | The thread that made the first attempt, which can be named apart from the process, such as `tokio-runtime-w` |
+| `process.parent.pid`, `process.parent.name`, `process.parent.executable`, `process.parent.command_line` | Its parent |
+| `edr.agent.access.ancestors` | The executables of its ancestors, parent first, up to eight |
+| `user.id`, `user.name` | The account the process runs as, `root` under `sudo` |
+| `edr.process.logon_id`, `edr.process.logon_user` | The audit login UID and its account: who logged in, which `sudo` and `su` keep. Absent for services started by systemd |
 | `event.outcome` | `success` when the kernel allowed at least one of the attempts, `failure` when it refused them all |
 | `edr.agent.access.attempts` | Attempts grouped into this alert |
 | `edr.agent.access.allowed` | Attempts the kernel allowed |
@@ -82,6 +86,8 @@ For ptrace, `success` means the kernel's checks and every LSM allowed the access
 The alert does not say what the process then did with the object or the access.
 The kernel turns some attempts down before the probes see them: an unprivileged `bpf(2)` lookup still alerts, but a ptrace attach by a user who neither owns the agent nor holds `CAP_SYS_PTRACE` does not.
 
+The process comes from the agent's process cache when it knows it, and from `/proc` otherwise; a process that has exited and was never seen by the agent has only its PID and thread name.
+Ancestors are read from `/proc` and stop at one that has exited.
 Attempts by one process are grouped for a second into one alert per kind, so `bpftool prog show` run as root, which opens every program on the host, raises a single alert listing the agent's.
 The agent's own lookups never alert.
 A second agent on the same host is another process: when one Rustinel reads the other's memory to enrich its events, it raises `ptrace_access`.

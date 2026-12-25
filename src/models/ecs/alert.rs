@@ -821,7 +821,7 @@ pub struct AgentAccess {
     pub ptrace_modes: Vec<String>,
     /// The process that made the attempts, lifted into `process.*` and
     /// `user.*`.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub actor: AccessActor,
 }
 
@@ -829,18 +829,54 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// The process behind an [`AgentAccess`] alert.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The process behind an [`AgentAccess`] alert. The fields without a name
+/// here go to `process.*` and `user.*` in [`super::EcsAlert::agent_access`].
+#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccessActor {
+    #[serde(skip)]
     pub pid: u32,
+    /// The thread that made the first attempt.
+    #[serde(rename = "process.thread.id")]
     pub tid: u32,
+    #[serde(skip)]
     pub uid: u32,
-    /// The kernel's `comm`, at most 15 bytes.
-    pub name: String,
+    /// The kernel's `comm`, at most 15 bytes: the thread's name, which is the
+    /// process's for a single-threaded one.
+    #[serde(
+        rename = "process.thread.name",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub thread_name: String,
+    #[serde(skip)]
     pub executable: Option<String>,
+    #[serde(skip)]
+    pub command_line: Option<String>,
+    #[serde(skip)]
+    pub working_directory: Option<String>,
+    #[serde(skip)]
+    pub parent_pid: Option<u32>,
+    #[serde(skip)]
+    pub parent_executable: Option<String>,
+    #[serde(skip)]
+    pub parent_command_line: Option<String>,
+    /// Ancestor executables, parent first.
+    #[serde(
+        rename = "edr.agent.access.ancestors",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub ancestors: Vec<String>,
+    #[serde(skip)]
     pub user: Option<String>,
     /// Audit login UID, when set.
+    #[serde(skip)]
     pub logon_id: Option<String>,
+    /// The account of `logon_id`: who logged in, which `sudo` and `su` keep
+    /// where `user.name` becomes root.
+    #[serde(
+        rename = "edr.process.logon_user",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub logon_user: Option<String>,
 }
 
 /// What an agent tamper alert observed.

@@ -39,7 +39,7 @@ use crate::agent_access_abi::{
     object_key, AgentAccessConfig, AgentAccessEvent, ACCESS_BPF_LINK, ACCESS_BPF_MAP,
     ACCESS_BPF_PROG, ACCESS_PTRACE, AGENT_OBJECT_CAPACITY, PTRACE_MODE_ATTACH,
 };
-use crate::process::PROCESS_RING;
+use crate::process::{current_process_start_time, PROCESS_RING};
 use crate::telemetry::{record_ring_full, PROCESS_FAMILY};
 
 #[no_mangle]
@@ -218,6 +218,7 @@ unsafe fn submit(
         ret,
         _pad: 0,
         event_time_ns: bpf_ktime_get_boot_ns(),
+        process_start_time: current_process_start_time(pid),
         comm: bpf_get_current_comm().unwrap_or([0; 16]),
     });
     entry.submit(0);
