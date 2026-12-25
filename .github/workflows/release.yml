@@ -462,7 +462,7 @@ jobs:
 
       - name: Exclude workspace from Defender (Windows, for EICAR)
         if: matrix.platform == 'windows'
-        run: Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction SilentlyContinue
+        run: Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:TEMP" -ErrorAction SilentlyContinue
         shell: pwsh
 
       - name: Run atomic tests (Linux)

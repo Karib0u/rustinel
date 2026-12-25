@@ -33,8 +33,22 @@ sleep 3
 if grep -E 'Failed to load (Sigma|YARA|IOC)' /opt/rustinel/logs/rustinel.log*; then
   exit 1
 fi
-while systemctl is-active --quiet rustinel.service; do
-  sleep 1
+restarts=0
+max_clean_restarts=3
+while true; do
+  if systemctl is-active --quiet rustinel.service; then
+    sleep 0.5
+    continue
+  fi
+  result="$(systemctl show -p Result --value rustinel.service || true)"
+  # The tamper atomic test invokes `systemctl stop rustinel.service`, which
+  # stops the managed unit cleanly (`Result=success`). Bring it back so the
+  # remaining atomic tests keep running against a live sensor.
+  if [[ "$result" == "success" && "$restarts" -lt "$max_clean_restarts" ]]; then
+    restarts=$((restarts + 1))
+    systemctl start rustinel.service
+    continue
+  fi
+  journalctl -u rustinel.service --no-pager -n 80
+  exit 1
 done
-journalctl -u rustinel.service --no-pager -n 80
-exit 1

@@ -655,8 +655,8 @@ jobs:
         working-directory: rustinel-rules
         run: python tests/atomic/run_atomics.py --check-coverage --strict-essential
 
-      - name: Exclude workspace from Defender (Windows, for EICAR)
-        run: Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction SilentlyContinue
+      - name: Exclude workspace and temp dir from Defender (Windows, for EICAR and fixtures)
+        run: Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:TEMP" -ErrorAction SilentlyContinue
         shell: pwsh
 
       - name: Run atomic tests (Windows)
@@ -670,11 +670,6 @@ jobs:
           $runner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           icacls $engineDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*${runner}:(OI)(CI)F"
           if ($LASTEXITCODE -ne 0) { throw "icacls failed on $engineDir" }
-          # Keep fixture executables inside the workspace's Defender exclusion.
-          $atomicTemp = Join-Path $env:GITHUB_WORKSPACE "atomic-temp"
-          New-Item -ItemType Directory -Path $atomicTemp -Force | Out-Null
-          $env:TEMP = $atomicTemp
-          $env:TMP = $atomicTemp
           python tests\atomic\run_atomics.py `
             --platform windows `
             --engine-bin "$env:GITHUB_WORKSPACE\target\release\rustinel.exe" `
