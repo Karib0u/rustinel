@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for the degradation detection in ebpf_load_smoke.py."""
+"""Regression tests for the log checks in ebpf_load_smoke.py."""
 
 import importlib.util
 from pathlib import Path
@@ -80,6 +80,34 @@ class DegradationTests(unittest.TestCase):
                 {"DNS over read/write is not captured|"},
             )
             self.assertEqual(smoke.read_expected_degradations(None), set())
+
+
+class MapFreezeTests(unittest.TestCase):
+    @staticmethod
+    def summary(frozen, failed):
+        return (
+            f"{TS}  INFO rustinel::sensor::linux::ebpf: "
+            f"eBPF maps frozen frozen={frozen} failed={failed}\n"
+        )
+
+    def test_all_maps_frozen_passes(self):
+        smoke.assert_maps_frozen(HEALTHY + self.summary(20, 0))
+
+    def test_failed_freeze_fails_and_names_the_map(self):
+        warning = (
+            f"{TS}  WARN rustinel::sensor::linux::ebpf: eBPF map left writable "
+            'through bpf(2) map="UDP_OFFSETS" error=Invalid argument (os error 22)\n'
+        )
+        with self.assertRaisesRegex(AssertionError, "UDP_OFFSETS"):
+            smoke.assert_maps_frozen(warning + self.summary(19, 1))
+
+    def test_no_frozen_maps_fails(self):
+        with self.assertRaisesRegex(AssertionError, "froze no eBPF maps"):
+            smoke.assert_maps_frozen(self.summary(0, 0))
+
+    def test_missing_summary_fails(self):
+        with self.assertRaisesRegex(AssertionError, "did not report"):
+            smoke.assert_maps_frozen(HEALTHY)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ pub mod ebpf;
 pub mod events;
 mod inventory;
 pub mod journal;
+mod map_freeze;
 pub mod paths;
 mod syscall_cpus;
 pub mod task_btf;

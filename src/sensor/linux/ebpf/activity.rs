@@ -21,6 +21,7 @@ struct ActivitySource {
     counts: HashMap<MapData, ActivityProcessKey, u64>,
 }
 
+#[derive(Clone, Copy)]
 struct SourceSpec {
     feature: &'static str,
     program: &'static str,
@@ -45,13 +46,22 @@ const IA32_FILE: SourceSpec = SourceSpec {
     index: IA32_FILE_ACTIVITY_INDEX,
 };
 
+/// Activity programs that are loaded and attached, whose maps are still in
+/// the object so the map freeze covers them.
+pub(super) struct AttachedActivity {
+    specs: Vec<SourceSpec>,
+}
+
 impl ActivityMonitor {
+    /// Load and attach the activity programs. Call this before the maps are
+    /// frozen: the verifier rejects a program loaded later that reads a
+    /// frozen read-only array with more than one entry (`ENOTSUPP`).
     pub(super) fn attach(
         bpf: &mut LoadedEbpf,
         io_uring: Result<&str>,
         ia32: Result<()>,
-    ) -> Result<Self> {
-        let mut sources = Vec::new();
+    ) -> AttachedActivity {
+        let mut specs = Vec::new();
         for (spec, tracepoint) in [
             (IO_URING, io_uring.map(|name| ("io_uring", name))),
             (IA32_FILE, ia32.map(|()| ("raw_syscalls", "sys_exit"))),
@@ -63,13 +73,7 @@ impl ActivityMonitor {
                 Ok(()) => {
                     bpf.counters()
                         .record_hook(spec.feature, spec.program, true, None);
-                    sources.push(ActivitySource {
-                        kind: spec.kind,
-                        index: spec.index,
-                        counts: HashMap::try_from(bpf.take_map(spec.map).with_context(|| {
-                            format!("missing Linux activity map {}", spec.map)
-                        })?)?,
-                    });
+                    specs.push(spec);
                 }
                 Err(error) => {
                     let reason = format!("{error:#}");
@@ -79,13 +83,33 @@ impl ActivityMonitor {
                 }
             }
         }
+        AttachedActivity { specs }
+    }
+}
+
+impl AttachedActivity {
+    /// Take the counter maps of the attached programs out of the object.
+    pub(super) fn into_monitor(self, bpf: &mut LoadedEbpf) -> Result<ActivityMonitor> {
+        let mut sources = Vec::new();
+        for spec in self.specs {
+            sources.push(ActivitySource {
+                kind: spec.kind,
+                index: spec.index,
+                counts: HashMap::try_from(
+                    bpf.take_map(spec.map)
+                        .with_context(|| format!("missing Linux activity map {}", spec.map))?,
+                )?,
+            });
+        }
         let loss = PerCpuArray::try_from(
             bpf.take_map("ACTIVITY_LOSS")
                 .context("missing Linux activity loss map")?,
         )?;
-        Ok(Self { sources, loss })
+        Ok(ActivityMonitor { sources, loss })
     }
+}
 
+impl ActivityMonitor {
     pub(super) fn refresh(&self, telemetry: &LinuxEbpfCounters) {
         let snapshots = self
             .sources
