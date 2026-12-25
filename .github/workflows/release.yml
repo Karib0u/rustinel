@@ -326,17 +326,22 @@ jobs:
             runner: ubuntu-24.04-arm
             platform: linux
             artifact: rustinel-linux-arm64
-          # The Windows atomics are the long pole, so split them in two.
+          # The Windows atomics are the long pole, so split them in three (matching ci.yml).
           - label: windows-x86_64
             runner: windows-latest
             platform: windows
             artifact: rustinel-windows-x86_64
-            shard: 1/2
+            shard: 1/3
           - label: windows-x86_64
             runner: windows-latest
             platform: windows
             artifact: rustinel-windows-x86_64
-            shard: 2/2
+            shard: 2/3
+          - label: windows-x86_64
+            runner: windows-latest
+            platform: windows
+            artifact: rustinel-windows-x86_64
+            shard: 3/3
           - label: macos-arm64
             runner: macos-latest
             platform: macos
@@ -431,7 +436,7 @@ jobs:
         shell: bash
 
       - name: Run native capture contract (Windows)
-        if: matrix.platform == 'windows' && matrix.shard == '1/2'
+        if: matrix.platform == 'windows' && matrix.shard == '1/3'
         run: python tests\native_capture_contract.py --binary "$env:RUSTINEL_ENGINE_BIN"
         shell: pwsh
 
