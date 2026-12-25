@@ -1,0 +1,66 @@
+//! Another process reaching for the agent's eBPF objects or its memory.
+//!
+//! The probes in `ebpf/src/agent_access.rs` report a process that asks the
+//! kernel for one of the agent's maps, programs or links by ID, and one that
+//! asks for ptrace-level access to the agent. Either is the first step of
+//! tampering with the sensor; see `src/sensor/linux/agent_access.rs`.
+
+/// `BPF_MAP_GET_FD_BY_ID` named one of the agent's maps.
+pub const ACCESS_BPF_MAP: u32 = 1;
+/// `BPF_PROG_GET_FD_BY_ID` named one of the agent's programs.
+pub const ACCESS_BPF_PROG: u32 = 2;
+/// `BPF_LINK_GET_FD_BY_ID` named one of the agent's links.
+pub const ACCESS_BPF_LINK: u32 = 3;
+/// A ptrace access check in attach mode against the agent.
+pub const ACCESS_PTRACE: u32 = 4;
+
+/// `PTRACE_MODE_ATTACH` from `include/linux/ptrace.h`: ptrace itself,
+/// `pidfd_getfd`, `process_vm_readv`/`writev` and `/proc/<pid>/mem`. Read mode
+/// covers `ps` and `/proc/<pid>/fd` listings, which are not reported.
+pub const PTRACE_MODE_ATTACH: u32 = 0x02;
+
+/// Key of `AGENT_OBJECT_IDS`: `(kind << 32) | id`, with `kind` one of the
+/// `ACCESS_BPF_*` constants.
+#[inline(always)]
+pub const fn object_key(kind: u32, id: u32) -> u64 {
+    ((kind as u64) << 32) | id as u64
+}
+
+/// Capacity of `AGENT_OBJECT_IDS`; the agent holds a few hundred objects.
+pub const AGENT_OBJECT_CAPACITY: u32 = 2048;
+
+/// Set by the loader before the object loads.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AgentAccessConfig {
+    /// The agent's thread group ID in the initial PID namespace. Zero turns
+    /// every probe off.
+    pub agent_tgid: u32,
+    /// Offset of `task_struct.tgid`; zero keeps the ptrace probe quiet.
+    pub task_tgid: u32,
+}
+
+/// One access, written to the process ring. Told apart from a
+/// `ProcessEvent` by its length.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct AgentAccessEvent {
+    /// One of the `ACCESS_*` constants.
+    pub kind: u32,
+    /// Thread group of the accessing process.
+    pub pid: u32,
+    pub tid: u32,
+    pub uid: u32,
+    /// The map, program or link ID; the agent's PID for ptrace.
+    pub target_id: u32,
+    /// The ptrace mode bits, or `open_flags` of the `bpf(2)` request.
+    pub mode: u32,
+    pub event_time_ns: u64,
+    pub comm: [u8; 16],
+}
+
+const _: () = assert!(core::mem::size_of::<AgentAccessConfig>() == 8);
+const _: () = assert!(core::mem::size_of::<AgentAccessEvent>() == 48);
+
+#[cfg(feature = "aya")]
+crate::impl_pod!(AgentAccessConfig, AgentAccessEvent);

@@ -21,6 +21,7 @@ use aya::maps::{Array, MapData, PerCpuArray, RingBuf};
 use aya::programs::{FEntry, FExit, KProbe, TracePoint};
 use aya::{Ebpf, EbpfLoader};
 use rustinel_ebpf_common::activity_abi::ActivityOffsets;
+use rustinel_ebpf_common::agent_access_abi::{AgentAccessConfig, AgentAccessEvent};
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc::Sender;
 use tracing::{debug, error, info, warn};
@@ -145,6 +146,29 @@ impl EbpfSensor {
     }
 }
 
+impl EbpfSensor {
+    /// What the agent access probes compare against. Without the `task_struct`
+    /// offset only the ptrace probe stays quiet.
+    fn agent_access_config(&self) -> AgentAccessConfig {
+        let task_tgid = match super::task_btf::task_tgid_offset() {
+            Ok(offset) => offset,
+            Err(error) => {
+                let reason = format!("{error:#}");
+                self.host
+                    .extension::<super::LinuxHostExtension>()
+                    .ebpf
+                    .record_hook("agent_ptrace_access", "runtime_btf", false, Some(&reason));
+                warn!(%reason, "ptrace access to the agent will not be reported");
+                0
+            }
+        };
+        AgentAccessConfig {
+            agent_tgid: std::process::id(),
+            task_tgid,
+        }
+    }
+}
+
 impl Default for EbpfSensor {
     fn default() -> Self {
         Self::new()
@@ -195,8 +219,10 @@ impl Sensor for EbpfSensor {
             syscall_id,
             syscall_ret,
         };
+        let access_config = self.agent_access_config();
         let mut loader = EbpfLoader::new();
         loader
+            .override_global("AGENT_ACCESS_CONFIG", &access_config, true)
             .override_global("PROCESS_TRACEPOINT_OFFSETS", &layouts.process, true)
             .override_global("NETWORK_TRACEPOINT_OFFSETS", &layouts.network, true)
             .override_global("FILE_TRACEPOINT_OFFSETS", &layouts.file, true)
@@ -474,6 +500,7 @@ impl Sensor for EbpfSensor {
             io_uring.map(|(name, _)| name),
             ia32.map(|_| ()),
         );
+        let agent_objects = attach_agent_access(&mut bpf, access_config.task_tgid != 0);
 
         // Every map the agent writes is written by now; see `map_freeze`.
         // A failed freeze leaves that map writable but the sensor working, so
@@ -509,6 +536,8 @@ impl Sensor for EbpfSensor {
                 .context("LINUX_EBPF_COUNTERS map not found in eBPF object")?,
         )?;
         let activity = activity.into_monitor(&mut bpf)?;
+        let agent_access =
+            super::agent_access::AgentAccessReporter::new(agent_objects, Arc::clone(&self.host));
         bpf.counters().activate();
 
         // ── Spawn polling task ───────────────────────────────────────────────
@@ -527,6 +556,7 @@ impl Sensor for EbpfSensor {
                 dns_ring,
                 kernel_counters,
                 activity,
+                agent_access,
                 tx,
                 shutdown,
                 host,
@@ -561,6 +591,7 @@ async fn run_ring_poll(
     dns_ring: RingBuf<MapData>,
     kernel_counters: PerCpuArray<MapData, KernelCounterRow>,
     activity: activity::ActivityMonitor,
+    mut agent_access: super::agent_access::AgentAccessReporter,
     tx: Sender<RawEvent>,
     shutdown: Arc<AtomicBool>,
     host: Arc<crate::state::HostState>,
@@ -582,6 +613,7 @@ async fn run_ring_poll(
         if shutdown.load(Ordering::Relaxed) {
             let _ = refresh_kernel_counters(&kernel_counters, telemetry);
             activity.refresh(telemetry);
+            agent_access.flush_all();
             info!("eBPF sensor shutting down");
             break;
         }
@@ -593,6 +625,7 @@ async fn run_ring_poll(
 
             _ = counter_tick.tick() => {
                 time_converter.refresh();
+                agent_access.flush(std::time::Instant::now());
                 match refresh_kernel_counters(&kernel_counters, telemetry) {
                     Ok(()) => counter_read_failed = false,
                     Err(err) if !counter_read_failed => {
@@ -605,7 +638,7 @@ async fn run_ring_poll(
 
             Ok(mut guard) = process_fd.readable_mut() => {
                 let rb: &mut RingBuf<MapData> = guard.get_inner_mut();
-                drain_process_ring(rb, &tx, telemetry, time_converter);
+                drain_process_ring(rb, &tx, telemetry, time_converter, &mut agent_access);
                 guard.clear_ready();
             }
 
@@ -745,11 +778,20 @@ fn drain_process_ring(
     tx: &Sender<RawEvent>,
     telemetry: &LinuxEbpfCounters,
     time_converter: BootTimeConverter,
+    agent_access: &mut super::agent_access::AgentAccessReporter,
 ) {
     while let Some(item) = rb.next_record() {
-        telemetry.record_received(LinuxEbpfFamily::Process);
         let bytes: &[u8] = &item;
         record_ring_bytes("process", bytes);
+        // Not a process event and not in the process counters: the probes
+        // that write it do not count it either.
+        if bytes.len() == std::mem::size_of::<AgentAccessEvent>() {
+            if let Some(event) = parse_event::<AgentAccessEvent>(bytes) {
+                agent_access.record(&event, time_converter, std::time::Instant::now());
+            }
+            continue;
+        }
+        telemetry.record_received(LinuxEbpfFamily::Process);
         let Some(ev) = parse_event::<ProcessEvent>(bytes) else {
             telemetry.record_short_read(LinuxEbpfFamily::Process);
             debug!("process ring: short read ({} bytes)", bytes.len());
@@ -1689,6 +1731,45 @@ fn attach_kprobe(bpf: &mut LoadedEbpf, program: &str, function: &str) -> Result<
     Ok(())
 }
 
+/// Attach the agent access probes, then store the IDs of every object the
+/// agent loaded, theirs included. Runs after the last other program loads and
+/// before the freeze.
+fn attach_agent_access(bpf: &mut LoadedEbpf, ptrace: bool) -> super::agent_access::AgentObjects {
+    use rustinel_ebpf_common::agent_access_abi::{
+        ACCESS_BPF_LINK, ACCESS_BPF_MAP, ACCESS_BPF_PROG,
+    };
+    for (program, function) in [
+        ("handle_map_get_fd_by_id", "bpf_map_get_fd_by_id"),
+        ("handle_prog_get_fd_by_id", "bpf_prog_get_fd_by_id"),
+        ("handle_link_get_fd_by_id", "bpf_link_get_fd_by_id"),
+    ] {
+        let _ = attach_kprobe(bpf, program, function);
+    }
+    if ptrace {
+        let _ = attach_kprobe(bpf, "handle_ptrace_access", "security_ptrace_access_check");
+    }
+    let objects = super::agent_access::AgentObjects::collect(bpf);
+    match objects.store(bpf) {
+        Ok(()) => {
+            bpf.counters()
+                .record_hook("agent_bpf_access", "object_ids", true, None);
+            info!(
+                maps = objects.count(ACCESS_BPF_MAP),
+                programs = objects.count(ACCESS_BPF_PROG),
+                links = objects.count(ACCESS_BPF_LINK),
+                "agent eBPF objects registered for access alerts"
+            );
+        }
+        Err(error) => {
+            let reason = format!("{error:#}");
+            bpf.counters()
+                .record_hook("agent_bpf_access", "object_ids", false, Some(&reason));
+            warn!(%reason, "access to the agent's eBPF objects will not be reported");
+        }
+    }
+    objects
+}
+
 fn attach_file_identity(
     bpf: &mut LoadedEbpf,
     layout: &super::task_btf::FileIdentityLayout,
@@ -1731,6 +1812,10 @@ fn record_unavailable_hook(counters: &LinuxEbpfCounters, program: &str, reason: 
 
 fn features_for_program(program: &str) -> &'static [&'static str] {
     match program {
+        "handle_map_get_fd_by_id" | "handle_prog_get_fd_by_id" | "handle_link_get_fd_by_id" => {
+            &["agent_bpf_access"]
+        }
+        "handle_ptrace_access" => &["agent_ptrace_access"],
         "handle_exec"
         | "handle_fork"
         | "handle_exit"

@@ -35,6 +35,8 @@
 //! | `handle_dns_recvmsg*` | `sys_enter/exit_recvmsg`     | emit DNS response |
 //! | `handle_dns_recvmmsg*`| `sys_enter/exit_recvmmsg`    | emit DNS response |
 //! | `handle_dns_read`     | `fexit/ksys_read`            | emit DNS response |
+//! | `handle_*_get_fd_by_id`| `kprobe/bpf_*_get_fd_by_id` | agent access   |
+//! | `handle_ptrace_access`| `kprobe/security_ptrace_access_check` | agent access |
 //!
 //! Requirements: Linux 5.8+; runtime BTF enables task identity fields.
 
@@ -44,6 +46,7 @@
 #![feature(asm_experimental_arch, core_intrinsics)]
 
 pub mod activity;
+pub mod agent_access;
 pub mod dns;
 pub mod events;
 pub mod exec_file;
@@ -56,7 +59,7 @@ pub mod telemetry;
 
 // The ABI shared with the userspace loader lives in `rustinel-ebpf-common`.
 pub use rustinel_ebpf_common::{
-    exec_file_abi, file_identity_abi, socket_tuple_abi, task_identity_abi,
+    agent_access_abi, exec_file_abi, file_identity_abi, socket_tuple_abi, task_identity_abi,
 };
 
 /// Explicit eBPF ELF license string passed to the Linux kernel verifier.
@@ -75,7 +78,7 @@ pub static _license: [u8; 13] = *b"Dual MIT/GPL\0";
 /// program. Keep it in sync with `LINUX_EBPF_ABI_VERSION` in the loader.
 #[used]
 #[no_mangle]
-pub static RUSTINEL_ABI_VERSION: u32 = 12;
+pub static RUSTINEL_ABI_VERSION: u32 = 13;
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {

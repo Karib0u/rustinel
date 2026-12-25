@@ -13,8 +13,8 @@ mod threat;
 mod user;
 
 pub use alert::{
-    AgentLifecycle, AgentLoss, AgentTamper, DnsAnswer, DuplicateInstanceInfo, EcsAlert,
-    LifecycleActor, LifecycleKind, ReplayProvenance,
+    AccessActor, AgentAccess, AgentLifecycle, AgentLoss, AgentTamper, DnsAnswer,
+    DuplicateInstanceInfo, EcsAlert, LifecycleActor, LifecycleKind, ReplayProvenance,
 };
 
 use crate::models::{
@@ -176,6 +176,51 @@ impl EcsAlert {
             ecs.related_user = Some(related_users);
         }
         ecs.edr_agent_lifecycle = Some(lifecycle);
+        ecs
+    }
+
+    /// A process other than the agent asked for the agent's eBPF objects by
+    /// ID, or for ptrace access to it.
+    ///
+    /// Shaped like [`EcsAlert::agent_tamper`]: it goes straight to the sink.
+    pub fn agent_access(platform: Platform, timestamp: String, access: AgentAccess) -> Self {
+        let actor = &access.actor;
+        let who = format!("{} (PID {})", actor.name, actor.pid);
+        let description = if access.kind == "ptrace_access" {
+            format!(
+                "{who} asked for ptrace access to the agent ({}): it can read and \
+                 write the agent's memory and copy its eBPF descriptors",
+                access.ptrace_modes.join(", ")
+            )
+        } else {
+            let mut targets = access.targets.join(", ");
+            if access.targets_omitted > 0 {
+                targets.push_str(&format!(" and {} more", access.targets_omitted));
+            }
+            format!("{who} asked the kernel for the agent's eBPF objects by ID: {targets}")
+        };
+        let mut ecs = Self::agent_alert(
+            platform,
+            timestamp,
+            AlertSeverity::High,
+            format!("agent::tamper::{}", access.kind),
+            description,
+            access.kind,
+        );
+        ecs.process_pid = Some(u64::from(actor.pid));
+        ecs.process_name = Some(actor.name.clone()).filter(|name| !name.is_empty());
+        ecs.process_executable = actor.executable.clone();
+        ecs.edr_process_logon_id = actor.logon_id.clone();
+        apply_user_fields(&mut ecs, actor.user.as_deref());
+        if ecs.user_id.is_none() {
+            ecs.user_id = Some(actor.uid.to_string());
+        }
+        let mut related_users: Vec<String> =
+            ecs.user_name.iter().chain(&ecs.user_id).cloned().collect();
+        related_users.sort();
+        related_users.dedup();
+        ecs.related_user = Some(related_users);
+        ecs.edr_agent_access = Some(access);
         ecs
     }
 
@@ -410,6 +455,7 @@ impl From<&Alert> for EcsAlert {
             edr_agent_loss: None,
             edr_agent_tamper: None,
             edr_agent_lifecycle: None,
+            edr_agent_access: None,
         };
 
         // Map internal fields to ECS based on event type

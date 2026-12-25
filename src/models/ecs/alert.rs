@@ -776,6 +776,67 @@ pub struct EcsAlert {
     /// Present only on `agent::lifecycle::*` alerts.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub edr_agent_lifecycle: Option<AgentLifecycle>,
+
+    /// Present only on the `agent::tamper::*` alerts that report another
+    /// process reaching for the agent on Linux.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub edr_agent_access: Option<AgentAccess>,
+}
+
+/// Another process reached for the agent's eBPF objects or its memory.
+///
+/// Attempts by one process are grouped over a second into one alert.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct AgentAccess {
+    /// Alert kind, the last segment of `rule.name`: `bpf_object_access` or
+    /// `ptrace_access`.
+    #[serde(skip)]
+    pub kind: &'static str,
+    /// Attempts grouped into this alert.
+    #[serde(rename = "edr.agent.access.attempts")]
+    pub attempts: u64,
+    /// The objects asked for, such as `map PROCESS_RING (id 12)`. Empty for
+    /// ptrace access, whose target is the agent process.
+    #[serde(
+        rename = "edr.agent.access.targets",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub targets: Vec<String>,
+    /// Objects asked for beyond those listed in `targets`.
+    #[serde(
+        rename = "edr.agent.access.targets_omitted",
+        skip_serializing_if = "is_zero"
+    )]
+    pub targets_omitted: u64,
+    /// The distinct ptrace access modes checked, such as `attach_realcreds`
+    /// for `ptrace` and `pidfd_getfd`, `attach_fscreds` for `/proc/<pid>/mem`.
+    #[serde(
+        rename = "edr.agent.access.ptrace_modes",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub ptrace_modes: Vec<String>,
+    /// The process that made the attempts, lifted into `process.*` and
+    /// `user.*`.
+    #[serde(skip)]
+    pub actor: AccessActor,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// The process behind an [`AgentAccess`] alert.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccessActor {
+    pub pid: u32,
+    pub tid: u32,
+    pub uid: u32,
+    /// The kernel's `comm`, at most 15 bytes.
+    pub name: String,
+    pub executable: Option<String>,
+    pub user: Option<String>,
+    /// Audit login UID, when set.
+    pub logon_id: Option<String>,
 }
 
 /// What an agent tamper alert observed.
