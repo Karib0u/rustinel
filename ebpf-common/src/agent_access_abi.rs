@@ -40,8 +40,8 @@ pub struct AgentAccessConfig {
     pub task_tgid: u32,
 }
 
-/// One access, written to the process ring. Told apart from a
-/// `ProcessEvent` by its length.
+/// One access, written to the process ring when the kernel function returns.
+/// Told apart from a `ProcessEvent` by its length.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct AgentAccessEvent {
@@ -55,12 +55,16 @@ pub struct AgentAccessEvent {
     pub target_id: u32,
     /// The ptrace mode bits, or `open_flags` of the `bpf(2)` request.
     pub mode: u32,
+    /// What the kernel answered: a new descriptor or 0 when it allowed the
+    /// access, a negative errno when it refused.
+    pub ret: i32,
+    pub _pad: u32,
     pub event_time_ns: u64,
     pub comm: [u8; 16],
 }
 
 const _: () = assert!(core::mem::size_of::<AgentAccessConfig>() == 8);
-const _: () = assert!(core::mem::size_of::<AgentAccessEvent>() == 48);
+const _: () = assert!(core::mem::size_of::<AgentAccessEvent>() == 56);
 
 #[cfg(feature = "aya")]
 crate::impl_pod!(AgentAccessConfig, AgentAccessEvent);

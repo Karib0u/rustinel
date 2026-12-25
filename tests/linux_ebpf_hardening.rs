@@ -230,9 +230,10 @@ async fn live_maps_are_frozen_and_offset_tables_read_only() {
     sensor.shutdown();
 }
 
-/// A child opens one of the sensor's maps by ID and reads the sensor's memory
-/// with `process_vm_readv`. Both raise an alert naming the child; the sensor's
-/// own lookups at startup raise none.
+/// A child reads the sensor's memory with `process_vm_readv`, which the kernel
+/// allows, then drops to `nobody` and asks for one of the sensor's maps by ID,
+/// which it refuses. Both raise an alert naming the child with the kernel's
+/// answer; the sensor's own lookups at startup raise none.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires root, tracefs, kernel BTF, and a built eBPF object"]
 async fn live_access_to_the_agent_raises_alerts() {
@@ -245,9 +246,6 @@ async fn live_access_to_the_agent_raises_alerts() {
     let child = unsafe { libc::fork() };
     assert!(child >= 0, "fork: {}", io::Error::last_os_error());
     if child == 0 {
-        // `map_id`, `next_id`, `open_flags` of `union bpf_attr`.
-        let mut attr = [map, 0, 0];
-        let _ = bpf(BPF_MAP_GET_FD_BY_ID, &mut attr);
         let mut byte = 0u8;
         let local = libc::iovec {
             iov_base: (&mut byte as *mut u8).cast(),
@@ -257,10 +255,17 @@ async fn live_access_to_the_agent_raises_alerts() {
             iov_base: (&probe as *const u8).cast_mut().cast(),
             iov_len: 1,
         };
+        // As root the kernel allows the read. As nobody it refuses the map,
+        // which takes CAP_SYS_ADMIN.
+        // `map_id`, `next_id`, `open_flags` of `union bpf_attr`.
+        let mut attr = [map, 0, 0];
         // SAFETY: both vectors describe one valid byte; the child exits
         // without unwinding or running destructors.
         unsafe {
             libc::process_vm_readv(agent as libc::pid_t, &local, 1, &remote, 1, 0);
+            if libc::setresuid(65534, 65534, 65534) == 0 {
+                let _ = bpf(BPF_MAP_GET_FD_BY_ID, &mut attr);
+            }
             libc::_exit(0);
         }
     }
@@ -293,11 +298,14 @@ async fn live_access_to_the_agent_raises_alerts() {
             .any(|target| target == &format!("map {PROBE_STATE} (id {map})")),
         "{bpf:#}"
     );
+    assert_eq!(bpf["event.outcome"], "failure", "{bpf:#}");
+    assert_eq!(bpf["user.id"], "65534", "{bpf:#}");
     let ptrace = rule("agent::tamper::ptrace_access").expect("ptrace alert");
     assert_eq!(
         ptrace["edr.agent.access.ptrace_modes"],
         serde_json::json!(["attach_realcreds"])
     );
+    assert_eq!(ptrace["event.outcome"], "success", "{ptrace:#}");
     assert!(
         !alerts
             .lock()

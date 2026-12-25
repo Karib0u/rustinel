@@ -1738,15 +1738,28 @@ fn attach_agent_access(bpf: &mut LoadedEbpf, ptrace: bool) -> super::agent_acces
     use rustinel_ebpf_common::agent_access_abi::{
         ACCESS_BPF_LINK, ACCESS_BPF_MAP, ACCESS_BPF_PROG,
     };
-    for (program, function) in [
+    let mut hooks = vec![
         ("handle_map_get_fd_by_id", "bpf_map_get_fd_by_id"),
         ("handle_prog_get_fd_by_id", "bpf_prog_get_fd_by_id"),
         ("handle_link_get_fd_by_id", "bpf_link_get_fd_by_id"),
-    ] {
-        let _ = attach_kprobe(bpf, program, function);
-    }
+    ];
     if ptrace {
-        let _ = attach_kprobe(bpf, "handle_ptrace_access", "security_ptrace_access_check");
+        hooks.push(("handle_ptrace_access", "security_ptrace_access_check"));
+    }
+    for (program, function) in hooks {
+        // The return probe sends what the entry probe notes, so it goes first;
+        // without it the entry probe would only fill the pending map.
+        let exit = format!("{program}_exit");
+        if let Err(err) = try_attach_kprobe(bpf, &exit, function) {
+            let reason = format!("{err:#}");
+            record_unavailable_hook(bpf.counters(), &exit, &reason);
+            warn!(program = %exit, function, error = %err, "eBPF hook failed to attach");
+            continue;
+        }
+        for feature in features_for_program(&exit) {
+            bpf.counters().record_hook(feature, &exit, true, None);
+        }
+        let _ = attach_kprobe(bpf, program, function);
     }
     let objects = super::agent_access::AgentObjects::collect(bpf);
     match objects.store(bpf) {
@@ -1812,10 +1825,13 @@ fn record_unavailable_hook(counters: &LinuxEbpfCounters, program: &str, reason: 
 
 fn features_for_program(program: &str) -> &'static [&'static str] {
     match program {
-        "handle_map_get_fd_by_id" | "handle_prog_get_fd_by_id" | "handle_link_get_fd_by_id" => {
-            &["agent_bpf_access"]
-        }
-        "handle_ptrace_access" => &["agent_ptrace_access"],
+        "handle_map_get_fd_by_id"
+        | "handle_prog_get_fd_by_id"
+        | "handle_link_get_fd_by_id"
+        | "handle_map_get_fd_by_id_exit"
+        | "handle_prog_get_fd_by_id_exit"
+        | "handle_link_get_fd_by_id_exit" => &["agent_bpf_access"],
+        "handle_ptrace_access" | "handle_ptrace_access_exit" => &["agent_ptrace_access"],
         "handle_exec"
         | "handle_fork"
         | "handle_exit"

@@ -127,6 +127,7 @@ struct Pending {
     since: Instant,
     timestamp: String,
     attempts: u64,
+    allowed: u64,
     targets: BTreeSet<String>,
     targets_omitted: u64,
     modes: BTreeSet<u32>,
@@ -171,12 +172,16 @@ impl AgentAccessReporter {
             )
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             attempts: 0,
+            allowed: 0,
             targets: BTreeSet::new(),
             targets_omitted: 0,
             modes: BTreeSet::new(),
             actor: actor(event),
         });
         pending.attempts += 1;
+        if event.ret >= 0 {
+            pending.allowed += 1;
+        }
         if kind == BPF_OBJECT_ACCESS {
             let target = self.objects.name(event.kind, event.target_id);
             if pending.targets.len() < MAX_TARGETS {
@@ -217,6 +222,7 @@ impl AgentAccessReporter {
             AgentAccess {
                 kind,
                 attempts: pending.attempts,
+                allowed: pending.allowed,
                 targets: pending.targets.into_iter().collect(),
                 targets_omitted: pending.targets_omitted,
                 ptrace_modes: pending.modes.into_iter().map(ptrace_mode).collect(),
@@ -271,6 +277,10 @@ mod tests {
     use std::sync::Mutex;
 
     fn event(kind: u32, pid: u32, target_id: u32, mode: u32) -> AgentAccessEvent {
+        answered(kind, pid, target_id, mode, 0)
+    }
+
+    fn answered(kind: u32, pid: u32, target_id: u32, mode: u32, ret: i32) -> AgentAccessEvent {
         let mut comm = [0u8; 16];
         comm[..7].copy_from_slice(b"bpftool");
         AgentAccessEvent {
@@ -280,6 +290,8 @@ mod tests {
             uid: 0,
             target_id,
             mode,
+            ret,
+            _pad: 0,
             event_time_ns: 1_000_000_000,
             comm,
         }
@@ -386,6 +398,36 @@ mod tests {
             alerts[0]["edr.agent.access.ptrace_modes"],
             serde_json::json!(["attach_fscreds", "attach_realcreds"])
         );
+    }
+
+    #[test]
+    fn the_kernel_answer_sets_the_outcome() {
+        let (mut reporter, alerts) = reporter();
+        let clock = BootTimeConverter::capture();
+        let now = Instant::now();
+        // Refused by the capability check, then allowed once.
+        reporter.record(&answered(ACCESS_BPF_MAP, 3, 12, 0, -1), clock, now);
+        reporter.record(&answered(ACCESS_PTRACE, 3, 1, 0x12, -1), clock, now);
+        reporter.flush_all();
+        reporter.record(&answered(ACCESS_BPF_MAP, 3, 12, 0, -1), clock, now);
+        reporter.record(&answered(ACCESS_BPF_MAP, 3, 12, 0, 7), clock, now);
+        reporter.flush_all();
+        let alerts = alerts.lock().unwrap();
+        for refused in &alerts[..2] {
+            assert_eq!(refused["event.outcome"], "failure");
+            assert_eq!(refused["edr.agent.access.allowed"], 0);
+            assert!(refused["rule.description"]
+                .as_str()
+                .unwrap()
+                .ends_with("the kernel refused"));
+        }
+        let mixed = &alerts[2];
+        assert_eq!(mixed["event.outcome"], "success");
+        assert_eq!(mixed["edr.agent.access.allowed"], 1);
+        assert!(mixed["rule.description"]
+            .as_str()
+            .unwrap()
+            .ends_with("the kernel allowed 1 of 2 attempts"));
     }
 
     #[test]

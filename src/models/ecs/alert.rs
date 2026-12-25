@@ -795,6 +795,10 @@ pub struct AgentAccess {
     /// Attempts grouped into this alert.
     #[serde(rename = "edr.agent.access.attempts")]
     pub attempts: u64,
+    /// Attempts the kernel allowed. `event.outcome` is `success` when any
+    /// was, `failure` when it refused them all.
+    #[serde(rename = "edr.agent.access.allowed")]
+    pub allowed: u64,
     /// The objects asked for, such as `map PROCESS_RING (id 12)`. Empty for
     /// ptrace access, whose target is the agent process.
     #[serde(
