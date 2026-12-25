@@ -812,6 +812,42 @@ pub struct AgentTamper {
 pub enum LifecycleKind {
     Stopping,
     UncleanShutdown,
+    DuplicateInstance,
+}
+
+/// Details of another agent instance observed starting while this instance runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DuplicateInstanceInfo {
+    /// PID of the duplicate agent instance.
+    #[serde(
+        rename = "edr.agent.lifecycle.duplicate.pid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pid: Option<u64>,
+    /// Executable path of the duplicate agent instance.
+    #[serde(
+        rename = "edr.agent.lifecycle.duplicate.executable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub executable: Option<String>,
+    /// Configuration path passed via `--config` to the duplicate instance, if any.
+    #[serde(
+        rename = "edr.agent.lifecycle.duplicate.config_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub config_path: Option<String>,
+    /// Account running the duplicate agent instance.
+    #[serde(
+        rename = "edr.agent.lifecycle.duplicate.user",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user: Option<String>,
+    /// Command line of the duplicate agent instance.
+    #[serde(
+        rename = "edr.agent.lifecycle.duplicate.command_line",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub command_line: Option<String>,
 }
 
 /// Process and user that requested a graceful stop, when known.
@@ -859,6 +895,7 @@ pub struct AgentLifecycle {
     pub pid: Option<u64>,
     /// Why the agent is stopping: `signal`, `service_stop`, or `sensor_failure`.
     /// For `unclean_shutdown` it is `no_clean_stop_marker`.
+    /// For `duplicate_instance` it is `another_instance_started`.
     #[serde(rename = "edr.agent.lifecycle.reason")]
     pub reason: &'static str,
     /// Signal that triggered the stop, when stopped by a signal (e.g. `SIGTERM`).
@@ -883,6 +920,9 @@ pub struct AgentLifecycle {
     /// Process and user that requested the stop, when known.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<LifecycleActor>,
+    /// Details of the second agent instance, set on `duplicate_instance`.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub duplicate: Option<DuplicateInstanceInfo>,
 }
 
 /// What a sensor loss alert measured.

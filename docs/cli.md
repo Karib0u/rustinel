@@ -54,13 +54,14 @@ rustinel setup [--pack <PACK>] [--yes] [--no-start] [--force] [--catalog-url <UR
 Run in the foreground with console output.
 
 ```text
-rustinel run [--console] [--no-console]
+rustinel run [--console] [--no-console] [--allow-duplicate]
 ```
 
 | Option | Description |
 | --- | --- |
 | `--console` | Compatibility alias; console output is enabled by default. |
 | `--no-console` | Disable console output. |
+| `--allow-duplicate` | Allow starting even when another agent instance is already running. |
 
 ## `rustinel capture`
 

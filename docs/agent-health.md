@@ -24,13 +24,14 @@ FROM heartbeat-* | STATS last = MAX(@timestamp) BY host.name | WHERE last < NOW(
 
 ## Lifecycle alerts
 
-Both are `Agent` alerts with `event.dataset` `edr.agent`, written directly to the sink like the loss alerts.
+These are `Agent` alerts with `event.dataset` `edr.agent`, written directly to the sink like the loss alerts.
 They bypass [deduplication](detection.md#deduplication), active response never sees them, and `rustinel replay` never emits them.
 
 | `rule.name` | When | `edr.rule.severity` |
 | --- | --- | --- |
 | `agent::lifecycle::stopping` | Shutdown has drained the sensors and the alert sink is about to close | `Low`, `High` for `sensor_failure` |
 | `agent::lifecycle::unclean_shutdown` | At startup, the previous run never reached the end of its shutdown | `High` |
+| `agent::lifecycle::duplicate_instance` | A running agent observes another Rustinel agent instance starting | `Medium` |
 
 `stopping` carries `process.pid` (the agent's PID), `edr.agent.lifecycle.reason`, and when stopped by a signal on Linux or macOS, `edr.agent.lifecycle.signal` plus the signal sender's identity where known (`edr.agent.lifecycle.stopped_by.pid`, `edr.agent.lifecycle.stopped_by.executable`, `edr.agent.lifecycle.stopped_by.user`, `edr.agent.lifecycle.stopped_by.uid`, `edr.agent.lifecycle.stopped_by.logon_id`, and `user.name`/`user.id`):
 
@@ -47,5 +48,7 @@ Markers without a process start time are preserved only when the PID still belon
 A graceful stop, `rustinel service restart`, and a restart after `rustinel update` leave `stopped` and do not alert.
 A `sensor_failure` exit writes `stopping` and marks the run `stopped`, so the supervised restart does not raise a second alert for the same incident.
 A first run, with no file, writes nothing.
-A second agent started while the first is alive, such as a console run next to the service, leaves the file alone and reports nothing.
+A second agent started while the first is alive refuses to start unless `--allow-duplicate` is passed, leaving `run-state` untouched.
+When `--allow-duplicate` is set, the second instance logs a warning and still leaves `run-state` to the primary instance.
+In either case, including when the second copy points at a different configuration file, the running agent emits `agent::lifecycle::duplicate_instance` with `edr.agent.lifecycle.duplicate.pid`, `edr.agent.lifecycle.duplicate.executable`, `edr.agent.lifecycle.duplicate.config_path` (when `--config` was given), and `edr.agent.lifecycle.duplicate.user`.
 A host reboot that ends the agent without a graceful stop still raises `unclean_shutdown` at the next start.

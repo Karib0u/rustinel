@@ -317,6 +317,9 @@ impl LivePipeline {
 
         let mut downstream = SensorEventRouter::new();
         downstream.register_handler(Box::new(sigma_handler));
+        downstream.register_handler(Box::new(
+            crate::runtime::lifecycle::DuplicateInstanceHandler::new(alert_sink.clone(), platform),
+        ));
         if let Some(handler) = yara_memory_handler {
             downstream.register_handler(Box::new(handler));
         }

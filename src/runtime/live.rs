@@ -33,6 +33,7 @@ pub(super) async fn run_live(
     console_output_override: Option<bool>,
     log_level_override: Option<String>,
     config_path: Option<PathBuf>,
+    allow_duplicate: bool,
 ) -> anyhow::Result<()> {
     let (cfg, resolved_config_path) =
         load_config(console_output_override, log_level_override, config_path)?;
@@ -44,7 +45,12 @@ pub(super) async fn run_live(
         lifecycle,
         probes,
         _guards,
-    } = RuntimeLogging::start(&cfg, runtime.label, resolved_config_path.as_deref())?;
+    } = RuntimeLogging::start(
+        &cfg,
+        runtime.label,
+        resolved_config_path.as_deref(),
+        allow_duplicate,
+    )?;
 
     info!(target: TARGET_CONSOLE, "Agent initializing");
 
