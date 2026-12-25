@@ -75,7 +75,16 @@ fn process_ring_fixture_decodes_exec_and_exit() {
     let mut ring = load("process", "process");
     let (tx, mut rx) = mpsc::channel(16);
     let telemetry = LinuxEbpfCounters::new();
-    drain_process_ring(&mut ring, &tx, &telemetry, BootTimeConverter::capture());
+    drain_process_ring(
+        &mut ring,
+        &tx,
+        &telemetry,
+        BootTimeConverter::capture(),
+        &mut super::super::agent_access::AgentAccessReporter::new(
+            Default::default(),
+            Default::default(),
+        ),
+    );
 
     let events = drained(&mut rx);
     assert_eq!(events.len(), 5);

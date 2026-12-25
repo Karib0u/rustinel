@@ -880,6 +880,18 @@ mod tests {
     }
 }
 
+/// Offset of `task_struct.tgid`, which the agent access probe compares with
+/// the agent's PID.
+pub fn task_tgid_offset() -> Result<u32> {
+    Btf::parse(&std::fs::read(BTF_PATH).context("reading kernel BTF")?)?.task_tgid_offset()
+}
+
+impl Btf {
+    fn task_tgid_offset(&self) -> Result<u32> {
+        self.file_field("task_struct", &["tgid"], FileFieldType::Scalar(4))
+    }
+}
+
 pub struct FileIdentityLayout {
     pub offsets: super::file_identity_abi::FileIdentityOffsets,
     pub unlink_program: &'static str,
@@ -1355,10 +1367,22 @@ mod exec_file_tests {
                     "task_struct",
                     4,
                     9000,
-                    vec![member("mm", 24, 2336), member("fs", 26, 2600)],
+                    vec![
+                        member("mm", 24, 2336),
+                        member("tgid", 3, 2504),
+                        member("fs", 26, 2600),
+                    ],
                 ), // 27
             ],
         }
+    }
+
+    #[test]
+    fn task_tgid_offset_follows_kernel_btf() {
+        assert_eq!(fixture().task_tgid_offset().unwrap(), 2504);
+        assert!(fixture()
+            .file_field("task_struct", &["mm"], FileFieldType::Scalar(4))
+            .is_err());
     }
 
     #[test]

@@ -69,6 +69,7 @@
 //!   offset 16: ret                 (i64)
 
 use aya_ebpf::{
+    bindings::BPF_F_RDONLY_PROG,
     helpers::{
         bpf_get_current_comm, bpf_get_current_pid_tgid, bpf_get_current_task, bpf_ktime_get_ns,
         bpf_probe_read_kernel, bpf_probe_read_user, bpf_probe_read_user_str_bytes,
@@ -199,9 +200,11 @@ static FILE_PENDING: HashMap<u32, FileEvent> = HashMap::with_max_entries(16_384,
 static FILE_SCRATCH: PerCpuArray<FileEvent> = PerCpuArray::with_max_entries(1, 0);
 
 /// Offsets validated against the running kernel's BTF before any identity
-/// enrichment hook is attached.
+/// enrichment hook is attached. `BPF_F_RDONLY_PROG` keeps every eBPF program
+/// from writing them, see `src/sensor/linux/map_freeze.rs`.
 #[map]
-pub static FILE_IDENTITY_OFFSETS: Array<FileIdentityOffsets> = Array::with_max_entries(1, 0);
+pub static FILE_IDENTITY_OFFSETS: Array<FileIdentityOffsets> =
+    Array::with_max_entries(1, BPF_F_RDONLY_PROG);
 
 /// The mkdir dentry has no inode at function entry. Hold it until the matching
 /// return probe, then read the inode before the syscall exit emits the event.
