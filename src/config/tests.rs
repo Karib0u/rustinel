@@ -820,6 +820,27 @@ fn configuration_parse_errors_never_carry_source_credentials() {
 }
 
 #[test]
+fn configuration_parse_errors_report_the_position() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    for (content, position) in [
+        (
+            "[security]\nintegration_group = PRIVATE-VALUE\n",
+            "at line 2, column 21 in ",
+        ),
+        (
+            "[[alerts.webhook]]\nurl = \"https://hooks.example/\"\nsecret = PRIVATE-VALUE\n",
+            "at line 3, column 10 in ",
+        ),
+    ] {
+        let error = load_config_file(&temp, content).expect_err("invalid TOML");
+        for rendered in [error.to_string(), format!("{error:?}")] {
+            assert!(rendered.contains(position), "{rendered}");
+            assert!(!rendered.contains("PRIVATE-VALUE"), "{rendered}");
+        }
+    }
+}
+
+#[test]
 fn configuration_type_and_enum_errors_never_carry_input_values() {
     let temp = tempfile::tempdir().expect("tempdir");
     for (content, key) in [
