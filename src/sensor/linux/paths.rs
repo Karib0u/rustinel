@@ -178,10 +178,12 @@ impl crate::state::HostExtension for LinuxHostExtension {
     }
 }
 
-/// Rebuild the absolute path named by a `*at` pathname argument.
+/// Rebuild the absolute host-view path named by a `*at` pathname argument.
 ///
 /// Returns `None` when the name is relative and its base directory cannot be
 /// recovered — the caller must not fall back to the raw name.
+/// For absolute names, checks `/proc/<pid>/root` so a `chroot`ed process's
+/// absolute path is prefixed into the host mount-namespace view.
 pub fn resolve_at_path(
     index: &DirFdIndex,
     pid: u32,
@@ -189,19 +191,43 @@ pub fn resolve_at_path(
     token: u64,
     raw: &str,
 ) -> Option<String> {
-    resolve_at_path_with(dfd, raw, |fd| {
-        index
-            .get(pid, fd, token)
-            .map(str::to_string)
-            .or_else(|| read_base_dir(pid, fd))
-    })
+    resolve_at_path_with_root(index, pid, dfd, token, raw, None)
+}
+
+/// Like [`resolve_at_path`], using a kernel-captured `process_root` when
+/// available before falling back to `/proc/<pid>/root`.
+pub fn resolve_at_path_with_root(
+    index: &DirFdIndex,
+    pid: u32,
+    dfd: i32,
+    token: u64,
+    raw: &str,
+    process_root: Option<&str>,
+) -> Option<String> {
+    resolve_at_path_with(
+        dfd,
+        raw,
+        || {
+            process_root
+                .filter(|root| root.starts_with('/') && *root != "/")
+                .map(str::to_string)
+                .or_else(|| read_process_root(pid))
+        },
+        |fd| {
+            index
+                .get(pid, fd, token)
+                .map(str::to_string)
+                .or_else(|| read_base_dir(pid, fd))
+        },
+    )
 }
 
 /// Resolve a directory-open path only from data captured at syscall time.
 ///
 /// A `/proc` fallback is useful for a single event, but caching a fallback
 /// result would turn its stale-fd race into persistent bad state. Only an
-/// absolute path or a matching indexed base is safe to promote into the index.
+/// absolute path (outside a chroot) or a matching indexed base is safe to
+/// promote into the index.
 pub fn resolve_indexable_dir_path(
     index: &DirFdIndex,
     pid: u32,
@@ -213,29 +239,62 @@ pub fn resolve_indexable_dir_path(
         return None;
     }
     if raw.starts_with('/') {
-        return Some(normalize_absolute(raw));
+        let normalized = normalize_absolute(raw);
+        return Some(apply_process_root(
+            normalized,
+            read_process_root(pid).as_deref(),
+        ));
     }
     let base = index.get(pid, dfd, token)?;
     Some(normalize_absolute(&format!("{base}/{raw}")))
 }
 
-/// [`resolve_at_path`] with the `/proc` lookup injected, so the resolution
+/// [`resolve_at_path`] with the `/proc` lookups injected, so the resolution
 /// rules can be tested without a live process.
-fn resolve_at_path_with<F>(dfd: i32, raw: &str, read_base: F) -> Option<String>
+fn resolve_at_path_with<R, F>(dfd: i32, raw: &str, read_root: R, read_base: F) -> Option<String>
 where
+    R: FnOnce() -> Option<String>,
     F: FnOnce(i32) -> Option<String>,
 {
     if raw.is_empty() {
         return None;
     }
     if raw.starts_with('/') {
-        // Already absolute; still normalized, so `/tmp/../etc/passwd` and
-        // `/etc/passwd` match the same rules.
-        return Some(normalize_absolute(raw));
+        // Normalize in the process's view FIRST so `..` stops at the process's
+        // own `/` and cannot escape a `chroot`, then prefix the chroot root.
+        let normalized = normalize_absolute(raw);
+        return Some(apply_process_root(normalized, read_root().as_deref()));
     }
 
     let base = read_base(dfd)?;
     Some(normalize_absolute(&format!("{base}/{raw}")))
+}
+
+/// Read a process's chroot root out of `/proc/<pid>/root`, returning `None`
+/// when it is `/` (not chrooted) or unreadable.
+fn read_process_root(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let target = std::fs::read_link(format!("/proc/{pid}/root")).ok()?;
+    let cleaned = clean_link_target(target.to_str()?)?;
+    (cleaned != "/").then(|| cleaned.to_string())
+}
+
+/// Prefix a chroot root onto an already-normalized process-relative absolute path.
+fn apply_process_root(normalized_abs: String, process_root: Option<&str>) -> String {
+    let Some(root) = process_root else {
+        return normalized_abs;
+    };
+    let root = normalize_absolute(root);
+    if root == "/" {
+        return normalized_abs;
+    }
+    if normalized_abs == "/" {
+        root
+    } else {
+        format!("{root}{normalized_abs}")
+    }
 }
 
 /// Read the directory a descriptor refers to out of `/proc`.
@@ -312,6 +371,14 @@ pub fn truncation_marker(flags: u32, source_present: bool) -> Option<&'static st
 mod tests {
     use super::*;
 
+    fn no_root() -> impl FnOnce() -> Option<String> {
+        || None
+    }
+
+    fn root(value: &str) -> impl FnOnce() -> Option<String> + '_ {
+        move || Some(value.to_string())
+    }
+
     fn base(value: &str) -> impl FnOnce(i32) -> Option<String> + '_ {
         move |_| Some(value.to_string())
     }
@@ -323,27 +390,61 @@ mod tests {
     #[test]
     fn absolute_paths_are_kept_and_normalized() {
         assert_eq!(
-            resolve_at_path_with(AT_FDCWD, "/tmp/payload.sh", no_base()).as_deref(),
+            resolve_at_path_with(AT_FDCWD, "/tmp/payload.sh", no_root(), no_base()).as_deref(),
             Some("/tmp/payload.sh")
         );
         assert_eq!(
-            resolve_at_path_with(AT_FDCWD, "/tmp/../etc/passwd", no_base()).as_deref(),
+            resolve_at_path_with(AT_FDCWD, "/tmp/../etc/passwd", no_root(), no_base()).as_deref(),
             Some("/etc/passwd")
         );
         assert_eq!(
-            resolve_at_path_with(AT_FDCWD, "//var//log/./syslog", no_base()).as_deref(),
+            resolve_at_path_with(AT_FDCWD, "//var//log/./syslog", no_root(), no_base()).as_deref(),
             Some("/var/log/syslog")
+        );
+    }
+
+    #[test]
+    fn chrooted_absolute_paths_are_prefixed_without_escaping_the_chroot() {
+        assert_eq!(
+            resolve_at_path_with(
+                AT_FDCWD,
+                "/.ssh/authorized_keys",
+                root("/home/alice"),
+                no_base()
+            )
+            .as_deref(),
+            Some("/home/alice/.ssh/authorized_keys")
+        );
+        // `..` must stop at the process's `/` (the chroot), never climb into `/etc`.
+        assert_eq!(
+            resolve_at_path_with(
+                AT_FDCWD,
+                "/../../../etc/passwd",
+                root("/home/alice"),
+                no_base()
+            )
+            .as_deref(),
+            Some("/home/alice/etc/passwd")
+        );
+        assert_eq!(
+            resolve_at_path_with(AT_FDCWD, "/", root("/home/alice"), no_base()).as_deref(),
+            Some("/home/alice")
+        );
+        assert_eq!(
+            resolve_at_path_with(AT_FDCWD, "/etc/passwd", root("/"), no_base()).as_deref(),
+            Some("/etc/passwd")
         );
     }
 
     #[test]
     fn cwd_relative_paths_resolve_against_the_working_directory() {
         assert_eq!(
-            resolve_at_path_with(AT_FDCWD, "payload.sh", base("/home/user")).as_deref(),
+            resolve_at_path_with(AT_FDCWD, "payload.sh", no_root(), base("/home/user")).as_deref(),
             Some("/home/user/payload.sh")
         );
         assert_eq!(
-            resolve_at_path_with(AT_FDCWD, "../etc/shadow", base("/home/user")).as_deref(),
+            resolve_at_path_with(AT_FDCWD, "../etc/shadow", no_root(), base("/home/user"))
+                .as_deref(),
             Some("/home/etc/shadow")
         );
     }
@@ -351,8 +452,8 @@ mod tests {
     #[test]
     fn descriptor_relative_paths_resolve_against_the_descriptor() {
         // The same name under two descriptors must not produce the same path.
-        let from_dirfd = resolve_at_path_with(7, "passwd", base("/etc"));
-        let from_cwd = resolve_at_path_with(AT_FDCWD, "passwd", base("/home/user"));
+        let from_dirfd = resolve_at_path_with(7, "passwd", no_root(), base("/etc"));
+        let from_cwd = resolve_at_path_with(AT_FDCWD, "passwd", no_root(), base("/home/user"));
         assert_eq!(from_dirfd.as_deref(), Some("/etc/passwd"));
         assert_eq!(from_cwd.as_deref(), Some("/home/user/passwd"));
         assert_ne!(from_dirfd, from_cwd);
@@ -360,23 +461,24 @@ mod tests {
 
     #[test]
     fn relative_paths_without_a_base_are_unresolved() {
-        assert!(resolve_at_path_with(7, "passwd", no_base()).is_none());
-        assert!(resolve_at_path_with(AT_FDCWD, "passwd", no_base()).is_none());
+        assert!(resolve_at_path_with(7, "passwd", no_root(), no_base()).is_none());
+        assert!(resolve_at_path_with(AT_FDCWD, "passwd", no_root(), no_base()).is_none());
     }
 
     #[test]
     fn empty_names_are_unresolved() {
-        assert!(resolve_at_path_with(AT_FDCWD, "", base("/tmp")).is_none());
+        assert!(resolve_at_path_with(AT_FDCWD, "", no_root(), base("/tmp")).is_none());
     }
 
     #[test]
     fn root_relative_traversal_stops_at_the_root() {
         assert_eq!(
-            resolve_at_path_with(AT_FDCWD, "../../../../etc/passwd", base("/tmp")).as_deref(),
+            resolve_at_path_with(AT_FDCWD, "../../../../etc/passwd", no_root(), base("/tmp"))
+                .as_deref(),
             Some("/etc/passwd")
         );
         assert_eq!(
-            resolve_at_path_with(AT_FDCWD, "..", base("/")).as_deref(),
+            resolve_at_path_with(AT_FDCWD, "..", no_root(), base("/")).as_deref(),
             Some("/")
         );
     }

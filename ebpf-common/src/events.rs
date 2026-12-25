@@ -210,6 +210,15 @@ pub const FILE_FLAG_PATH_TRUNCATED: u32 = 1 << 0;
 /// `aux_path` did not fit in [`FILE_PATH_LEN`] and was cut short.
 pub const FILE_FLAG_AUX_PATH_TRUNCATED: u32 = 1 << 1;
 
+/// `path` was resolved in the kernel from `struct file->f_path` to the
+/// mount-namespace root, so userspace can use it directly without `/proc`.
+pub const FILE_FLAG_PATH_RESOLVED: u32 = 1 << 2;
+
+/// `aux_path` carries the process's non-root `current->fs->root` captured in
+/// the kernel for a non-rename absolute path operation (e.g. chrooted `unlink`
+/// or `mkdir`).
+pub const FILE_FLAG_ROOT_CAPTURED: u32 = 1 << 3;
+
 /// `dfd` value meaning "resolve against the process working directory".
 pub const AT_FDCWD: i32 = -100;
 

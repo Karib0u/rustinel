@@ -29,9 +29,11 @@ use aya_ebpf::{
 
 use crate::events::{
     ProcessEvent, EXEC_FILE_MEASURED, EXEC_FILE_MEMFD, EXEC_FILE_SGID, EXEC_FILE_SUID,
-    EXEC_FILE_UNLINKED, PROCESS_IMAGE_CAPACITY,
+    EXEC_FILE_UNLINKED, FILE_PATH_LEN, PROCESS_IMAGE_CAPACITY,
 };
 use crate::exec_file_abi::ExecFileOffsets;
+
+const _: () = assert!(FILE_PATH_LEN == PROCESS_IMAGE_CAPACITY);
 
 #[map]
 static EXEC_FILE_OFFSETS: Array<ExecFileOffsets> = Array::with_max_entries(1, 0);
@@ -62,6 +64,11 @@ struct PathWalk {
 
 #[map]
 static EXEC_PATH_WALK: PerCpuArray<PathWalk> = PerCpuArray::with_max_entries(1, 0);
+
+/// Separate per-CPU walk buffer for file syscall tracepoints so they cannot
+/// clobber an `exec_file` walk on the same CPU.
+#[map]
+static FILE_PATH_WALK: PerCpuArray<PathWalk> = PerCpuArray::with_max_entries(1, 0);
 
 /// Offset of the terminating NUL, where a walk begins.
 const PATH_END: u64 = PROCESS_IMAGE_CAPACITY as u64 - 1;
@@ -122,10 +129,96 @@ unsafe fn try_capture(event: *mut ProcessEvent) -> Option<()> {
 
     let dentry = read::<u64>(file, offsets.file_dentry)?;
     let mnt = read::<u64>(file, offsets.file_mnt)?;
-    if mnt == 0 {
+    let walk = EXEC_PATH_WALK.get_ptr_mut(0)?;
+    match walk_path(walk, offsets, dentry, mnt, false, true)? {
+        WalkOutcome::Memfd => (*event).exec_flags = flags | EXEC_FILE_MEMFD,
+        WalkOutcome::Path => {}
+    }
+    let start = read_volatile(addr_of!((*walk).start));
+    let path = (addr_of!((*walk).bytes) as *const u8).add(mask_start(start));
+    let _ = bpf_probe_read_kernel_str_bytes(path, &mut (*event).image);
+    Some(())
+}
+
+/// Resolve an opened `struct file`'s `f_path` to the mount-namespace root.
+///
+/// Writes the complete NUL-terminated path into `dst` and returns `true`, or
+/// leaves `dst` untouched and returns `false` if BTF offsets are unavailable or
+/// the walk could not complete within the verifier bounds.
+#[inline(always)]
+pub unsafe fn resolve_file_path(file: u64, dst: &mut [u8; FILE_PATH_LEN]) -> bool {
+    try_resolve_file_path(file, dst).is_some()
+}
+
+#[inline(always)]
+unsafe fn try_resolve_file_path(file: u64, dst: &mut [u8; FILE_PATH_LEN]) -> Option<()> {
+    let offsets = EXEC_FILE_OFFSETS.get(0)?;
+    if offsets.enabled == 0 {
         return None;
     }
-    let walk = EXEC_PATH_WALK.get_ptr_mut(0)?;
+    let dentry = read::<u64>(file, offsets.file_dentry)?;
+    let mnt = read::<u64>(file, offsets.file_mnt)?;
+    let walk = FILE_PATH_WALK.get_ptr_mut(0)?;
+    walk_path(walk, offsets, dentry, mnt, true, false)?;
+    let start = read_volatile(addr_of!((*walk).start));
+    let path = (addr_of!((*walk).bytes) as *const u8).add(mask_start(start));
+    let _ = bpf_probe_read_kernel_str_bytes(path, dst);
+    Some(())
+}
+
+/// Capture the current task's `fs->root` into `dst` when it differs from the
+/// mount-namespace root (i.e. the process is `chroot`ed).
+///
+/// Fast-paths non-chrooted tasks in five kernel reads without walking.
+#[inline(always)]
+pub unsafe fn capture_chroot_root(dst: &mut [u8; FILE_PATH_LEN]) -> bool {
+    try_capture_chroot_root(dst).is_some()
+}
+
+#[inline(always)]
+unsafe fn try_capture_chroot_root(dst: &mut [u8; FILE_PATH_LEN]) -> Option<()> {
+    let offsets = EXEC_FILE_OFFSETS.get(0)?;
+    if offsets.enabled == 0 {
+        return None;
+    }
+    let fs = read::<u64>(bpf_get_current_task() as u64, offsets.task_fs)?;
+    let dentry = read::<u64>(fs, offsets.fs_root_dentry)?;
+    let mnt = read::<u64>(fs, offsets.fs_root_mnt)?;
+    if dentry == 0 || mnt == 0 {
+        return None;
+    }
+    let mount = mnt - (offsets.mount_mnt & 0xffff) as u64;
+    if dentry == read::<u64>(mount, offsets.mount_root)?
+        && read::<u64>(mount, offsets.mount_parent)? == mount
+    {
+        // Fast path: process root is the mount-namespace root (`/`).
+        return None;
+    }
+    let walk = FILE_PATH_WALK.get_ptr_mut(0)?;
+    walk_path(walk, offsets, dentry, mnt, false, false)?;
+    let start = read_volatile(addr_of!((*walk).start));
+    let path = (addr_of!((*walk).bytes) as *const u8).add(mask_start(start));
+    let _ = bpf_probe_read_kernel_str_bytes(path, dst);
+    Some(())
+}
+
+enum WalkOutcome {
+    Path,
+    Memfd,
+}
+
+#[inline(always)]
+unsafe fn walk_path(
+    walk: *mut PathWalk,
+    offsets: &ExecFileOffsets,
+    dentry: u64,
+    mnt: u64,
+    allow_root: bool,
+    allow_memfd: bool,
+) -> Option<WalkOutcome> {
+    if dentry == 0 || mnt == 0 {
+        return None;
+    }
     write_volatile(addr_of_mut!((*walk).dentry), dentry);
     write_volatile(
         addr_of_mut!((*walk).mount),
@@ -137,19 +230,21 @@ unsafe fn try_capture(event: *mut ProcessEvent) -> Option<()> {
     let mut step = 0;
     while step < MAX_STEPS {
         step += 1;
-        match advance(walk, offsets)? {
+        let outcome = match advance(walk, offsets, allow_memfd)? {
             Step::Continue => continue,
-            Step::Memfd => (*event).exec_flags = flags | EXEC_FILE_MEMFD,
-            Step::Root => {}
-        }
+            Step::Memfd => WalkOutcome::Memfd,
+            Step::Root => WalkOutcome::Path,
+        };
         let start = read_volatile(addr_of!((*walk).start));
-        // Nothing written would mean executing a directory.
         if start >= PATH_END {
-            return None;
+            if !allow_root {
+                return None;
+            }
+            let root_start = PATH_END - 1;
+            (*walk).bytes[root_start as usize] = b'/';
+            write_volatile(addr_of_mut!((*walk).start), root_start);
         }
-        let path = (addr_of!((*walk).bytes) as *const u8).add(mask_start(start));
-        let _ = bpf_probe_read_kernel_str_bytes(path, &mut (*event).image);
-        return Some(());
+        return Some(outcome);
     }
     None
 }
@@ -165,7 +260,11 @@ enum Step {
 /// Move the cursor one directory or one mount towards the root. `None` when the
 /// path cannot be completed.
 #[inline(always)]
-unsafe fn advance(walk: *mut PathWalk, offsets: &ExecFileOffsets) -> Option<Step> {
+unsafe fn advance(
+    walk: *mut PathWalk,
+    offsets: &ExecFileOffsets,
+    allow_memfd: bool,
+) -> Option<Step> {
     let dentry = read_volatile(addr_of!((*walk).dentry));
     let mount = read_volatile(addr_of!((*walk).mount));
     if dentry == read::<u64>(mount, offsets.mount_root)? {
@@ -182,7 +281,10 @@ unsafe fn advance(walk: *mut PathWalk, offsets: &ExecFileOffsets) -> Option<Step
     if parent == dentry {
         // A root that is not its mount's root belongs to a file without a
         // directory. Only memfd names mean anything to a reader.
-        if read_volatile(addr_of!((*walk).start)) != PATH_END || !is_memfd(dentry, offsets) {
+        if !allow_memfd
+            || read_volatile(addr_of!((*walk).start)) != PATH_END
+            || !is_memfd(dentry, offsets)
+        {
             return None;
         }
         prepend_name(walk, dentry, offsets, false)?;

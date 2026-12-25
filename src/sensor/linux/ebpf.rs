@@ -38,7 +38,10 @@ use super::events::{
     FileEvent, FileEventHeader, FileIndexEvent, NetworkEvent, NetworkEventExt, ProcessEvent,
     ProcessEventExt, DNS_EVENT_QUERY, DNS_EVENT_RESPONSE, DNS_FLAG_TCP, DNS_FLAG_TRUNCATED,
 };
-use super::paths::{resolve_at_path, resolve_indexable_dir_path, truncation_marker, DirFdIndex};
+use super::paths::{
+    resolve_at_path, resolve_at_path_with_root, resolve_indexable_dir_path, truncation_marker,
+    DirFdIndex,
+};
 use super::tracepoint_format::{tracepoint_exists, TracepointLayouts};
 
 mod activity;
@@ -845,6 +848,10 @@ fn index_dir_open(ev: &FileEvent, dir_fds: &mut DirFdIndex) -> bool {
     {
         return false;
     }
+    if ev.flags & super::events::FILE_FLAG_PATH_RESOLVED != 0 && raw.starts_with('/') {
+        dir_fds.insert(ev.pid, ev.dfd, ev.dfd_token, raw);
+        return true;
+    }
     if let Some(path) =
         resolve_indexable_dir_path(dir_fds, ev.pid, ev.aux_dfd, ev.aux_dfd_token, &raw)
     {
@@ -1174,21 +1181,38 @@ fn build_file_event_with_clock(
     let normalization = SensorNormalization::for_file_action(action)
         .expect("file actions are covered by the shared file normalization table");
 
-    // A relative name that cannot be tied back to its directory is worse than
-    // no event: `TargetFilename|endswith: '/passwd'` would fire on any
-    // `openat(dirfd, "passwd")` anywhere on the disk. Dropping is the same
-    // policy the Windows sensor applies to events it cannot name.
-    let Some(target_filename) = resolve_at_path(dir_fds, ev.pid, ev.dfd, ev.dfd_token, &raw_path)
-    else {
-        *unresolved += 1;
-        if *unresolved == 1 || unresolved.is_multiple_of(1000) {
-            debug!(
-                unresolved_file_events = *unresolved,
-                raw_path = %raw_path,
-                "Dropping file event whose path could not be resolved"
-            );
-        }
-        return None;
+    // When the kernel already walked `file->f_path` to the mount-namespace
+    // root, use that host-view path directly without consulting `/proc` or
+    // `DirFdIndex`. Otherwise reconstruct from `DirFdIndex` / `/proc` and
+    // prefix any chroot root (kernel-captured or from `/proc/<pid>/root`).
+    let kernel_resolved =
+        ev.flags & super::events::FILE_FLAG_PATH_RESOLVED != 0 && raw_path.starts_with('/');
+    let captured_root = (ev.kind != FILE_EVENT_RENAME
+        && ev.flags & super::events::FILE_FLAG_ROOT_CAPTURED != 0)
+        .then(|| bytes_to_string(&ev.aux_path))
+        .filter(|root| root.starts_with('/') && root != "/");
+    let target_filename = if kernel_resolved {
+        raw_path.clone()
+    } else {
+        let Some(resolved) = resolve_at_path_with_root(
+            dir_fds,
+            ev.pid,
+            ev.dfd,
+            ev.dfd_token,
+            &raw_path,
+            captured_root.as_deref(),
+        ) else {
+            *unresolved += 1;
+            if *unresolved == 1 || unresolved.is_multiple_of(1000) {
+                debug!(
+                    unresolved_file_events = *unresolved,
+                    raw_path = %raw_path,
+                    "Dropping file event whose path could not be resolved"
+                );
+            }
+            return None;
+        };
+        resolved
     };
 
     // Rename resolves its two names independently: they carry separate
@@ -1207,10 +1231,13 @@ fn build_file_event_with_clock(
         process_name: Some(bytes_to_string(&ev.comm)).filter(|name| !name.is_empty()),
         provenance: {
             let mut provenance = crate::models::Provenance::default();
-            if !raw_path.starts_with('/') {
+            if !kernel_resolved && (!raw_path.starts_with('/') || target_filename != raw_path) {
                 provenance.mark_derived("TargetFilename");
             }
-            if source_filename.is_some() && !bytes_to_string(&ev.aux_path).starts_with('/') {
+            if source_filename.is_some()
+                && (!bytes_to_string(&ev.aux_path).starts_with('/')
+                    || source_filename.as_deref() != Some(bytes_to_string(&ev.aux_path).as_str()))
+            {
                 provenance.mark_derived("SourceFilename");
             }
             provenance

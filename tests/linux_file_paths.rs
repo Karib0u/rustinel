@@ -179,3 +179,113 @@ fn bare_read_only_reuse_cannot_consume_an_old_directory_index_entry() {
         "expected delete path was not captured: {expected}"
     );
 }
+
+#[test]
+#[ignore = "requires root and a live eBPF sensor"]
+fn chrooted_unshare_file_events_report_host_paths() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let fake_home = temp.path().join("home-chroot");
+    let ssh_dir = fake_home.join(".ssh");
+    std::fs::create_dir_all(&ssh_dir).expect("create .ssh directory");
+    let to_delete = ssh_dir.join("to-delete.txt");
+    std::fs::write(&to_delete, b"old").expect("seed delete target");
+
+    let config_path = write_config(temp.path());
+    let payload = temp
+        .path()
+        .join("captures")
+        .join("linux-chroot-paths.ndjson");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rustinel"))
+        .arg("capture")
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--output")
+        .arg(&payload)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("capture starts");
+
+    let manifest_path = manifest_path_for(&payload);
+    assert!(
+        wait_for_readiness(&mut child, STARTUP_TIMEOUT),
+        "capture did not report collector readiness"
+    );
+
+    // Run `unshare -Ur` + `chroot` into `fake_home`, write a marker file at
+    // `/.ssh/authorized_keys`, create `/.ssh/sub`, and unlink `/.ssh/to-delete.txt`,
+    // then exit immediately (so `/proc/<pid>/root` is gone before drain).
+    let status = Command::new("unshare")
+        .args([
+            "-Ur",
+            "python3",
+            "-c",
+            "import os, sys; os.chroot(sys.argv[1]); os.chdir('/'); \
+             open('/.ssh/authorized_keys', 'w').write('ssh-ed25519 AAAA test\\n'); \
+             os.mkdir('/.ssh/sub'); \
+             os.unlink('/.ssh/to-delete.txt')",
+        ])
+        .arg(&fake_home)
+        .status()
+        .expect("run unshare -Ur chroot");
+    assert!(status.success(), "unshare chroot failed with {status}");
+
+    std::thread::sleep(Duration::from_secs(2));
+    stop_capture(child);
+
+    let manifest: CaptureManifest =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("manifest exists"))
+            .expect("manifest parses");
+    assert!(
+        manifest.is_replayable(),
+        "capture is incomplete: {manifest:?}"
+    );
+
+    let expected_write = ssh_dir
+        .join("authorized_keys")
+        .to_string_lossy()
+        .into_owned();
+    let expected_mkdir = ssh_dir.join("sub").to_string_lossy().into_owned();
+    let expected_unlink = to_delete.to_string_lossy().into_owned();
+
+    let mut saw_write = false;
+    let mut saw_mkdir = false;
+    let mut saw_unlink = false;
+    for line in std::fs::read_to_string(&payload)
+        .expect("capture exists")
+        .lines()
+    {
+        let event: NormalizedEvent = serde_json::from_str(line).expect("event parses");
+        let Some(path) = event.get_field("TargetFilename") else {
+            continue;
+        };
+        assert_ne!(
+            path, "/.ssh/authorized_keys",
+            "chroot-relative write path was emitted instead of host path"
+        );
+        assert_ne!(
+            path, "/.ssh/sub",
+            "chroot-relative mkdir path was emitted instead of host path"
+        );
+        assert_ne!(
+            path, "/.ssh/to-delete.txt",
+            "chroot-relative unlink path was emitted instead of host path"
+        );
+        saw_write |= path == expected_write;
+        saw_mkdir |= path == expected_mkdir;
+        saw_unlink |= path == expected_unlink;
+    }
+
+    assert!(
+        saw_write,
+        "expected host write path was not captured: {expected_write}"
+    );
+    assert!(
+        saw_mkdir,
+        "expected host mkdir path was not captured: {expected_mkdir}"
+    );
+    assert!(
+        saw_unlink,
+        "expected host unlink path was not captured: {expected_unlink}"
+    );
+}
