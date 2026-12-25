@@ -34,6 +34,8 @@ DEGRADATION_MESSAGES = (
 )
 PROGRAM_FIELD = re.compile(r'\bprogram="?([A-Za-z0-9_]+)')
 DIAGNOSTIC_FIELD = re.compile(r'\bdiagnostic="?([A-Za-z0-9_.:\-]+)')
+MAP_FREEZE_SUMMARY = re.compile(r"eBPF maps frozen frozen=(\d+) failed=(\d+)")
+MAP_FREEZE_FAILURE = "eBPF map left writable through bpf(2)"
 
 
 def toml_string(path):
@@ -197,6 +199,17 @@ def assert_degradations(logs, expected, run_dir):
         print(f"note: expected degradations no longer reported: {missing}")
 
 
+def assert_maps_frozen(logs):
+    """The agent only warns when a freeze fails, so check that all succeeded."""
+    failures = [line for line in logs.splitlines() if MAP_FREEZE_FAILURE in line]
+    summary = MAP_FREEZE_SUMMARY.search(logs)
+    assert summary, "agent did not report freezing its eBPF maps"
+    frozen, failed = map(int, summary.groups())
+    assert failed == 0 and not failures, f"{failed} eBPF maps not frozen: {failures}"
+    assert frozen > 0, "agent froze no eBPF maps"
+    print(f"eBPF maps frozen: {frozen}")
+
+
 def assert_activity_capability(ebpf, feature_name, sample_kind, supported):
     feature = next(
         (feature for feature in ebpf.get("features", []) if feature["feature"] == feature_name),
@@ -267,6 +280,7 @@ def assert_results(logs_dir, expected_degradations, run_dir):
     forbidden = ("eBPF sensor failed to start", "eBPF object load failed")
     assert not any(message in logs for message in forbidden), logs
     assert_degradations(logs, expected_degradations, run_dir)
+    assert_maps_frozen(logs)
     print(f"eBPF load smoke passed: {families}")
 
 

@@ -111,6 +111,7 @@ sudo python3 tests/native_capture_contract.py \
 
 The smoke test requires root, `curl`, network access, and a Linux 5.8 or newer kernel with BTF.
 It verifies that the supplied object is embedded in the binary before starting the agent.
+It also fails if the agent could not freeze every eBPF map it tried to freeze.
 CI runs the commands on both the current GitHub runner kernel and Linux 5.10; use a VM when reproducing the 5.10 leg locally.
 
 ## macOS
