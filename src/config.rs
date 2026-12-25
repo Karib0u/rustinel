@@ -1042,18 +1042,34 @@ fn edit_distance(left: &str, right: &str) -> usize {
     previous[right.len()]
 }
 
+/// Reads the line and column from the TOML parser's message header. Only the two
+/// numbers are kept, so no source text can pass through.
+fn parse_error_position(message: &str) -> Option<(usize, usize)> {
+    let (line, column) = message
+        .lines()
+        .next()?
+        .strip_prefix("TOML parse error at line ")?
+        .split_once(", column ")?;
+    Some((line.parse().ok()?, column.parse().ok()?))
+}
+
 // Parser excerpts and deserialization errors can contain credentials before
 // WebhookConfig's validation or redacted formatting gets a chance to run.
 fn redact_config_error(error: config::ConfigError) -> config::ConfigError {
     use config::ConfigError;
     match error {
-        ConfigError::FileParse { uri, .. } => ConfigError::FileParse {
-            uri,
-            cause: Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "invalid configuration syntax (source text omitted to protect credentials)",
-            )),
-        },
+        ConfigError::FileParse { uri, cause } => {
+            let position = parse_error_position(&cause.to_string())
+                .map(|(line, column)| format!(" at line {line}, column {column}"))
+                .unwrap_or_default();
+            ConfigError::FileParse {
+                uri,
+                cause: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("invalid configuration syntax{position}"),
+                )),
+            }
+        }
         ConfigError::Type {
             origin,
             expected,
