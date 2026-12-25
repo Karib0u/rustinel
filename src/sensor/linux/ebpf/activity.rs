@@ -56,6 +56,12 @@ impl ActivityMonitor {
             (IO_URING, io_uring.map(|name| ("io_uring", name))),
             (IA32_FILE, ia32.map(|()| ("raw_syscalls", "sys_exit"))),
         ] {
+            // This source counts only 32-bit x86 programs, which need an x86-64
+            // host, so elsewhere it is not a missing hook. 32-bit ARM programs,
+            // which some arm64 kernels run, are not counted.
+            if !applies_here(&spec) {
+                continue;
+            }
             let attached = tracepoint.and_then(|(category, name)| {
                 try_attach_tracepoint(bpf, spec.program, category, name)
             });
@@ -135,8 +141,22 @@ fn snapshot(
     sample
 }
 
+/// 32-bit x86 programs run only on an x86-64 host.
+fn applies_here(spec: &SourceSpec) -> bool {
+    spec.index != IA32_FILE_ACTIVITY_INDEX || cfg!(target_arch = "x86_64")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ia32_activity_applies_only_on_x86_64() {
+        assert!(super::applies_here(&super::IO_URING));
+        assert_eq!(
+            super::applies_here(&super::IA32_FILE),
+            cfg!(target_arch = "x86_64")
+        );
+    }
+
     use super::*;
 
     #[test]

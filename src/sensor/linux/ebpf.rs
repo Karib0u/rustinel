@@ -1596,12 +1596,22 @@ fn attach_dns_socket_io(bpf: &mut LoadedEbpf) {
     }
 }
 
+/// Attach a hook for a system call some architectures do not have, such as
+/// `open` or `fork` on arm64. Where the kernel lacks the call no process can
+/// make it, so the hook is skipped instead of reported as unavailable.
 fn attach_optional_tracepoint(
     bpf: &mut LoadedEbpf,
     program: &str,
     category: &str,
     name: &str,
 ) -> Result<()> {
+    if super::tracepoint_format::tracepoint_missing_from_category(category, name) {
+        debug!(
+            program,
+            category, name, "system call not on this kernel; hook skipped"
+        );
+        return Ok(());
+    }
     attach_tracepoint(bpf, program, category, name)
 }
 

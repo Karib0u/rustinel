@@ -656,6 +656,19 @@ pub(super) fn tracepoint_exists(category: &str, name: &str) -> bool {
     find_file(category, name, "id").is_some()
 }
 
+/// Whether tracefs lists `category` but not `name` in it: for `syscalls`, a
+/// system call this kernel does not have, such as `open` or `fork` on arm64.
+pub(super) fn tracepoint_missing_from_category(category: &str, name: &str) -> bool {
+    TRACEFS_ROOTS
+        .iter()
+        .any(|root| missing_from_category(Path::new(root), category, name))
+}
+
+fn missing_from_category(root: &Path, category: &str, name: &str) -> bool {
+    let category = root.join(category);
+    category.is_dir() && !category.join(name).exists()
+}
+
 pub(super) fn io_uring_submission() -> Result<(&'static str, u32)> {
     for name in ["io_uring_submit_req", "io_uring_submit_sqe"] {
         if tracepoint_exists("io_uring", name) {
@@ -812,6 +825,27 @@ fn required_spec(fields: &HashMap<String, TracepointField>, spec: &FieldSpec<'_>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_syscall_missing_from_its_category_is_told_apart_from_no_tracing() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!super::missing_from_category(
+            root.path(),
+            "syscalls",
+            "sys_enter_open"
+        ));
+        std::fs::create_dir_all(root.path().join("syscalls/sys_enter_openat")).unwrap();
+        assert!(super::missing_from_category(
+            root.path(),
+            "syscalls",
+            "sys_enter_open"
+        ));
+        assert!(!super::missing_from_category(
+            root.path(),
+            "syscalls",
+            "sys_enter_openat"
+        ));
+    }
+
     use super::*;
 
     #[test]
