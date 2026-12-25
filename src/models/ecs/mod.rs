@@ -13,7 +13,8 @@ mod threat;
 mod user;
 
 pub use alert::{
-    AgentLifecycle, AgentLoss, AgentTamper, DnsAnswer, EcsAlert, LifecycleKind, ReplayProvenance,
+    AgentLifecycle, AgentLoss, AgentTamper, DnsAnswer, EcsAlert, LifecycleActor, LifecycleKind,
+    ReplayProvenance,
 };
 
 use crate::models::{
@@ -136,6 +137,27 @@ impl EcsAlert {
             description,
             action,
         );
+        ecs.process_pid = lifecycle
+            .pid
+            .or_else(|| Some(u64::from(std::process::id())));
+        if let Some(actor) = &lifecycle.stopped_by {
+            apply_user_fields(&mut ecs, actor.user.as_deref());
+            if ecs.user_id.is_none() {
+                ecs.user_id = actor.uid.clone();
+            }
+            let mut related_users = Vec::new();
+            if let Some(user) = ecs.user_name.as_ref() {
+                related_users.push(user.clone());
+            }
+            if let Some(user_id) = ecs.user_id.as_ref() {
+                related_users.push(user_id.clone());
+            }
+            related_users.sort();
+            related_users.dedup();
+            if !related_users.is_empty() {
+                ecs.related_user = Some(related_users);
+            }
+        }
         ecs.edr_agent_lifecycle = Some(lifecycle);
         ecs
     }
@@ -267,6 +289,7 @@ impl From<&Alert> for EcsAlert {
             edr_process_real_group_id: None,
             edr_process_effective_user_id: None,
             edr_process_effective_group_id: None,
+            edr_process_logon_id: None,
             edr_process_mount_namespace: None,
             edr_process_pid_namespace: None,
             edr_process_network_namespace: None,
@@ -408,6 +431,15 @@ impl From<&Alert> for EcsAlert {
                 ecs.edr_process_real_group_id = f.linux_identity.real_group_id.clone();
                 ecs.edr_process_effective_user_id = f.linux_identity.effective_user_id.clone();
                 ecs.edr_process_effective_group_id = f.linux_identity.effective_group_id.clone();
+                match alert.event.platform {
+                    Platform::Linux => {
+                        ecs.edr_process_logon_id = f.logon_id.clone();
+                    }
+                    Platform::Windows if ecs.winlog_logon_id.is_none() => {
+                        ecs.winlog_logon_id = f.logon_id.clone();
+                    }
+                    _ => {}
+                }
                 ecs.edr_process_mount_namespace = f.linux_identity.mount_namespace.clone();
                 ecs.edr_process_pid_namespace = f.linux_identity.pid_namespace.clone();
                 ecs.edr_process_network_namespace = f.linux_identity.network_namespace.clone();
@@ -680,7 +712,7 @@ impl From<&Alert> for EcsAlert {
         }
 
         if let Some(context) = &alert.event.process_context {
-            Self::apply_process_context(&mut ecs, context);
+            Self::apply_process_context(&mut ecs, alert.event.platform, context);
         }
 
         if ecs.process_name.is_none() {
@@ -1087,6 +1119,7 @@ mod tests {
                     current_directory: Some(r"C:\Windows\System32".to_string()),
                     integrity_level: Some("System".to_string()),
                     user: Some(r"NT AUTHORITY\SYSTEM".to_string()),
+                    logon_id: None,
                 }),
             },
             match_details: None,

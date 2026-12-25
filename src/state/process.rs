@@ -25,6 +25,8 @@ pub struct ProcessMetadata {
     pub exec_path: Option<String>,
     pub command_line: Option<String>,
     pub user: Option<String>,
+    /// Audit login UID on Linux (`/proc/<pid>/loginuid`) or Windows logon LUID.
+    pub logon_id: Option<String>,
     /// Platform-native process execution identity paired with the PID.
     pub creation_time: u64,
     /// Parent process ID
@@ -168,6 +170,7 @@ impl ProcessCache {
                 exec_path: None,
                 command_line: cmd,
                 user,
+                logon_id: None,
                 creation_time,
                 parent_pid,
                 parent_start_time: None,

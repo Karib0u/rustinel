@@ -14,14 +14,32 @@ use tokio::task::JoinHandle;
 use tracing::{error, warn};
 
 use crate::config::AppConfig;
+use crate::models::ecs::LifecycleActor;
 use crate::sensor::{Platform, RawEvent, Sensor, SensorEventRouter};
 use crate::state::HostState;
 
 pub(super) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Resolves with the name of the signal that asked the agent to stop, or
+/// What requested shutdown, and who initiated it when known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ShutdownTrigger {
+    pub label: String,
+    pub stopped_by: Option<LifecycleActor>,
+}
+
+impl ShutdownTrigger {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn from_label(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            stopped_by: None,
+        }
+    }
+}
+
+/// Resolves with the trigger that asked the agent to stop, or
 /// `None` when the listener closed without one.
-pub(super) type ShutdownFuture = BoxFuture<'static, Option<String>>;
+pub(super) type ShutdownFuture = BoxFuture<'static, Option<ShutdownTrigger>>;
 
 /// A sensor as the runner drives it.
 ///

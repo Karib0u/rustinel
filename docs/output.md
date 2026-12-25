@@ -219,6 +219,7 @@ The agent writes a [heartbeat file](agent-health.md#heartbeat) and [`agent::life
 | `edr.dns.query_truncated` | Linux | `true` when the DNS message was cut short and the name ends where the capture did |
 | `edr.process.real_user_id`, `edr.process.real_group_id` | Linux | Real credentials |
 | `edr.process.effective_user_id`, `edr.process.effective_group_id` | Linux | Effective credentials. `user.name` resolves the effective UID |
+| `edr.process.logon_id` | Linux | Audit login UID (`/proc/<pid>/loginuid`), preserved across `sudo` and `su`, emitted on process alerts and propagated through process context to file, network, and DNS alerts |
 | `edr.process.cgroup_id` | Linux | Kernel cgroup ID at exec |
 | `edr.process.cgroup_path` | Linux | Cgroup v2 path of `edr.process.cgroup_id`. Present without `container.id` on a host process |
 | `container.id`, `container.runtime` | Linux | Container named by the process cgroup. The runtime is `docker`, `containerd`, `cri-o`, `podman`, or `lxc`, and is absent when the cgroup layout does not name one |

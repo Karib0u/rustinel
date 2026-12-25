@@ -408,6 +408,20 @@ where
                             provenance.inherit(&parent.provenance, "User", "ParentUser");
                         }
                     }
+                    // On Linux, loginuid is inherited across fork/exec and stays
+                    // immutable across `sudo` and `su`. If a short-lived process
+                    // exited before `/proc/<pid>/loginuid` could be read, inherit
+                    // the parent's login session ID when it had one.
+                    if event.platform == Platform::Linux && fields.logon_id.is_none() {
+                        if let Some(logon_id) = parent
+                            .logon_id
+                            .filter(|id| !id.is_empty() && id != "4294967295")
+                        {
+                            fields.logon_id = Some(logon_id);
+                            provenance.mark_derived("LogonId");
+                            provenance.inherit(&parent.provenance, "LogonId", "LogonId");
+                        }
+                    }
                 }
 
                 if let Some(key) = event.process_start_key.filter(|key| key.pid == pid) {
@@ -425,6 +439,7 @@ where
                             image_name: image,
                             command_line: fields.command_line.clone(),
                             user: fields.user.clone(),
+                            logon_id: fields.logon_id.clone(),
                             parent_pid,
                             parent_start_time: parent
                                 .and_then(|key| NonZeroU64::new(key.start_time)),
@@ -783,6 +798,7 @@ where
                 current_directory: meta.current_directory,
                 integrity_level: meta.integrity_level,
                 user: meta.user,
+                logon_id: meta.logon_id,
             },
             meta.provenance,
         ))
@@ -833,6 +849,7 @@ fn mark_process_context_provenance(
         ("CurrentDirectory", context.current_directory.is_some()),
         ("IntegrityLevel", context.integrity_level.is_some()),
         ("User", context.user.is_some()),
+        ("LogonId", context.logon_id.is_some()),
     ];
 
     for (field, present) in derived_fields {

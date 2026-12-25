@@ -284,8 +284,8 @@ pub(super) async fn run_capture(
     // recording has to be marked incomplete explicitly.
     let mut sensor_failure = None;
     tokio::select! {
-        signal = &mut shutdown => match signal {
-            Some(signal) => info!("Received {}, finalizing recording", signal),
+        trigger = &mut shutdown => match trigger {
+            Some(trigger) => info!("Received {}, finalizing recording", trigger.label),
             None => error!("Shutdown signal listener closed unexpectedly"),
         },
         (name, reason) = sensors.first_ended() => {

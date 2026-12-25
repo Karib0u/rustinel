@@ -4,7 +4,7 @@ use tokio::task::JoinHandle;
 use tracing::{error, info};
 
 use crate::alerts::AlertSink;
-use crate::runtime::lifecycle::{Lifecycle, StopReason};
+use crate::runtime::lifecycle::{Lifecycle, StopDetails};
 use crate::runtime::pipeline::LivePipeline;
 use crate::runtime::telemetry::{SensorLossAlerter, TelemetryReporter};
 
@@ -60,7 +60,7 @@ impl LivePipeline {
         telemetry_reporter: Option<TelemetryReporter>,
         loss_alerter: Option<SensorLossAlerter>,
         lifecycle: Lifecycle,
-        stop_reason: StopReason,
+        stop_details: StopDetails,
     ) {
         let artifact_resolver_handle = self.artifact_resolver_handle;
         drop(self.router);
@@ -88,7 +88,7 @@ impl LivePipeline {
 
         // Sensors have drained and the sink is still open. The dedup flush and
         // webhook shutdown below carry it out.
-        lifecycle.stopping(stop_reason);
+        lifecycle.stopping(stop_details);
 
         // The response worker can still emit alerts, so flush only after it exits.
         if let Some(handle) = dedup_worker {
@@ -242,7 +242,7 @@ mod tests {
                 None,
                 None,
                 Lifecycle::disabled(&AlertSink::new(writer2)),
-                StopReason::Signal,
+                StopDetails::from_reason(crate::runtime::lifecycle::StopReason::Signal),
             ),
         )
         .await
