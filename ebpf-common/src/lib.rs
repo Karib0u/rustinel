@@ -8,6 +8,7 @@
 #![no_std]
 
 pub mod activity_abi;
+pub mod agent_access_abi;
 pub mod argv;
 pub mod events;
 pub mod exec_file_abi;

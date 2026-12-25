@@ -4,6 +4,9 @@
 //! fails with `EPERM`, and the offset tables carry `BPF_F_RDONLY_PROG`, which
 //! makes the verifier refuse eBPF programs that write them.
 //!
+//! A child process that opens one of the sensor's maps by ID, or reads the
+//! sensor's memory, raises an alert.
+//!
 //! The maps are found through this process's own descriptors, so a Rustinel
 //! service running on the same host is never touched.
 #![cfg(target_os = "linux")]
@@ -11,9 +14,12 @@
 use rustinel::sensor::{linux::EbpfSensor, Sensor};
 use std::io;
 use std::os::fd::RawFd;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const BPF_MAP_UPDATE_ELEM: libc::c_long = 2;
 const BPF_MAP_DELETE_ELEM: libc::c_long = 3;
+const BPF_MAP_GET_FD_BY_ID: libc::c_long = 14;
 const BPF_OBJ_GET_INFO_BY_FD: libc::c_long = 15;
 
 const BPF_MAP_TYPE_RINGBUF: u32 = 27;
@@ -33,6 +39,7 @@ const PROBE_STATE: &str = "PROCESS_START_T";
 #[derive(Debug)]
 struct LoadedMap {
     fd: RawFd,
+    id: u32,
     name: String,
     map_type: u32,
     key_size: u32,
@@ -104,6 +111,7 @@ fn own_maps() -> Vec<LoadedMap> {
         let len = info.name.iter().position(|b| *b == 0).unwrap_or(16);
         maps.push(LoadedMap {
             fd,
+            id: info.id,
             name: String::from_utf8_lossy(&info.name[..len]).into_owned(),
             map_type: info.map_type,
             key_size: info.key_size,
@@ -154,15 +162,41 @@ fn delete(map: &LoadedMap, key: &[u8]) -> io::Result<()> {
     bpf(BPF_MAP_DELETE_ELEM, &mut attr).map(drop)
 }
 
+/// Starts the sensor; keep the receiver, or the ring reader stops and the
+/// maps close.
+struct Started {
+    sensor: EbpfSensor,
+    alerts: Arc<Mutex<Vec<serde_json::Value>>>,
+    _events: tokio::sync::mpsc::Receiver<rustinel::sensor::RawEvent>,
+}
+
+fn start() -> Started {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    assert_eq!(unsafe { libc::geteuid() }, 0, "run as root");
+    let host = Arc::new(rustinel::state::HostState::default());
+    let alerts = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&alerts);
+    host.set_agent_alert_writer(Arc::new(move |alert| {
+        sink.lock()
+            .unwrap()
+            .push(serde_json::to_value(alert).unwrap());
+    }));
+    let sensor = EbpfSensor::with_host_state(Arc::clone(&host));
+    let (tx, rx) = tokio::sync::mpsc::channel(8192);
+    sensor.start(tx).unwrap();
+    Started {
+        sensor,
+        alerts,
+        _events: rx,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires root, tracefs, kernel BTF, and a built eBPF object"]
 async fn live_maps_are_frozen_and_offset_tables_read_only() {
-    // SAFETY: geteuid takes no arguments and cannot fail.
-    assert_eq!(unsafe { libc::geteuid() }, 0, "run as root");
-    let sensor = EbpfSensor::new();
-    // Keep the receiver, or the ring reader stops and the maps close.
-    let (tx, _events) = tokio::sync::mpsc::channel(8192);
-    sensor.start(tx).unwrap();
+    let Started {
+        sensor, _events, ..
+    } = start();
     let maps = own_maps();
     assert!(maps.len() > OFFSET_TABLES.len(), "{maps:#?}");
 
@@ -194,4 +228,82 @@ async fn live_maps_are_frozen_and_offset_tables_read_only() {
     assert_eq!(error.raw_os_error(), Some(libc::EPERM), "{error}");
 
     sensor.shutdown();
+}
+
+/// A child opens one of the sensor's maps by ID and reads the sensor's memory
+/// with `process_vm_readv`. Both raise an alert naming the child; the sensor's
+/// own lookups at startup raise none.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires root, tracefs, kernel BTF, and a built eBPF object"]
+async fn live_access_to_the_agent_raises_alerts() {
+    let Started { sensor, alerts, .. } = start();
+    let map = find(&own_maps(), PROBE_STATE).id;
+    let agent = std::process::id();
+    let probe = 0x5au8;
+
+    // SAFETY: the child only makes raw system calls and exits.
+    let child = unsafe { libc::fork() };
+    assert!(child >= 0, "fork: {}", io::Error::last_os_error());
+    if child == 0 {
+        // `map_id`, `next_id`, `open_flags` of `union bpf_attr`.
+        let mut attr = [map, 0, 0];
+        let _ = bpf(BPF_MAP_GET_FD_BY_ID, &mut attr);
+        let mut byte = 0u8;
+        let local = libc::iovec {
+            iov_base: (&mut byte as *mut u8).cast(),
+            iov_len: 1,
+        };
+        let remote = libc::iovec {
+            iov_base: (&probe as *const u8).cast_mut().cast(),
+            iov_len: 1,
+        };
+        // SAFETY: both vectors describe one valid byte; the child exits
+        // without unwinding or running destructors.
+        unsafe {
+            libc::process_vm_readv(agent as libc::pid_t, &local, 1, &remote, 1, 0);
+            libc::_exit(0);
+        }
+    }
+    let mut status = 0;
+    // SAFETY: `child` is this process's child; `status` is a valid pointer.
+    assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+
+    let rule = |name: &str| {
+        let alerts = alerts.lock().unwrap();
+        alerts
+            .iter()
+            .find(|alert| alert["rule.name"] == name && alert["process.pid"] == child)
+            .cloned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while (rule("agent::tamper::bpf_object_access").is_none()
+        || rule("agent::tamper::ptrace_access").is_none())
+        && Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    sensor.shutdown();
+
+    let bpf = rule("agent::tamper::bpf_object_access")
+        .unwrap_or_else(|| panic!("no bpf alert in {:#?}", alerts.lock().unwrap()));
+    let targets = bpf["edr.agent.access.targets"].as_array().unwrap();
+    assert!(
+        targets
+            .iter()
+            .any(|target| target == &format!("map {PROBE_STATE} (id {map})")),
+        "{bpf:#}"
+    );
+    let ptrace = rule("agent::tamper::ptrace_access").expect("ptrace alert");
+    assert_eq!(
+        ptrace["edr.agent.access.ptrace_modes"],
+        serde_json::json!(["attach_realcreds"])
+    );
+    assert!(
+        !alerts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|alert| alert["process.pid"] == agent),
+        "the agent's own lookups raised an alert"
+    );
 }

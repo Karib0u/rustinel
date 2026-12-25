@@ -1,6 +1,7 @@
 //! Linux sensor support.
 
 pub(crate) mod abi;
+mod agent_access;
 pub mod ebpf;
 pub mod events;
 mod inventory;
