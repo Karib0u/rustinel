@@ -14,6 +14,22 @@ pub const ACCESS_BPF_LINK: u32 = 3;
 /// A ptrace access check in attach mode against the agent.
 pub const ACCESS_PTRACE: u32 = 4;
 
+const BPF_PROG_GET_FD_BY_ID: u32 = 13;
+const BPF_MAP_GET_FD_BY_ID: u32 = 14;
+const BPF_LINK_GET_FD_BY_ID: u32 = 30;
+
+/// The `ACCESS_BPF_*` kind a `bpf(2)` command asks for, or `None` for a command
+/// that does not open an object by ID.
+#[inline(always)]
+pub const fn object_kind(command: u32) -> Option<u32> {
+    match command {
+        BPF_MAP_GET_FD_BY_ID => Some(ACCESS_BPF_MAP),
+        BPF_PROG_GET_FD_BY_ID => Some(ACCESS_BPF_PROG),
+        BPF_LINK_GET_FD_BY_ID => Some(ACCESS_BPF_LINK),
+        _ => None,
+    }
+}
+
 /// `PTRACE_MODE_ATTACH` from `include/linux/ptrace.h`: ptrace itself,
 /// `pidfd_getfd`, `process_vm_readv`/`writev` and `/proc/<pid>/mem`. Read mode
 /// covers `ps` and `/proc/<pid>/fd` listings, which are not reported.
@@ -72,3 +88,19 @@ const _: () = assert!(core::mem::size_of::<AgentAccessEvent>() == 64);
 
 #[cfg(feature = "aya")]
 crate::impl_pod!(AgentAccessConfig, AgentAccessEvent);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_commands_that_open_an_object_by_id_have_a_kind() {
+        assert_eq!(object_kind(13), Some(ACCESS_BPF_PROG));
+        assert_eq!(object_kind(14), Some(ACCESS_BPF_MAP));
+        assert_eq!(object_kind(30), Some(ACCESS_BPF_LINK));
+        // BPF_MAP_LOOKUP_ELEM, BPF_PROG_LOAD, BPF_BTF_GET_FD_BY_ID.
+        for command in [1, 5, 19] {
+            assert_eq!(object_kind(command), None);
+        }
+    }
+}

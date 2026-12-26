@@ -313,12 +313,8 @@ fn linux_feature_is_active(feature: &LinuxEbpfFeatureSnapshot) -> bool {
         }
         "agent_bpf_access" => [
             "object_ids",
-            "handle_map_get_fd_by_id",
-            "handle_map_get_fd_by_id_exit",
-            "handle_prog_get_fd_by_id",
-            "handle_prog_get_fd_by_id_exit",
-            "handle_link_get_fd_by_id",
-            "handle_link_get_fd_by_id_exit",
+            "handle_bpf_request",
+            "handle_bpf_request_exit",
         ]
         .into_iter()
         .all(attached),

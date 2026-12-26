@@ -1731,6 +1731,26 @@ fn attach_kprobe(bpf: &mut LoadedEbpf, program: &str, function: &str) -> Result<
     Ok(())
 }
 
+/// The kernel function behind the `bpf` system call.
+#[cfg(target_arch = "x86_64")]
+const SYS_BPF: &str = "__x64_sys_bpf";
+#[cfg(target_arch = "aarch64")]
+const SYS_BPF: &str = "__arm64_sys_bpf";
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+const SYS_BPF: &str = "sys_bpf";
+
+/// Attach a probe that is already loaded to one more function.
+#[cfg(target_arch = "x86_64")]
+fn attach_loaded_kprobe(bpf: &mut LoadedEbpf, program: &str, function: &str) -> Result<()> {
+    let prog: &mut KProbe = bpf
+        .program_mut(program)
+        .with_context(|| format!("program '{program}' not found in eBPF object"))?
+        .try_into()?;
+    prog.attach(function, 0)
+        .with_context(|| format!("failed to attach '{program}' to {function}"))?;
+    Ok(())
+}
+
 /// Attach the agent access probes, then store the IDs of every object the
 /// agent loaded, theirs included. Runs after the last other program loads and
 /// before the freeze.
@@ -1738,28 +1758,31 @@ fn attach_agent_access(bpf: &mut LoadedEbpf, ptrace: bool) -> super::agent_acces
     use rustinel_ebpf_common::agent_access_abi::{
         ACCESS_BPF_LINK, ACCESS_BPF_MAP, ACCESS_BPF_PROG,
     };
-    let mut hooks = vec![
-        ("handle_map_get_fd_by_id", "bpf_map_get_fd_by_id"),
-        ("handle_prog_get_fd_by_id", "bpf_prog_get_fd_by_id"),
-        ("handle_link_get_fd_by_id", "bpf_link_get_fd_by_id"),
-    ];
+    let mut hooks = vec![("handle_bpf_request", "security_bpf", SYS_BPF)];
     if ptrace {
-        hooks.push(("handle_ptrace_access", "security_ptrace_access_check"));
+        let function = "security_ptrace_access_check";
+        hooks.push(("handle_ptrace_access", function, function));
     }
-    for (program, function) in hooks {
+    for (program, function, answered_by) in hooks {
         // The return probe sends what the entry probe notes, so it goes first;
         // without it the entry probe would only fill the pending map.
         let exit = format!("{program}_exit");
-        if let Err(err) = try_attach_kprobe(bpf, &exit, function) {
+        if let Err(err) = try_attach_kprobe(bpf, &exit, answered_by) {
             let reason = format!("{err:#}");
             record_unavailable_hook(bpf.counters(), &exit, &reason);
-            warn!(program = %exit, function, error = %err, "eBPF hook failed to attach");
+            warn!(program = %exit, function = answered_by, %reason, "eBPF hook failed to attach");
             continue;
         }
         for feature in features_for_program(&exit) {
             bpf.counters().record_hook(feature, &exit, true, None);
         }
         let _ = attach_kprobe(bpf, program, function);
+    }
+    // 32-bit x86 programs enter `bpf` through a function of their own, which
+    // kernels without 32-bit support do not have.
+    #[cfg(target_arch = "x86_64")]
+    if let Err(error) = attach_loaded_kprobe(bpf, "handle_bpf_request_exit", "__ia32_sys_bpf") {
+        debug!(reason = %format!("{error:#}"), "32-bit bpf requests are not watched");
     }
     let objects = super::agent_access::AgentObjects::collect(bpf);
     match objects.store(bpf) {
@@ -1825,12 +1848,7 @@ fn record_unavailable_hook(counters: &LinuxEbpfCounters, program: &str, reason: 
 
 fn features_for_program(program: &str) -> &'static [&'static str] {
     match program {
-        "handle_map_get_fd_by_id"
-        | "handle_prog_get_fd_by_id"
-        | "handle_link_get_fd_by_id"
-        | "handle_map_get_fd_by_id_exit"
-        | "handle_prog_get_fd_by_id_exit"
-        | "handle_link_get_fd_by_id_exit" => &["agent_bpf_access"],
+        "handle_bpf_request" | "handle_bpf_request_exit" => &["agent_bpf_access"],
         "handle_ptrace_access" | "handle_ptrace_access_exit" => &["agent_ptrace_access"],
         "handle_exec"
         | "handle_fork"

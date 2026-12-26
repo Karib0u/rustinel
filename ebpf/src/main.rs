@@ -35,7 +35,7 @@
 //! | `handle_dns_recvmsg*` | `sys_enter/exit_recvmsg`     | emit DNS response |
 //! | `handle_dns_recvmmsg*`| `sys_enter/exit_recvmmsg`    | emit DNS response |
 //! | `handle_dns_read`     | `fexit/ksys_read`            | emit DNS response |
-//! | `handle_*_get_fd_by_id`| `kprobe/bpf_*_get_fd_by_id` | agent access   |
+//! | `handle_bpf_request`  | `kprobe/security_bpf`        | agent access   |
 //! | `handle_ptrace_access`| `kprobe/security_ptrace_access_check` | agent access |
 //!
 //! Requirements: Linux 5.8+; runtime BTF enables task identity fields.

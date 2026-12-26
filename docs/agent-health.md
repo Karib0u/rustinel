@@ -84,7 +84,7 @@ Read-mode access such as `ps` or listing `/proc/<pid>/fd` is not reported.
 An alert reports every attempt the probes see, with what the kernel answered: a `bpf_object_access` alert with `failure` is a process without `CAP_SYS_ADMIN` trying, one with `success` got a descriptor to the object.
 For ptrace, `success` means the kernel's checks and every LSM allowed the access, and `failure` that one of them, such as Yama, refused it.
 The alert does not say what the process then did with the object or the access.
-The kernel turns some attempts down before the probes see them: an unprivileged `bpf(2)` lookup still alerts, but a ptrace attach by a user who neither owns the agent nor holds `CAP_SYS_PTRACE` does not.
+The kernel turns some attempts down before the probes see them, and those do not alert: a ptrace attach by a user who neither owns the agent nor holds `CAP_SYS_PTRACE`, and, on kernels before 5.19 with `kernel.unprivileged_bpf_disabled` set, a `bpf(2)` lookup by a process with neither `CAP_BPF` nor `CAP_SYS_ADMIN`.
 
 The process comes from the agent's process cache when it knows it, and from `/proc` otherwise; a process that has exited and was never seen by the agent has only its PID and thread name.
 Ancestors are read from `/proc` and stop at one that has exited.

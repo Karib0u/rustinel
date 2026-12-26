@@ -2,12 +2,11 @@
 //!
 //! | Program                   | Hook                           |
 //! |---------------------------|--------------------------------|
-//! | `handle_map_get_fd_by_id` | `kprobe/bpf_map_get_fd_by_id`  |
-//! | `handle_prog_get_fd_by_id`| `kprobe/bpf_prog_get_fd_by_id` |
-//! | `handle_link_get_fd_by_id`| `kprobe/bpf_link_get_fd_by_id` |
+//! | `handle_bpf_request`      | `kprobe/security_bpf`          |
 //! | `handle_ptrace_access`    | `kprobe/security_ptrace_access_check` |
 //!
-//! Each has a `*_exit` return probe on the same function.
+//! `handle_ptrace_access_exit` is a return probe on the same function, and
+//! `handle_bpf_request_exit` one on the `bpf` system call.
 //!
 //! Opening a map, program or link by its ID is how a process that is not the
 //! agent gets hold of one: to rewrite a map, read its state, or detach a link.
@@ -17,10 +16,14 @@
 //! probe sends it with what the kernel answered, so the event says whether the
 //! access was allowed.
 //!
-//! The `*_get_fd_by_id` functions take the kernel's copy of `union bpf_attr`,
-//! whose first member is the ID, so they read no kernel structure. The ptrace
-//! hook compares the target's `tgid`, found through BTF. The kernel skips the
-//! LSM hook when a thread group inspects itself, and so do these probes.
+//! The kernel calls `security_bpf` for every `bpf(2)` request, with its own
+//! copy of `union bpf_attr`, before it looks at the command. The functions
+//! that serve the `*_GET_FD_BY_ID` commands would be narrower, but they are
+//! `static` with one caller, and many kernels have no symbol for them. The
+//! first member of the union is the ID, so the probe reads no kernel
+//! structure. The ptrace hook compares the target's `tgid`, found through BTF.
+//! The kernel skips the LSM hook when a thread group inspects itself, and so
+//! do these probes.
 
 use core::ptr::read_volatile;
 
@@ -36,8 +39,8 @@ use aya_ebpf::{
 };
 
 use crate::agent_access_abi::{
-    object_key, AgentAccessConfig, AgentAccessEvent, ACCESS_BPF_LINK, ACCESS_BPF_MAP,
-    ACCESS_BPF_PROG, ACCESS_PTRACE, AGENT_OBJECT_CAPACITY, PTRACE_MODE_ATTACH,
+    object_key, object_kind, AgentAccessConfig, AgentAccessEvent, ACCESS_PTRACE,
+    AGENT_OBJECT_CAPACITY, PTRACE_MODE_ATTACH,
 };
 use crate::process::{current_process_start_time, PROCESS_RING};
 use crate::telemetry::{record_ring_full, PROCESS_FAMILY};
@@ -69,25 +72,23 @@ struct PendingAccess {
 /// functions at a time; LRU so an entry whose return probe was missed is
 /// evicted rather than kept.
 #[map]
-static AGENT_ACCESS_PENDING: LruHashMap<u64, PendingAccess> =
-    LruHashMap::with_max_entries(1024, 0);
+static AGENT_ACCESS_PENDING: LruHashMap<u64, PendingAccess> = LruHashMap::with_max_entries(1024, 0);
 
 /// Offset of `open_flags` in the `*_GET_FD_BY_ID` member of `union bpf_attr`.
 const OPEN_FLAGS_OFFSET: u64 = 8;
 
+// TODO: report refused lookups by unprivileged processes on kernels before
+// 5.19. With `kernel.unprivileged_bpf_disabled` set, those kernels refuse a
+// caller without `CAP_BPF` before they call `security_bpf`, so a compromised
+// service account probing for the agent's objects goes unseen. The attempt
+// fails either way, but it is an early sign. Either drop this once the minimum
+// kernel is 5.19, or add a probe on entry to the system call that is used only
+// for requests refused before `security_bpf`: it has to read the ID from the
+// caller's memory, which the caller can change, so it must not replace this
+// probe.
 #[kprobe]
-pub fn handle_map_get_fd_by_id(ctx: ProbeContext) -> u32 {
-    unsafe { try_object_by_id(&ctx, ACCESS_BPF_MAP) }.unwrap_or(0)
-}
-
-#[kprobe]
-pub fn handle_prog_get_fd_by_id(ctx: ProbeContext) -> u32 {
-    unsafe { try_object_by_id(&ctx, ACCESS_BPF_PROG) }.unwrap_or(0)
-}
-
-#[kprobe]
-pub fn handle_link_get_fd_by_id(ctx: ProbeContext) -> u32 {
-    unsafe { try_object_by_id(&ctx, ACCESS_BPF_LINK) }.unwrap_or(0)
+pub fn handle_bpf_request(ctx: ProbeContext) -> u32 {
+    unsafe { try_bpf_request(&ctx) }.unwrap_or(0)
 }
 
 #[kprobe]
@@ -96,17 +97,7 @@ pub fn handle_ptrace_access(ctx: ProbeContext) -> u32 {
 }
 
 #[kretprobe]
-pub fn handle_map_get_fd_by_id_exit(ctx: RetProbeContext) -> u32 {
-    unsafe { try_answered(&ctx) }.unwrap_or(0)
-}
-
-#[kretprobe]
-pub fn handle_prog_get_fd_by_id_exit(ctx: RetProbeContext) -> u32 {
-    unsafe { try_answered(&ctx) }.unwrap_or(0)
-}
-
-#[kretprobe]
-pub fn handle_link_get_fd_by_id_exit(ctx: RetProbeContext) -> u32 {
+pub fn handle_bpf_request_exit(ctx: RetProbeContext) -> u32 {
     unsafe { try_answered(&ctx) }.unwrap_or(0)
 }
 
@@ -129,9 +120,11 @@ fn other_than_agent() -> Option<(u32, u32, u32)> {
 }
 
 #[inline(always)]
-unsafe fn try_object_by_id(ctx: &ProbeContext, kind: u32) -> Option<u32> {
+unsafe fn try_bpf_request(ctx: &ProbeContext) -> Option<u32> {
+    let command: u32 = ctx.arg(0)?;
+    let kind = object_kind(command)?;
     other_than_agent()?;
-    let attr: u64 = ctx.arg(0)?;
+    let attr: u64 = ctx.arg(1)?;
     if attr == 0 {
         return None;
     }
@@ -180,8 +173,8 @@ unsafe fn try_answered(ctx: &RetProbeContext) -> Option<u32> {
     let pid_tgid = bpf_get_current_pid_tgid();
     let pending = *AGENT_ACCESS_PENDING.get(&pid_tgid)?;
     let _ = AGENT_ACCESS_PENDING.remove(&pid_tgid);
-    // Both functions return `int`; the upper half of the register is not
-    // defined.
+    // The LSM hook returns `int`, with the upper half of the register not
+    // defined; the system call's `long` holds a descriptor or an errno.
     let ret = ctx.ret::<u64>() as i32;
     submit(
         pending.kind,
