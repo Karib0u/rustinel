@@ -18,7 +18,7 @@ concurrency:
 jobs:
   main-engine-x-main-rules:
     name: Main Engine x Main Rules
-    uses: ./.github/workflows/ci.yml
+    uses: $/.github/workflows/ci.yml
     with:
       skip_atomics: false
       rules_ref: main

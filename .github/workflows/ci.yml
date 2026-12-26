@@ -572,7 +572,7 @@ jobs:
           sudo install -d -m 755 /opt/rustinel
 
       - name: Run shared atomic suite (Linux)
-        uses: ./rustinel-rules/.github/actions/run-atomic-suite
+        uses: ./rustinel-rules/.github/actions/run-atomic-suite # zizmor: ignore[self-repository]
         with:
           platform: linux
           rules-dir: rustinel-rules
@@ -682,7 +682,7 @@ jobs:
           fi
 
       - name: Run shared atomic suite (Windows)
-        uses: ./rustinel-rules/.github/actions/run-atomic-suite
+        uses: ./rustinel-rules/.github/actions/run-atomic-suite # zizmor: ignore[self-repository]
         with:
           platform: windows
           rules-dir: rustinel-rules
@@ -823,7 +823,7 @@ jobs:
           fi
 
       - name: Run shared atomic suite (macOS)
-        uses: ./rustinel-rules/.github/actions/run-atomic-suite
+        uses: ./rustinel-rules/.github/actions/run-atomic-suite # zizmor: ignore[self-repository]
         with:
           platform: macos
           rules-dir: rustinel-rules

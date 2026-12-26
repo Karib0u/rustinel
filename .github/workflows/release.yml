@@ -497,7 +497,7 @@ jobs:
         shell: bash
 
       - name: Run shared atomic suite
-        uses: ./rustinel-rules/.github/actions/run-atomic-suite
+        uses: ./rustinel-rules/.github/actions/run-atomic-suite # zizmor: ignore[self-repository]
         with:
           platform: ${{ matrix.platform }}
           rules-dir: rustinel-rules
