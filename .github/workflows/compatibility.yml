@@ -1,0 +1,30 @@
+name: Nightly Compatibility
+
+# Cross-tests Rustinel main against Karib0u/rustinel-rules main every night
+# across Linux, Windows (all shared shards), and signed macOS so engine/rules
+# drift is caught before release without doubling per-PR CI minutes.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compatibility-nightly
+  cancel-in-progress: true
+
+jobs:
+  main-engine-x-main-rules:
+    name: Main Engine x Main Rules
+    uses: $/.github/workflows/ci.yml
+    with:
+      skip_atomics: false
+      rules_ref: main
+      run_macos_atomics: true
+    secrets:
+      MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+      MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      MACOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.MACOS_PROVISIONING_PROFILE_BASE64 }}

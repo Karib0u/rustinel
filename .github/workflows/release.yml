@@ -306,10 +306,93 @@ jobs:
           path: rustinel-*-${{ matrix.target }}.tar.gz
           retention-days: 1
 
+  atomic-matrix:
+    name: Atomic Release Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      rules_ref: ${{ steps.resolve.outputs.rules_ref }}
+      include: ${{ steps.resolve.outputs.include }}
+      first_windows_shard: ${{ steps.resolve.outputs.first_windows_shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve shared atomic rules ref and release matrix
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref="$(tr -d '\r\n' < .github/atomic-rules-ref)"
+          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Expected a full commit SHA in .github/atomic-rules-ref" >&2
+            exit 1
+          fi
+          matrix_json="$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/Karib0u/rustinel-rules/contents/tests/atomic/ci-matrix.json?ref=${ref}")"
+          python3 - "$ref" "$matrix_json" <<'PY'
+          import json
+          import os
+          import sys
+
+          ref, raw = sys.argv[1], sys.argv[2]
+          cfg = json.loads(raw)
+          shards = cfg["windows_shards"]
+          if not isinstance(shards, list) or not shards or not all(isinstance(s, str) for s in shards):
+              raise SystemExit("ci-matrix.json must define a non-empty list of string windows_shards")
+
+          include = [
+              {
+                  "label": "linux-x86_64",
+                  "runner": "ubuntu-latest",
+                  "platform": "linux",
+                  "artifact": "rustinel-linux-x86_64",
+                  "shard": "1/1",
+              },
+              {
+                  "label": "linux-arm64",
+                  "runner": "ubuntu-24.04-arm",
+                  "platform": "linux",
+                  "artifact": "rustinel-linux-arm64",
+                  "shard": "1/1",
+              },
+          ]
+          for shard in shards:
+              include.append({
+                  "label": "windows-x86_64",
+                  "runner": "windows-latest",
+                  "platform": "windows",
+                  "artifact": "rustinel-windows-x86_64",
+                  "shard": shard,
+              })
+          include.extend([
+              {
+                  "label": "macos-arm64",
+                  "runner": "macos-latest",
+                  "platform": "macos",
+                  "artifact": "rustinel-macos-arm64",
+                  "shard": "1/1",
+              },
+              {
+                  "label": "macos-x86_64",
+                  "runner": "macos-15-intel",
+                  "platform": "macos",
+                  "artifact": "rustinel-macos-x86_64",
+                  "shard": "1/1",
+                  "experimental": True,
+              },
+          ])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"rules_ref={ref}\n")
+              fh.write(f"include={json.dumps(include)}\n")
+              fh.write(f"first_windows_shard={shards[0]}\n")
+          PY
+
   atomic-release:
-    name: Atomic Release (${{ matrix.label }}${{ matrix.shard && format(' shard {0}', matrix.shard) || '' }})
+    name: Atomic Release (${{ matrix.label }}${{ matrix.shard != '1/1' && format(' shard {0}', matrix.shard) || '' }})
     runs-on: ${{ matrix.runner }}
     needs:
+      - atomic-matrix
       - build-linux-x86_64
       - build-linux-arm64
       - build-windows
@@ -317,41 +400,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: linux-x86_64
-            runner: ubuntu-latest
-            platform: linux
-            artifact: rustinel-linux-x86_64
-          - label: linux-arm64
-            runner: ubuntu-24.04-arm
-            platform: linux
-            artifact: rustinel-linux-arm64
-          # The Windows atomics are the long pole, so split them in three (matching ci.yml).
-          - label: windows-x86_64
-            runner: windows-latest
-            platform: windows
-            artifact: rustinel-windows-x86_64
-            shard: 1/3
-          - label: windows-x86_64
-            runner: windows-latest
-            platform: windows
-            artifact: rustinel-windows-x86_64
-            shard: 2/3
-          - label: windows-x86_64
-            runner: windows-latest
-            platform: windows
-            artifact: rustinel-windows-x86_64
-            shard: 3/3
-          - label: macos-arm64
-            runner: macos-latest
-            platform: macos
-            artifact: rustinel-macos-arm64
-          - label: macos-x86_64
-            # macos-13 is retired; use the supported Intel runner.
-            runner: macos-15-intel
-            platform: macos
-            artifact: rustinel-macos-x86_64
-            experimental: true
+        include: ${{ fromJson(needs.atomic-matrix.outputs.include) }}
     # Intel macOS remains optional because the hosted runner is legacy.
     continue-on-error: ${{ matrix.experimental || false }}
     steps:
@@ -375,22 +424,11 @@ jobs:
           name: ${{ matrix.artifact }}
           path: release-artifact/
 
-      - name: Read shared atomic rules pin
-        id: rules-pin
-        shell: bash
-        run: |
-          ref="$(cat .github/atomic-rules-ref)"
-          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Expected a full commit SHA in .github/atomic-rules-ref" >&2
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
       - name: Check out pinned rules
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Karib0u/rustinel-rules
-          ref: ${{ steps.rules-pin.outputs.ref }}
+          ref: ${{ needs.atomic-matrix.outputs.rules_ref }}
           path: rustinel-rules
           persist-credentials: false
 
@@ -398,30 +436,13 @@ jobs:
         working-directory: rustinel-rules
         shell: bash
         env:
-          PINNED_REF: ${{ steps.rules-pin.outputs.ref }}
+          PINNED_REF: ${{ needs.atomic-matrix.outputs.rules_ref }}
         run: |
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$PINNED_REF" origin/main; then
             echo "Pinned rules commit $PINNED_REF is not reachable from Karib0u/rustinel-rules origin/main" >&2
             exit 1
           fi
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
-
-      - name: Build pinned rules pack
-        working-directory: rustinel-rules
-        run: |
-          uv sync --frozen
-          # Validate a rules commit, not the enclosing engine release tag.
-          uv run python -c "import os, subprocess, sys; os.environ.pop('GITHUB_REF_TYPE', None); sys.exit(subprocess.call([sys.executable, 'tools/validate.py']))"
-          uv run python tools/build_packs.py
-
-      - name: Check atomic coverage metadata
-        working-directory: rustinel-rules
-        run: python tests/atomic/run_atomics.py --check-coverage --strict-essential
 
       - name: Prepare Linux artifact
         if: matrix.platform == 'linux'
@@ -446,7 +467,7 @@ jobs:
         shell: bash
 
       - name: Run native capture contract (Windows)
-        if: matrix.platform == 'windows' && matrix.shard == '1/3'
+        if: matrix.platform == 'windows' && matrix.shard == needs.atomic-matrix.outputs.first_windows_shard
         run: python tests\native_capture_contract.py --binary "$env:RUSTINEL_ENGINE_BIN"
         shell: pwsh
 
@@ -475,88 +496,15 @@ jobs:
         run: sudo -E python3 tests/native_capture_contract.py --binary "$RUSTINEL_ENGINE_BIN"
         shell: bash
 
-      - name: Prepare Defender and exclude workspace and temp dir (Windows)
-        if: matrix.platform == 'windows'
-        run: |
-          $channel = 'Microsoft-Windows-Windows Defender/Operational'
-          Start-Service -Name WinDefend -ErrorAction SilentlyContinue
-          $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
-          $before = (Get-WinEvent -LogName $channel -MaxEvents 1 -ErrorAction SilentlyContinue).RecordId
-          Write-Host "Defender version=$($status.AMProductVersion) engine=$($status.AMEngineVersion) service=$($status.AMServiceEnabled) before_record=$before"
-          for ($attempt = 1; $attempt -le 10; $attempt++) {
-            try {
-              Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:TEMP" -ErrorAction Stop
-              break
-            } catch {
-              Write-Host "Defender readiness attempt $attempt failed: $_"
-              Start-Sleep -Seconds 3
-            }
-          }
-          Start-Sleep -Seconds 2
-          $after = (Get-WinEvent -LogName $channel -MaxEvents 1 -ErrorAction SilentlyContinue).RecordId
-          Write-Host "Defender Operational channel after workspace exclusion: record=$after"
-          if ($after -eq $before) {
-            Write-Host "Defender Operational channel did not advance after Add-MpPreference; bouncing channel"
-            wevtutil gl "$channel"
-            Get-WinEvent -LogName $channel -MaxEvents 5 -ErrorAction SilentlyContinue |
-              Format-Table RecordId, Id, TimeCreated, ProviderName -AutoSize | Out-String | Write-Host
-            wevtutil sl "$channel" /e:false
-            Start-Sleep -Seconds 1
-            wevtutil sl "$channel" /e:true
-            Start-Sleep -Seconds 1
-            $probe = "C:\RustinelDefenderProbe-$PID"
-            Add-MpPreference -ExclusionPath $probe -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
-            Remove-MpPreference -ExclusionPath $probe -ErrorAction SilentlyContinue
-            $healed = (Get-WinEvent -LogName $channel -MaxEvents 1 -ErrorAction SilentlyContinue).RecordId
-            Write-Host "Defender Operational channel after bounce + probe: record=$healed"
-          }
-        shell: pwsh
-
-      - name: Run atomic tests (Linux)
-        if: matrix.platform == 'linux'
-        working-directory: rustinel-rules
-        run: |
-          sudo -E python3 tests/atomic/run_atomics.py \
-            --platform linux \
-            --engine-bin "$RUSTINEL_ENGINE_BIN" \
-            --engine-dir "$GITHUB_WORKSPACE/rustinel-rules/tests/atomic/.engine" \
-            --rules-dir "$GITHUB_WORKSPACE/rustinel-rules" \
-            --pack auto
-        shell: bash
-
-      - name: Run atomic tests (Windows)
-        if: matrix.platform == 'windows'
-        working-directory: rustinel-rules
-        run: |
-          # The runner's D:\a grants Users write, and the agent refuses inputs
-          # other accounts can change. The harness copies the pack into an
-          # existing engine dir, so a protected one keeps the copies private.
-          $engineDir = "$env:GITHUB_WORKSPACE\rustinel-rules\tests\atomic\.engine"
-          New-Item -ItemType Directory -Path $engineDir -Force | Out-Null
-          $runner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          icacls $engineDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*${runner}:(OI)(CI)F"
-          if ($LASTEXITCODE -ne 0) { throw "icacls failed on $engineDir" }
-          python tests\atomic\run_atomics.py `
-            --platform windows `
-            --engine-bin "$env:RUSTINEL_ENGINE_BIN" `
-            --engine-dir "$env:GITHUB_WORKSPACE\rustinel-rules\tests\atomic\.engine" `
-            --rules-dir "$env:GITHUB_WORKSPACE\rustinel-rules" `
-            --pack auto `
-            --shard "${{ matrix.shard }}"
-        shell: pwsh
-
-      - name: Run atomic tests (macOS)
-        if: matrix.platform == 'macos'
-        working-directory: rustinel-rules
-        run: |
-          sudo -E python3 tests/atomic/run_atomics.py \
-            --platform macos \
-            --engine-bin "$RUSTINEL_ENGINE_BIN" \
-            --engine-dir "$GITHUB_WORKSPACE/rustinel-rules/tests/atomic/.engine" \
-            --rules-dir "$GITHUB_WORKSPACE/rustinel-rules" \
-            --pack auto
-        shell: bash
+      - name: Run shared atomic suite
+        uses: ./rustinel-rules/.github/actions/run-atomic-suite # zizmor: ignore[self-repository]
+        with:
+          platform: ${{ matrix.platform }}
+          rules-dir: rustinel-rules
+          engine-bin: ${{ env.RUSTINEL_ENGINE_BIN }}
+          engine-dir: ${{ github.workspace }}/rustinel-rules/tests/atomic/.engine
+          pack: auto
+          shard: ${{ matrix.shard }}
 
       - name: Prepare atomic logs for upload (Unix)
         if: always() && matrix.platform != 'windows'
@@ -905,3 +853,22 @@ jobs:
           title: "chore(nix): pin Rustinel ${{ steps.pin.outputs.tag }}"
           body: Update the Nix version and both Linux archive hashes from the published stable release.
           labels: skip-changelog
+
+  notify-rules:
+    name: Notify Rules Repo to Sync Engine Pin
+    runs-on: ubuntu-latest
+    needs: publish
+    if: ${{ !contains(github.ref_name, '-') }}
+    steps:
+      - name: Trigger sync-engine-pin in Karib0u/rustinel-rules
+        env:
+          CROSS_REPO_SYNC_TOKEN: ${{ secrets.CROSS_REPO_SYNC_TOKEN }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          if [[ -z "$CROSS_REPO_SYNC_TOKEN" ]]; then
+            echo "::warning::Skipping immediate rules engine-pin sync: CROSS_REPO_SYNC_TOKEN is not set (daily schedule in Karib0u/rustinel-rules will reconcile)."
+            exit 0
+          fi
+          GH_TOKEN="$CROSS_REPO_SYNC_TOKEN" gh api repos/Karib0u/rustinel-rules/dispatches \
+            -f event_type=engine-released \
+            -f "client_payload[version]=${VERSION#v}"
