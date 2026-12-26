@@ -105,7 +105,7 @@ Stable reason codes in schema version 1 are:
 | `registry_event`, `registry_*` | ✓ | | |
 | `image_load` | ✓ | | |
 | `create_remote_thread` | ✓ | | |
-| `driver_load` | ✓ | | |
+| `driver_load` (Linux: kernel modules) | ✓ | ✓ | |
 | `ps_script` | ✓ | | |
 | `ps_module` | ✓ | | |
 | `ps_classic_start` (also `service: powershell-classic`) | ✓ | | |

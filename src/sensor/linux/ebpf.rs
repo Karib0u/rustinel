@@ -47,6 +47,7 @@ use super::paths::{
 use super::tracepoint_format::{tracepoint_exists, TracepointLayouts};
 
 mod activity;
+mod module_load;
 
 /// Sysmon-compatible event IDs emitted for Linux events.
 const EVENT_ID_PROCESS_CREATE: u16 = 1;
@@ -227,6 +228,7 @@ impl Sensor for EbpfSensor {
             .override_global("NETWORK_TRACEPOINT_OFFSETS", &layouts.network, true)
             .override_global("FILE_TRACEPOINT_OFFSETS", &layouts.file, true)
             .override_global("DNS_TRACEPOINT_OFFSETS", &layouts.dns, true)
+            .override_global("MODULE_TRACEPOINT_OFFSETS", &layouts.module, true)
             .override_global("ACTIVITY_OFFSETS", &activity_offsets, true);
         let mut bpf = LoadedEbpf {
             bpf: loader
@@ -462,6 +464,8 @@ impl Sensor for EbpfSensor {
             attach_tracepoint(&mut bpf, exit, "syscalls", &format!("sys_exit_{syscall}"))?;
             attach_tracepoint(&mut bpf, entry, "syscalls", &format!("sys_enter_{syscall}"))?;
         }
+
+        module_load::attach(&mut bpf)?;
 
         for (program, error) in bpf.syscall_cpus.cover_pending() {
             // The hook stays attached; on an affected kernel it only misses
@@ -792,6 +796,12 @@ fn drain_process_ring(
             continue;
         }
         telemetry.record_received(LinuxEbpfFamily::Process);
+        if let Some(ev) = module_load::parse(bytes) {
+            telemetry.record_decoded(LinuxEbpfFamily::Process);
+            telemetry.record_emitted(LinuxEbpfFamily::Process);
+            try_send(tx, module_load::build_event(&ev, time_converter));
+            continue;
+        }
         let Some(ev) = parse_event::<ProcessEvent>(bytes) else {
             telemetry.record_short_read(LinuxEbpfFamily::Process);
             debug!("process ring: short read ({} bytes)", bytes.len());
@@ -1891,6 +1901,7 @@ fn features_for_program(program: &str) -> &'static [&'static str] {
         | "handle_vfs_mkdir_identity2"
         | "handle_vfs_mkdir_identity_exit"
         | "handle_vfs_rename_identity" => &["file_identity"],
+        "handle_module_load" | "handle_module_file" | "handle_module_memory" => &["module_load"],
         _ => &["file"],
     }
 }

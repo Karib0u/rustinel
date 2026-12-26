@@ -1089,6 +1089,7 @@ pub(super) fn decode_image_load(
         signature: None,
         signature_status: None,
         user: None,
+        kernel_module: None,
     };
 
     Some(DecodedEtwEvent {

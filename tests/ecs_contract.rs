@@ -417,6 +417,7 @@ fn ecs_category_coverage_maps_event_contract_fields() {
                     signature: None,
                     signature_status: None,
                     user: Some("alice".to_string()),
+                    kernel_module: None,
                 }),
             ),
             "edr.library",

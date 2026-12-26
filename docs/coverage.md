@@ -24,7 +24,7 @@ description: Compare endpoint telemetry and Sigma field coverage across Windows 
 | Microsoft Defender Operational events | ✓ | | |
 | Application channel events | ✓ | | |
 | Authentication: sshd, sudo, su, PAM | ✓ ³ | ✓ ⁵ | |
-| Driver loads | ✓ | | |
+| Driver loads (Linux: kernel modules) | ✓ | ✓ | |
 
 1. Captured from the network and matched to a process on a best-effort basis.
 2. Plain DNS on port 53 only.
@@ -138,7 +138,7 @@ These count fields, not rules: a rule that references a `Never` field inside an 
 | View | Platform | Always | Conditional | Never |
 | --- | --- | ---: | ---: | ---: |
 | `sysmon` | windows | 225 | 1172 | 70 |
-| `sysmon` | linux | 142 | 165 | 59 |
+| `sysmon` | linux | 144 | 173 | 64 |
 | `sysmon` | macos | 27 | 31 | 28 |
 | `auditd` | linux | 15 | 23 | 47 |
 

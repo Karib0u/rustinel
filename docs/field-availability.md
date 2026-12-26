@@ -86,6 +86,11 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `auth_log` | `5, 6, 7, 8` | `sudo` | `SourceIp` | the line names no remote address |
 | `sysmon` | linux | `auth_log` | `6` | `sudo` | `TargetUserId` | pam_unix names only the user when a session closes |
 | `sysmon` | linux | `auth_log` | `0` | `sudo` | `TargetUserName` | no parser claimed the line; match its text through `Message` |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Hashes` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Imphash` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Signature` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `SignatureStatus` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Signed` | the module file is not opened after the load, so nothing is computed from it |
 | `sysmon` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `CreationUtcTime` | the eBPF file probes do not read file timestamps |
 | `sysmon` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `PreviousCreationUtcTime` | the eBPF file probes do not read file timestamps |
 | `sysmon` | linux | `network_connection` | `3 / listen` | `inet_listen fexit with runtime BTF` | `DestinationHostname` | this socket operation has no remote endpoint |

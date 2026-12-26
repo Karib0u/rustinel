@@ -150,11 +150,27 @@ unsafe fn try_capture(event: *mut ProcessEvent) -> Option<()> {
 /// the walk could not complete within the verifier bounds.
 #[inline(always)]
 pub unsafe fn resolve_file_path(file: u64, dst: &mut [u8; FILE_PATH_LEN]) -> bool {
-    try_resolve_file_path(file, dst).is_some()
+    try_resolve_file_path(file, dst, false).is_some()
+}
+
+/// Like [`resolve_file_path`], but a memfd resolves to its name.
+///
+/// Returns whether the file is a memfd, or `None` with `dst` untouched.
+#[inline(always)]
+pub unsafe fn resolve_file_path_or_memfd(
+    file: u64,
+    dst: &mut [u8; FILE_PATH_LEN],
+) -> Option<bool> {
+    let outcome = try_resolve_file_path(file, dst, true)?;
+    Some(matches!(outcome, WalkOutcome::Memfd))
 }
 
 #[inline(always)]
-unsafe fn try_resolve_file_path(file: u64, dst: &mut [u8; FILE_PATH_LEN]) -> Option<()> {
+unsafe fn try_resolve_file_path(
+    file: u64,
+    dst: &mut [u8; FILE_PATH_LEN],
+    allow_memfd: bool,
+) -> Option<WalkOutcome> {
     let offsets = EXEC_FILE_OFFSETS.get(0)?;
     if offsets.enabled == 0 {
         return None;
@@ -162,11 +178,11 @@ unsafe fn try_resolve_file_path(file: u64, dst: &mut [u8; FILE_PATH_LEN]) -> Opt
     let dentry = read::<u64>(file, offsets.file_dentry)?;
     let mnt = read::<u64>(file, offsets.file_mnt)?;
     let walk = FILE_PATH_WALK.get_ptr_mut(0)?;
-    walk_path(walk, offsets, dentry, mnt, true, false)?;
+    let outcome = walk_path(walk, offsets, dentry, mnt, true, allow_memfd)?;
     let start = read_volatile(addr_of!((*walk).start));
     let path = (addr_of!((*walk).bytes) as *const u8).add(mask_start(start));
     let _ = bpf_probe_read_kernel_str_bytes(path, dst);
-    Some(())
+    Some(outcome)
 }
 
 /// Capture the current task's `fs->root` into `dst` when it differs from the
