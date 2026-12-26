@@ -20,6 +20,7 @@ use core::{
 };
 
 use aya_ebpf::{
+    bindings::BPF_F_RDONLY_PROG,
     helpers::{
         bpf_get_current_task, bpf_probe_read_kernel, bpf_probe_read_kernel_str_bytes, generated,
     },
@@ -35,8 +36,10 @@ use crate::exec_file_abi::ExecFileOffsets;
 
 const _: () = assert!(FILE_PATH_LEN == PROCESS_IMAGE_CAPACITY);
 
+/// Written once by the loader, then frozen; `BPF_F_RDONLY_PROG` keeps every
+/// eBPF program from writing it, see `src/sensor/linux/map_freeze.rs`.
 #[map]
-static EXEC_FILE_OFFSETS: Array<ExecFileOffsets> = Array::with_max_entries(1, 0);
+static EXEC_FILE_OFFSETS: Array<ExecFileOffsets> = Array::with_max_entries(1, BPF_F_RDONLY_PROG);
 
 /// `NAME_MAX`, also the longest name `memfd_create` can produce.
 const NAME_MAX: usize = 255;

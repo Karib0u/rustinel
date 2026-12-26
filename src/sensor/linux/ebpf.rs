@@ -5,8 +5,9 @@
 //! 1. Loads the eBPF object embedded at compile time (or from the path given
 //!    by `RUSTINEL_EBPF_OBJECT` for development overrides).
 //! 2. Loads and attaches the Linux telemetry eBPF programs.
-//! 3. Takes ownership of the ring-buffer maps.
-//! 4. Spawns a tokio task that polls all ring buffers and converts raw events
+//! 3. Freezes the maps it has finished writing, see [`super::map_freeze`].
+//! 4. Takes ownership of the ring-buffer maps.
+//! 5. Spawns a tokio task that polls all ring buffers and converts raw events
 //!    into [`RawEvent`] values for the shared pipeline.
 //!
 //! Requirements: Linux 5.8+ and eBPF privileges; runtime BTF enables task identity.
@@ -128,6 +129,7 @@ impl EbpfSensor {
             shutdown: Arc::new(AtomicBool::new(false)),
         }
     }
+
     /// The sensor's own accounting, or `None` before a successful `start`.
     pub fn telemetry(&self) -> Option<crate::telemetry::LinuxEbpfSnapshot> {
         self.host
@@ -465,6 +467,27 @@ impl Sensor for EbpfSensor {
             }
         }
 
+        // The last programs to load. Nothing may load after the freeze: see
+        // `ActivityMonitor::attach`.
+        let activity = activity::ActivityMonitor::attach(
+            &mut bpf,
+            io_uring.map(|(name, _)| name),
+            ia32.map(|_| ()),
+        );
+
+        // Every map the agent writes is written by now; see `map_freeze`.
+        // A failed freeze leaves that map writable but the sensor working, so
+        // startup goes on. tests/ebpf_load_smoke.py reads the summary line.
+        let freeze = super::map_freeze::freeze_maps(&bpf);
+        for (map, error) in &freeze.failed {
+            warn!(map, %error, "eBPF map left writable through bpf(2)");
+        }
+        info!(
+            frozen = freeze.frozen.len(),
+            failed = freeze.failed.len(),
+            "eBPF maps frozen"
+        );
+
         let process_ring: RingBuf<MapData> = RingBuf::try_from(
             bpf.take_map("PROCESS_RING")
                 .context("PROCESS_RING map not found in eBPF object")?,
@@ -485,11 +508,7 @@ impl Sensor for EbpfSensor {
             bpf.take_map("LINUX_EBPF_COUNTERS")
                 .context("LINUX_EBPF_COUNTERS map not found in eBPF object")?,
         )?;
-        let activity = activity::ActivityMonitor::attach(
-            &mut bpf,
-            io_uring.map(|(name, _)| name),
-            ia32.map(|_| ()),
-        )?;
+        let activity = activity.into_monitor(&mut bpf)?;
         bpf.counters().activate();
 
         // ── Spawn polling task ───────────────────────────────────────────────

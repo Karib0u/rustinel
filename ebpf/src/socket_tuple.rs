@@ -14,7 +14,7 @@ use crate::{
     },
 };
 use aya_ebpf::{
-    bindings::BPF_NOEXIST,
+    bindings::{BPF_F_RDONLY_PROG, BPF_NOEXIST},
     helpers::{bpf_get_current_pid_tgid, bpf_ktime_get_ns, bpf_probe_read_kernel},
     macros::{fentry, fexit, map},
     maps::{Array, HashMap, LruHashMap},
@@ -25,8 +25,10 @@ const IPPROTO_UDP: u8 = 17;
 const TCP_ESTABLISHED: u8 = 1;
 const EEXIST: i32 = -17;
 
+/// Written once by the loader, then frozen; `BPF_F_RDONLY_PROG` keeps every
+/// eBPF program from writing it, see `src/sensor/linux/map_freeze.rs`.
 #[map]
-pub static SOCKET_OFFSETS: Array<SocketOffsets> = Array::with_max_entries(1, 0);
+pub static SOCKET_OFFSETS: Array<SocketOffsets> = Array::with_max_entries(1, BPF_F_RDONLY_PROG);
 
 // Only the BTF-selected accept variant is loaded. Each context access must
 // have a constant index so the verifier can check it against the prototype.
@@ -217,8 +219,10 @@ struct UdpPeer {
     family: u16,
 }
 
+/// Written once by the loader, then frozen; `BPF_F_RDONLY_PROG` keeps every
+/// eBPF program from writing it, see `src/sensor/linux/map_freeze.rs`.
 #[map]
-pub static UDP_OFFSETS: Array<UdpOffsets> = Array::with_max_entries(1, 0);
+pub static UDP_OFFSETS: Array<UdpOffsets> = Array::with_max_entries(1, BPF_F_RDONLY_PROG);
 #[map]
 static UDP_PEERS: LruHashMap<UdpPeer, u8> = LruHashMap::with_max_entries(8192, 0);
 #[map]

@@ -2,13 +2,17 @@
 
 use crate::task_identity_abi::*;
 use aya_ebpf::{
+    bindings::BPF_F_RDONLY_PROG,
     helpers::{bpf_get_current_task, bpf_get_current_uid_gid, bpf_probe_read_kernel},
     macros::map,
     maps::Array,
 };
 
+/// Written once by the loader, then frozen; `BPF_F_RDONLY_PROG` keeps every
+/// eBPF program from writing it, see `src/sensor/linux/map_freeze.rs`.
 #[map]
-static TASK_IDENTITY_OFFSETS: Array<ReadPlan> = Array::with_max_entries(FIELD_COUNT as u32, 0);
+static TASK_IDENTITY_OFFSETS: Array<ReadPlan> =
+    Array::with_max_entries(FIELD_COUNT as u32, BPF_F_RDONLY_PROG);
 
 // Credentials and birth time have one pointer hop. Keep this path straight-line
 // because it also runs inside the bounded DNS batching loops on older verifiers.

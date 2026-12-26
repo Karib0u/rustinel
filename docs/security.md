@@ -12,6 +12,8 @@ To report a vulnerability, see [SECURITY.md](https://github.com/Karib0u/rustinel
 
 - No kernel self-protection or anti-tamper.
   A privileged attacker can stop the ETW trace, unload the eBPF programs, or kill the agent.
+  On Linux the agent freezes its eBPF maps after startup, so that such an attacker cannot rewrite the sensor's state with a plain `bpf(2)` call instead, for example the kernel offsets its probes read with.
+  A frozen map still accepts writes from an eBPF program, so an attacker who loads their own program can still change the state the probes keep; only the kernel offset tables refuse that too.
 - No pre-execution blocking.
   [Active response](active-response.md) kills a process after its event was processed, so the process may already have done its work.
 - No quarantine, file deletion, network isolation, or rollback.
