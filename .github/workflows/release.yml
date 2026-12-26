@@ -465,9 +465,24 @@ jobs:
         run: sudo -E python3 tests/native_capture_contract.py --binary "$RUSTINEL_ENGINE_BIN"
         shell: bash
 
-      - name: Exclude workspace from Defender (Windows, for EICAR)
+      - name: Prepare Defender and exclude workspace and temp dir (Windows)
         if: matrix.platform == 'windows'
-        run: Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:TEMP" -ErrorAction SilentlyContinue
+        run: |
+          # Disable Defender's scheduled background updates on the ephemeral runner
+          # so a mid-run platform update does not tear down the Operational channel
+          # (15007) or restart WinDefend during Defender Event Log atomics.
+          Get-ScheduledTask -TaskPath '\Microsoft\Windows\Windows Defender\' -ErrorAction SilentlyContinue |
+            Disable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null
+          Start-Service -Name WinDefend -ErrorAction SilentlyContinue
+          for ($attempt = 1; $attempt -le 10; $attempt++) {
+            try {
+              Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:TEMP" -ErrorAction Stop
+              break
+            } catch {
+              Write-Host "Defender readiness attempt $attempt failed: $_"
+              Start-Sleep -Seconds 3
+            }
+          }
         shell: pwsh
 
       - name: Run atomic tests (Linux)
@@ -838,17 +853,20 @@ jobs:
           fi
 
       - name: Check Nix PR credential
+        id: cred
         if: steps.pin.outputs.tag != ''
         env:
           NIX_PIN_PR_TOKEN: ${{ secrets.NIX_PIN_PR_TOKEN }}
         run: |
           if [[ -z "$NIX_PIN_PR_TOKEN" ]]; then
-            echo "::error::Set NIX_PIN_PR_TOKEN as described in CONTRIBUTING.md."
-            exit 1
+            echo "::warning::Skipping automatic Nix pin PR because NIX_PIN_PR_TOKEN is not set (see CONTRIBUTING.md)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Open or update Nix pin PR
-        if: steps.pin.outputs.tag != ''
+        if: steps.pin.outputs.tag != '' && steps.cred.outputs.ready == 'true'
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           token: ${{ secrets.NIX_PIN_PR_TOKEN }}

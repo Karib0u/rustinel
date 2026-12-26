@@ -655,8 +655,23 @@ jobs:
         working-directory: rustinel-rules
         run: python tests/atomic/run_atomics.py --check-coverage --strict-essential
 
-      - name: Exclude workspace and temp dir from Defender (Windows, for EICAR and fixtures)
-        run: Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:TEMP" -ErrorAction SilentlyContinue
+      - name: Prepare Defender and exclude workspace and temp dir (Windows)
+        run: |
+          # Disable Defender's scheduled background updates on the ephemeral runner
+          # so a mid-run platform update does not tear down the Operational channel
+          # (15007) or restart WinDefend during Defender Event Log atomics.
+          Get-ScheduledTask -TaskPath '\Microsoft\Windows\Windows Defender\' -ErrorAction SilentlyContinue |
+            Disable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null
+          Start-Service -Name WinDefend -ErrorAction SilentlyContinue
+          for ($attempt = 1; $attempt -le 10; $attempt++) {
+            try {
+              Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:TEMP" -ErrorAction Stop
+              break
+            } catch {
+              Write-Host "Defender readiness attempt $attempt failed: $_"
+              Start-Sleep -Seconds 3
+            }
+          }
         shell: pwsh
 
       - name: Run atomic tests (Windows)
