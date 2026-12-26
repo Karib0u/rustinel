@@ -321,27 +321,12 @@ fn run_subscription_inner(
             return Err(err).context("failed to read Event Log checkpoint");
         }
     };
-    let saved_wide = saved.as_deref().map(wide_string);
-    // SAFETY: the argument is null or a NUL-terminated wide string that outlives
-    // the call. The new handle is owned by `OwnedEvtHandle`.
-    let bookmark = unsafe {
-        EvtCreateBookmark(
-            saved_wide
-                .as_ref()
-                .map_or(PCWSTR::null(), |xml| PCWSTR(xml.as_ptr())),
-        )
-    }
-    .map(OwnedEvtHandle)
-    .map_err(|err| {
-        health.update(source.channel, |health| health.checkpoint_errors += 1);
-        anyhow!("invalid {} Event Log bookmark: {err}", source.channel)
-    })?;
-    let mut saved_record_id = None;
-    if let Some(xml) = &saved {
+    // Establish a baseline even when no matching record has been delivered yet.
+    // Reading the newest unfiltered record does not infer loss from record gaps.
+    let (bookmark, resume) = if let Some(xml) = &saved {
         let record_id = bookmark_record_id(xml, source.channel).inspect_err(|_| {
             health.update(source.channel, |health| health.checkpoint_errors += 1);
         })?;
-        saved_record_id = Some(record_id);
         let oldest = match oldest_record(source.channel) {
             Ok(oldest) => oldest,
             Err(err) => {
@@ -358,14 +343,21 @@ fn run_subscription_inner(
                 "Event Log downtime retention loss; matching record count unknown"
             );
         }
-    }
-    // Establish a baseline even when no matching record has been delivered yet.
-    // Reading the newest unfiltered record does not infer loss from record gaps.
-    let resume = if let Some(record_id) = saved_record_id {
-        record_id != 0
+        // Normalize any legacy reverse-direction bookmark to a forward bookmark
+        // before passing it to EvtSubscribeStartAfterBookmark.
+        let normalized = wide_string(&forward_bookmark_xml(source.channel, record_id));
+        // SAFETY: `normalized` is a NUL-terminated wide string that outlives
+        // the call. The new handle is owned by `OwnedEvtHandle`.
+        let handle = unsafe { EvtCreateBookmark(PCWSTR(normalized.as_ptr())) }
+            .map(OwnedEvtHandle)
+            .map_err(|err| {
+                health.update(source.channel, |health| health.checkpoint_errors += 1);
+                anyhow!("invalid {} Event Log bookmark: {err}", source.channel)
+            })?;
+        (handle, record_id != 0)
     } else {
-        match seed_bookmark(source.channel, bookmark.0, checkpoint) {
-            Ok(resume) => resume,
+        match seed_bookmark(source.channel, checkpoint) {
+            Ok(seeded) => seeded,
             Err(err) => {
                 // A channel that is missing right now (15007) is a subscription
                 // problem the retry policy handles, not a checkpoint fault.
@@ -641,7 +633,17 @@ fn write_checkpoint(path: &Path, xml: &str) -> Result<()> {
     Ok(())
 }
 
-fn seed_bookmark(channel: &str, bookmark: EVT_HANDLE, path: &Path) -> Result<bool> {
+fn forward_bookmark_xml(channel: &str, record_id: u64) -> String {
+    let escaped = channel
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;");
+    format!(
+        r#"<BookmarkList><Bookmark Channel="{escaped}" RecordId="{record_id}" IsCurrent="true"/></BookmarkList>"#
+    )
+}
+
+fn seed_bookmark(channel: &str, path: &Path) -> Result<(OwnedEvtHandle, bool)> {
     let channel_name = channel;
     let channel = wide_string(channel);
     let query = wide_string("*");
@@ -663,26 +665,32 @@ fn seed_bookmark(channel: &str, bookmark: EVT_HANDLE, path: &Path) -> Result<boo
         Err(err) if err.code() == ERROR_NO_MORE_ITEMS.to_hresult() => {
             // Zero means the channel was empty, not a missing processed record.
             // Resume it from the oldest record so downtime events are replayed.
-            let escaped = channel_name
-                .replace('&', "&amp;")
-                .replace('"', "&quot;")
-                .replace('<', "&lt;");
-            write_checkpoint(
-                path,
-                &format!(
-                    r#"<BookmarkList><Bookmark Channel="{escaped}" RecordId="0" IsCurrent="true"/></BookmarkList>"#
-                ),
-            )?;
-            return Ok(false);
+            write_checkpoint(path, &forward_bookmark_xml(channel_name, 0))?;
+            // SAFETY: a null XML argument creates an empty bookmark owned by
+            // `OwnedEvtHandle`.
+            let empty = OwnedEvtHandle(unsafe { EvtCreateBookmark(PCWSTR::null()) }?);
+            return Ok((empty, false));
         }
         other => other?,
     }
     let event = OwnedEvtHandle(EVT_HANDLE(events[0]));
-    // SAFETY: `bookmark` is an open bookmark handle from the caller, and
-    // `event` is the open event handle EvtNext just returned.
-    unsafe { EvtUpdateBookmark(bookmark, event.0) }?;
-    write_checkpoint(path, &render_xml(bookmark, EvtRenderBookmark.0)?)?;
-    Ok(true)
+    // SAFETY: a null XML argument creates an empty bookmark owned by
+    // `OwnedEvtHandle`.
+    let temp = OwnedEvtHandle(unsafe { EvtCreateBookmark(PCWSTR::null()) }?);
+    // SAFETY: `temp` is an open bookmark handle, and `event` is the open event
+    // handle EvtNext just returned.
+    unsafe { EvtUpdateBookmark(temp.0, event.0) }?;
+    let rendered = render_xml(temp.0, EvtRenderBookmark.0)?;
+    let record_id = bookmark_record_id(&rendered, channel_name)?;
+    // EvtQueryReverseDirection produces a bookmark with Direction='backward'.
+    // Rewrite it as a forward bookmark before EvtSubscribeStartAfterBookmark.
+    let xml = forward_bookmark_xml(channel_name, record_id);
+    let wide = wide_string(&xml);
+    // SAFETY: `wide` is a NUL-terminated wide string that outlives the call.
+    // The new handle is owned by `OwnedEvtHandle`.
+    let bookmark = OwnedEvtHandle(unsafe { EvtCreateBookmark(PCWSTR(wide.as_ptr())) }?);
+    write_checkpoint(path, &xml)?;
+    Ok((bookmark, true))
 }
 
 fn retention_wrapped(record_id: u64, oldest: u64) -> bool {
