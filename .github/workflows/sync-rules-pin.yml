@@ -1,0 +1,108 @@
+name: Sync Rules Pin
+
+# Automatically opens or updates a PR updating .github/atomic-rules-ref when a
+# new stable Karib0u/rustinel-rules release is published (immediately via
+# repository_dispatch, or reconciled daily).
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  repository_dispatch:
+    types: [rules-released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional Karib0u/rustinel-rules tag (e.g. v0.9.0); defaults to latest stable release"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-rules-pin
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: Sync Atomic Rules Pin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Resolve latest stable rustinel-rules release commit
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag || github.event.client_payload.tag || '' }}
+          INPUT_SHA: ${{ github.event.client_payload.sha || '' }}
+        run: |
+          if [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$(gh api repos/Karib0u/rustinel-rules/releases/latest --jq '.tag_name')"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::warning::Latest rustinel-rules tag '$tag' is not a stable vMAJOR.MINOR.PATCH tag; skipping."
+            exit 0
+          fi
+
+          if [[ "$INPUT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            sha="$INPUT_SHA"
+          else
+            sha="$(gh api "repos/Karib0u/rustinel-rules/commits/${tag}" --jq '.sha')"
+          fi
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Failed to resolve 40-char commit SHA for rustinel-rules tag $tag."
+            exit 1
+          fi
+
+          current="$(tr -d '\r\n' < .github/atomic-rules-ref)"
+          if [[ "$current" == "$sha" ]]; then
+            echo ".github/atomic-rules-ref already matches $tag ($sha)."
+            exit 0
+          fi
+
+          # Never downgrade past a newer commit already pinned on main.
+          status="$(gh api "repos/Karib0u/rustinel-rules/compare/${current}...${sha}" --jq '.status')"
+          if [[ "$status" != "ahead" ]]; then
+            echo "::notice::Current .github/atomic-rules-ref ($current) is not behind $tag ($sha, status=$status); skipping."
+            exit 0
+          fi
+
+          printf '%s\n' "$sha" > .github/atomic-rules-ref
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check sync PR credential
+        id: cred
+        if: steps.pin.outputs.sha != ''
+        env:
+          SYNC_TOKEN: ${{ secrets.PIN_SYNC_TOKEN || secrets.NIX_PIN_PR_TOKEN }}
+          TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          if [[ -z "$SYNC_TOKEN" ]]; then
+            echo "::warning::New rustinel-rules ${TAG} available, but neither PIN_SYNC_TOKEN nor NIX_PIN_PR_TOKEN is set; skipping automatic PR."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update rules pin PR
+        if: steps.pin.outputs.sha != '' && steps.cred.outputs.ready == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ secrets.PIN_SYNC_TOKEN || secrets.NIX_PIN_PR_TOKEN }}
+          branch: automation/atomic-rules-pin
+          delete-branch: true
+          add-paths: .github/atomic-rules-ref
+          commit-message: "chore(ci): pin atomic rules to ${{ steps.pin.outputs.tag }}"
+          title: "chore(ci): pin atomic rules to ${{ steps.pin.outputs.tag }}"
+          body: |
+            Updates `.github/atomic-rules-ref` to `Karib0u/rustinel-rules` `${{ steps.pin.outputs.tag }}` (`${{ steps.pin.outputs.sha }}`).
+
+            Review and merge once all CI checks pass.
+          labels: ci

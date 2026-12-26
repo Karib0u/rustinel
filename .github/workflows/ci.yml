@@ -12,6 +12,25 @@ on:
         required: false
         type: boolean
         default: false
+      rules_ref:
+        description: Optional Karib0u/rustinel-rules ref override (e.g. 'main' for nightly compatibility); defaults to .github/atomic-rules-ref
+        required: false
+        type: string
+        default: ""
+      run_macos_atomics:
+        description: Run signed macOS atomic tests when invoked via workflow_call
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      MACOS_SIGN_IDENTITY:
+        required: false
+      MACOS_CERT_P12_BASE64:
+        required: false
+      MACOS_CERT_PASSWORD:
+        required: false
+      MACOS_PROVISIONING_PROFILE_BASE64:
+        required: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -442,11 +461,59 @@ jobs:
           test_binary="$(cargo test --locked --lib --no-run --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["lib"] and .executable != null) | .executable')"
           sudo "$test_binary" integration_group_ --ignored --test-threads=1
 
+  # Resolve the pinned rustinel-rules SHA and shared Windows shard matrix once so
+  # adding shards in rustinel-rules/tests/atomic/ci-matrix.json requires no CI edits here.
+  atomic-matrix:
+    name: Atomic Matrix
+    if: ${{ !inputs.skip_atomics }}
+    runs-on: ubuntu-latest
+    outputs:
+      rules_ref: ${{ steps.resolve.outputs.rules_ref }}
+      windows_shards: ${{ steps.resolve.outputs.windows_shards }}
+      first_windows_shard: ${{ steps.resolve.outputs.first_windows_shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve shared atomic rules ref and shard matrix
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RULES_REF_OVERRIDE: ${{ inputs.rules_ref }}
+        run: |
+          if [[ -n "$RULES_REF_OVERRIDE" ]]; then
+            ref="$(gh api "repos/Karib0u/rustinel-rules/commits/${RULES_REF_OVERRIDE}" --jq '.sha')"
+          else
+            ref="$(tr -d '\r\n' < .github/atomic-rules-ref)"
+          fi
+          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Expected a full 40-char commit SHA for rustinel-rules, got: $ref" >&2
+            exit 1
+          fi
+          matrix_json="$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/Karib0u/rustinel-rules/contents/tests/atomic/ci-matrix.json?ref=${ref}")"
+          python3 - "$ref" "$matrix_json" <<'PY'
+          import json
+          import os
+          import sys
+
+          ref, raw = sys.argv[1], sys.argv[2]
+          cfg = json.loads(raw)
+          shards = cfg["windows_shards"]
+          if not isinstance(shards, list) or not shards or not all(isinstance(s, str) for s in shards):
+              raise SystemExit("ci-matrix.json must define a non-empty list of string windows_shards")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"rules_ref={ref}\n")
+              fh.write(f"windows_shards={json.dumps(shards)}\n")
+              fh.write(f"first_windows_shard={shards[0]}\n")
+          PY
+
   atomic-linux:
     name: Atomic (linux)
     if: ${{ !inputs.skip_atomics }}
     runs-on: ubuntu-latest
-    needs: ebpf-build
+    needs: [ebpf-build, atomic-matrix]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -476,22 +543,11 @@ jobs:
       - name: Build PR binary
         run: cargo build --locked --release
 
-      - name: Read shared atomic rules pin
-        id: rules-pin
-        shell: bash
-        run: |
-          ref="$(cat .github/atomic-rules-ref)"
-          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Expected a full commit SHA in .github/atomic-rules-ref" >&2
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
       - name: Check out pinned rules
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Karib0u/rustinel-rules
-          ref: ${{ steps.rules-pin.outputs.ref }}
+          ref: ${{ needs.atomic-matrix.outputs.rules_ref }}
           path: rustinel-rules
           persist-credentials: false
 
@@ -499,7 +555,7 @@ jobs:
         working-directory: rustinel-rules
         shell: bash
         env:
-          PINNED_REF: ${{ steps.rules-pin.outputs.ref }}
+          PINNED_REF: ${{ needs.atomic-matrix.outputs.rules_ref }}
         run: |
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$PINNED_REF" origin/main; then
@@ -507,39 +563,24 @@ jobs:
             exit 1
           fi
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
-
-      - name: Build pinned rules pack
-        working-directory: rustinel-rules
-        run: |
-          uv sync --frozen
-          # Validate a rules commit, not the enclosing engine release tag.
-          uv run python -c "import os, subprocess, sys; os.environ.pop('GITHUB_REF_TYPE', None); sys.exit(subprocess.call([sys.executable, 'tools/validate.py']))"
-          uv run python tools/build_packs.py
-
-      - name: Check atomic coverage metadata
-        working-directory: rustinel-rules
-        run: python tests/atomic/run_atomics.py --check-coverage --strict-essential
-
-      - name: Run atomic tests (Linux)
-        working-directory: rustinel-rules
+      - name: Prepare trusted managed install directory (Linux)
+        shell: bash
         run: |
           # The hosted runner leaves /opt writable by other accounts.
           # The agent requires trusted parent directories for rules.
           sudo chmod go-w /opt
           sudo install -d -m 755 /opt/rustinel
-          sudo -E python3 tests/atomic/run_atomics.py \
-            --platform linux \
-            --engine-bin "$GITHUB_WORKSPACE/scripts/atomic_managed_service.sh" \
-            --engine-dir /opt/rustinel \
-            --rules-dir "$GITHUB_WORKSPACE/rustinel-rules" \
-            --pack auto
-        shell: bash
 
-      - name: Prepare atomic logs for upload (Unix)
+      - name: Run shared atomic suite (Linux)
+        uses: ./rustinel-rules/.github/actions/run-atomic-suite
+        with:
+          platform: linux
+          rules-dir: rustinel-rules
+          engine-bin: ${{ github.workspace }}/scripts/atomic_managed_service.sh
+          engine-dir: /opt/rustinel
+          pack: auto
+
+      - name: Copy managed atomic logs for upload (Unix)
         if: always()
         run: |
           if [ -d /opt/rustinel/logs ]; then
@@ -566,17 +607,17 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
-  # Windows needs no eBPF object, so it starts at once instead of waiting on
-  # ebpf-build. Its ~75 atomics run sequentially and are the long pole, so
-  # they are split across three runners.
+  # Windows needs no eBPF object, so it starts as soon as atomic-matrix resolves
+  # the shared shard list from rustinel-rules/tests/atomic/ci-matrix.json.
   atomic:
     name: Atomic (windows shard ${{ matrix.shard }})
     if: ${{ !inputs.skip_atomics }}
+    needs: atomic-matrix
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/3, 2/3, 3/3]
+        shard: ${{ fromJson(needs.atomic-matrix.outputs.windows_shards) }}
     steps:
       - name: Pause Windows Update and Defender background tasks
         shell: pwsh
@@ -616,26 +657,15 @@ jobs:
         run: cargo build --locked --release
 
       - name: Run native capture contract (Windows)
-        if: matrix.shard == '1/3'
+        if: matrix.shard == needs.atomic-matrix.outputs.first_windows_shard
         run: python tests\native_capture_contract.py --binary "$env:GITHUB_WORKSPACE\target\release\rustinel.exe"
         shell: pwsh
-
-      - name: Read shared atomic rules pin
-        id: rules-pin
-        shell: bash
-        run: |
-          ref="$(cat .github/atomic-rules-ref)"
-          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Expected a full commit SHA in .github/atomic-rules-ref" >&2
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Check out pinned rules
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Karib0u/rustinel-rules
-          ref: ${{ steps.rules-pin.outputs.ref }}
+          ref: ${{ needs.atomic-matrix.outputs.rules_ref }}
           path: rustinel-rules
           persist-credentials: false
 
@@ -643,7 +673,7 @@ jobs:
         working-directory: rustinel-rules
         shell: bash
         env:
-          PINNED_REF: ${{ steps.rules-pin.outputs.ref }}
+          PINNED_REF: ${{ needs.atomic-matrix.outputs.rules_ref }}
         run: |
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$PINNED_REF" origin/main; then
@@ -651,79 +681,15 @@ jobs:
             exit 1
           fi
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Run shared atomic suite (Windows)
+        uses: ./rustinel-rules/.github/actions/run-atomic-suite
         with:
-          enable-cache: false
-
-      - name: Build pinned rules pack
-        working-directory: rustinel-rules
-        run: |
-          uv sync --frozen
-          # Validate a rules commit, not the enclosing engine release tag.
-          uv run python -c "import os, subprocess, sys; os.environ.pop('GITHUB_REF_TYPE', None); sys.exit(subprocess.call([sys.executable, 'tools/validate.py']))"
-          uv run python tools/build_packs.py
-
-      - name: Check atomic coverage metadata
-        working-directory: rustinel-rules
-        run: python tests/atomic/run_atomics.py --check-coverage --strict-essential
-
-      - name: Prepare Defender and exclude workspace and temp dir (Windows)
-        run: |
-          $channel = 'Microsoft-Windows-Windows Defender/Operational'
-          Start-Service -Name WinDefend -ErrorAction SilentlyContinue
-          $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
-          $before = (Get-WinEvent -LogName $channel -MaxEvents 1 -ErrorAction SilentlyContinue).RecordId
-          Write-Host "Defender version=$($status.AMProductVersion) engine=$($status.AMEngineVersion) service=$($status.AMServiceEnabled) before_record=$before"
-          for ($attempt = 1; $attempt -le 10; $attempt++) {
-            try {
-              Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:TEMP" -ErrorAction Stop
-              break
-            } catch {
-              Write-Host "Defender readiness attempt $attempt failed: $_"
-              Start-Sleep -Seconds 3
-            }
-          }
-          Start-Sleep -Seconds 2
-          $after = (Get-WinEvent -LogName $channel -MaxEvents 1 -ErrorAction SilentlyContinue).RecordId
-          Write-Host "Defender Operational channel after workspace exclusion: record=$after"
-          if ($after -eq $before) {
-            Write-Host "Defender Operational channel did not advance after Add-MpPreference; bouncing channel"
-            wevtutil gl "$channel"
-            Get-WinEvent -LogName $channel -MaxEvents 5 -ErrorAction SilentlyContinue |
-              Format-Table RecordId, Id, TimeCreated, ProviderName -AutoSize | Out-String | Write-Host
-            wevtutil sl "$channel" /e:false
-            Start-Sleep -Seconds 1
-            wevtutil sl "$channel" /e:true
-            Start-Sleep -Seconds 1
-            $probe = "C:\RustinelDefenderProbe-$PID"
-            Add-MpPreference -ExclusionPath $probe -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
-            Remove-MpPreference -ExclusionPath $probe -ErrorAction SilentlyContinue
-            $healed = (Get-WinEvent -LogName $channel -MaxEvents 1 -ErrorAction SilentlyContinue).RecordId
-            Write-Host "Defender Operational channel after bounce + probe: record=$healed"
-          }
-        shell: pwsh
-
-      - name: Run atomic tests (Windows)
-        working-directory: rustinel-rules
-        run: |
-          # The runner's D:\a grants Users write, and the agent refuses inputs
-          # other accounts can change. The harness copies the pack into an
-          # existing engine dir, so a protected one keeps the copies private.
-          $engineDir = "$env:GITHUB_WORKSPACE\rustinel-rules\tests\atomic\.engine"
-          New-Item -ItemType Directory -Path $engineDir -Force | Out-Null
-          $runner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          icacls $engineDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*${runner}:(OI)(CI)F"
-          if ($LASTEXITCODE -ne 0) { throw "icacls failed on $engineDir" }
-          python tests\atomic\run_atomics.py `
-            --platform windows `
-            --engine-bin "$env:GITHUB_WORKSPACE\target\release\rustinel.exe" `
-            --engine-dir "$env:GITHUB_WORKSPACE\rustinel-rules\tests\atomic\.engine" `
-            --rules-dir "$env:GITHUB_WORKSPACE\rustinel-rules" `
-            --pack auto `
-            --shard "${{ matrix.shard }}"
-        shell: pwsh
+          platform: windows
+          rules-dir: rustinel-rules
+          engine-bin: ${{ github.workspace }}\target\release\rustinel.exe
+          engine-dir: ${{ github.workspace }}\rustinel-rules\tests\atomic\.engine
+          pack: auto
+          shard: ${{ matrix.shard }}
 
       - name: Upload atomic report and logs
         if: always()
@@ -752,14 +718,16 @@ jobs:
 
   atomic-macos:
     name: Atomic (macOS)
-    # Run signed macOS atomics on main pushes and same-repo PRs, excluding
-    # forks and Dependabot PRs (neither has access to Apple signing secrets).
+    needs: atomic-matrix
+    # Run signed macOS atomics on main pushes, same-repo PRs, and explicit
+    # workflow_call compatibility runs; skip forks and Dependabot PRs.
     if: >-
       ${{
         !inputs.skip_atomics &&
         github.actor != 'dependabot[bot]' &&
         (
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'workflow_call' && inputs.run_macos_atomics) ||
           (
             github.event_name == 'pull_request' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
@@ -834,22 +802,11 @@ jobs:
         shell: bash
         run: sudo -E python3 tests/native_capture_contract.py --binary "$RUNNER_TEMP/Rustinel.app/Contents/MacOS/rustinel"
 
-      - name: Read shared atomic rules pin
-        id: rules-pin
-        shell: bash
-        run: |
-          ref="$(cat .github/atomic-rules-ref)"
-          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Expected a full commit SHA in .github/atomic-rules-ref" >&2
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
       - name: Check out pinned rules
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Karib0u/rustinel-rules
-          ref: ${{ steps.rules-pin.outputs.ref }}
+          ref: ${{ needs.atomic-matrix.outputs.rules_ref }}
           path: rustinel-rules
           persist-credentials: false
 
@@ -857,7 +814,7 @@ jobs:
         working-directory: rustinel-rules
         shell: bash
         env:
-          PINNED_REF: ${{ steps.rules-pin.outputs.ref }}
+          PINNED_REF: ${{ needs.atomic-matrix.outputs.rules_ref }}
         run: |
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$PINNED_REF" origin/main; then
@@ -865,39 +822,14 @@ jobs:
             exit 1
           fi
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Run shared atomic suite (macOS)
+        uses: ./rustinel-rules/.github/actions/run-atomic-suite
         with:
-          enable-cache: false
-
-      - name: Build pinned rules pack
-        working-directory: rustinel-rules
-        run: |
-          uv sync --frozen
-          # Validate a rules commit, not the enclosing engine release tag.
-          uv run python -c "import os, subprocess, sys; os.environ.pop('GITHUB_REF_TYPE', None); sys.exit(subprocess.call([sys.executable, 'tools/validate.py']))"
-          uv run python tools/build_packs.py
-
-      - name: Check atomic coverage metadata
-        working-directory: rustinel-rules
-        run: python tests/atomic/run_atomics.py --check-coverage --strict-essential
-
-      - name: Run atomic tests
-        working-directory: rustinel-rules
-        run: |
-          sudo -E python3 tests/atomic/run_atomics.py \
-            --platform macos \
-            --engine-bin "$RUNNER_TEMP/Rustinel.app/Contents/MacOS/rustinel" \
-            --engine-dir "$GITHUB_WORKSPACE/rustinel-rules/tests/atomic/.engine" \
-            --rules-dir "$GITHUB_WORKSPACE/rustinel-rules" \
-            --pack auto
-
-      - name: Prepare atomic logs for upload
-        if: always()
-        run: |
-          if [ -d rustinel-rules/tests/atomic/.engine/logs ]; then
-            sudo chown -R "$(id -u):$(id -g)" rustinel-rules/tests/atomic/.engine/logs
-          fi
+          platform: macos
+          rules-dir: rustinel-rules
+          engine-bin: ${{ runner.temp }}/Rustinel.app/Contents/MacOS/rustinel
+          engine-dir: ${{ github.workspace }}/rustinel-rules/tests/atomic/.engine
+          pack: auto
 
       - name: Upload atomic report and logs
         if: always()
