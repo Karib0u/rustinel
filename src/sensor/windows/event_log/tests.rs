@@ -160,6 +160,21 @@ fn checkpoint_replaces_atomically_and_survives_reopen() {
 }
 
 #[test]
+fn forward_bookmark_xml_round_trips_without_reverse_direction() {
+    let channel = "Microsoft-Windows-Windows Defender/Operational";
+    let xml = forward_bookmark_xml(channel, 608);
+    assert!(!xml.contains("Direction="));
+    assert_eq!(bookmark_record_id(&xml, channel).unwrap(), 608);
+
+    let wide = wide_string(&xml);
+    // SAFETY: `wide` is a NUL-terminated wide string that outlives the call.
+    let bookmark = OwnedEvtHandle(unsafe { EvtCreateBookmark(PCWSTR(wide.as_ptr())) }.unwrap());
+    let rendered = render_xml(bookmark.0, EvtRenderBookmark.0).unwrap();
+    assert!(!rendered.contains("backward"));
+    assert_eq!(bookmark_record_id(&rendered, channel).unwrap(), 608);
+}
+
+#[test]
 fn invalid_checkpoint_fails_startup_without_resetting_it() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("checkpoint.xml");

@@ -355,6 +355,16 @@ jobs:
     # Intel macOS remains optional because the hosted runner is legacy.
     continue-on-error: ${{ matrix.experimental || false }}
     steps:
+      - name: Pause Windows Update and Defender background tasks
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          Get-ScheduledTask -TaskPath '\Microsoft\Windows\Windows Defender\' -ErrorAction SilentlyContinue |
+            Disable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null
+          foreach ($svc in 'UsoSvc', 'wuauserv', 'BITS') {
+            Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
+          }
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -465,9 +475,42 @@ jobs:
         run: sudo -E python3 tests/native_capture_contract.py --binary "$RUSTINEL_ENGINE_BIN"
         shell: bash
 
-      - name: Exclude workspace from Defender (Windows, for EICAR)
+      - name: Prepare Defender and exclude workspace and temp dir (Windows)
         if: matrix.platform == 'windows'
-        run: Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:TEMP" -ErrorAction SilentlyContinue
+        run: |
+          $channel = 'Microsoft-Windows-Windows Defender/Operational'
+          Start-Service -Name WinDefend -ErrorAction SilentlyContinue
+          $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+          $before = (Get-WinEvent -LogName $channel -MaxEvents 1 -ErrorAction SilentlyContinue).RecordId
+          Write-Host "Defender version=$($status.AMProductVersion) engine=$($status.AMEngineVersion) service=$($status.AMServiceEnabled) before_record=$before"
+          for ($attempt = 1; $attempt -le 10; $attempt++) {
+            try {
+              Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:TEMP" -ErrorAction Stop
+              break
+            } catch {
+              Write-Host "Defender readiness attempt $attempt failed: $_"
+              Start-Sleep -Seconds 3
+            }
+          }
+          Start-Sleep -Seconds 2
+          $after = (Get-WinEvent -LogName $channel -MaxEvents 1 -ErrorAction SilentlyContinue).RecordId
+          Write-Host "Defender Operational channel after workspace exclusion: record=$after"
+          if ($after -eq $before) {
+            Write-Host "Defender Operational channel did not advance after Add-MpPreference; bouncing channel"
+            wevtutil gl "$channel"
+            Get-WinEvent -LogName $channel -MaxEvents 5 -ErrorAction SilentlyContinue |
+              Format-Table RecordId, Id, TimeCreated, ProviderName -AutoSize | Out-String | Write-Host
+            wevtutil sl "$channel" /e:false
+            Start-Sleep -Seconds 1
+            wevtutil sl "$channel" /e:true
+            Start-Sleep -Seconds 1
+            $probe = "C:\RustinelDefenderProbe-$PID"
+            Add-MpPreference -ExclusionPath $probe -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            Remove-MpPreference -ExclusionPath $probe -ErrorAction SilentlyContinue
+            $healed = (Get-WinEvent -LogName $channel -MaxEvents 1 -ErrorAction SilentlyContinue).RecordId
+            Write-Host "Defender Operational channel after bounce + probe: record=$healed"
+          }
         shell: pwsh
 
       - name: Run atomic tests (Linux)
@@ -838,17 +881,20 @@ jobs:
           fi
 
       - name: Check Nix PR credential
+        id: cred
         if: steps.pin.outputs.tag != ''
         env:
           NIX_PIN_PR_TOKEN: ${{ secrets.NIX_PIN_PR_TOKEN }}
         run: |
           if [[ -z "$NIX_PIN_PR_TOKEN" ]]; then
-            echo "::error::Set NIX_PIN_PR_TOKEN as described in CONTRIBUTING.md."
-            exit 1
+            echo "::warning::Skipping automatic Nix pin PR because NIX_PIN_PR_TOKEN is not set (see CONTRIBUTING.md)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Open or update Nix pin PR
-        if: steps.pin.outputs.tag != ''
+        if: steps.pin.outputs.tag != '' && steps.cred.outputs.ready == 'true'
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           token: ${{ secrets.NIX_PIN_PR_TOKEN }}
