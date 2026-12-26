@@ -336,6 +336,10 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    /// Above the kernel's highest PID, so `/proc` never has it. A small number
+    /// can belong to a process or thread of the test run.
+    const NO_SUCH_PID: u32 = u32::MAX - 1;
+
     fn event(kind: u32, pid: u32, target_id: u32, mode: u32) -> AgentAccessEvent {
         answered(kind, pid, target_id, mode, 0)
     }
@@ -381,9 +385,9 @@ mod tests {
         let clock = BootTimeConverter::capture();
         let start = Instant::now();
         for _ in 0..3 {
-            reporter.record(&event(ACCESS_BPF_MAP, 4242, 12, 0), clock, start);
+            reporter.record(&event(ACCESS_BPF_MAP, NO_SUCH_PID, 12, 0), clock, start);
         }
-        reporter.record(&event(ACCESS_BPF_PROG, 4242, 99, 0), clock, start);
+        reporter.record(&event(ACCESS_BPF_PROG, NO_SUCH_PID, 99, 0), clock, start);
         reporter.flush(start + Duration::from_millis(500));
         assert!(alerts.lock().unwrap().is_empty(), "still grouping");
 
@@ -397,7 +401,7 @@ mod tests {
             alert["edr.agent.access.targets"],
             serde_json::json!(["map PROCESS_RING (id 12)", "program (id 99)"])
         );
-        assert_eq!(alert["process.pid"], 4242);
+        assert_eq!(alert["process.pid"], NO_SUCH_PID);
         assert_eq!(alert["process.name"], "bpftool");
         assert_eq!(alert["event.severity"], 75);
     }
@@ -528,7 +532,7 @@ mod tests {
         let host = crate::state::HostState::default();
         let parent = std::process::id();
         host.processes.add(
-            u32::MAX - 1,
+            NO_SUCH_PID,
             77,
             String::new(),
             None,
@@ -544,7 +548,7 @@ mod tests {
             None,
             None,
         );
-        let mut access = event(ACCESS_PTRACE, u32::MAX - 1, 1, 0x12);
+        let mut access = event(ACCESS_PTRACE, NO_SUCH_PID, 1, 0x12);
         access.process_start_time = 77;
         let actor = actor(&host, &access);
         assert_eq!(actor.executable, None);
