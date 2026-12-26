@@ -563,6 +563,7 @@ mod tests {
             thread_name: "tokio-worker".into(),
             executable: Some("/usr/sbin/bpftool".into()),
             command_line: Some("bpftool prog show".into()),
+            parent_pid: Some(4100),
             parent_executable: Some("/usr/bin/sudo".into()),
             user: Some("root".into()),
             logon_id: Some("1000".into()),
@@ -600,10 +601,9 @@ mod tests {
             alert["edr.agent.access.ancestors"],
             serde_json::json!(["/usr/bin/sudo", "/usr/bin/zsh"])
         );
-        assert!(alert["rule.description"]
-            .as_str()
-            .unwrap()
-            .starts_with("bpftool (PID 4242, root, logged in as alice)"));
+        assert!(alert["rule.description"].as_str().unwrap().starts_with(
+            "bpftool (PID 4242, root, logged in as alice), started by sudo (PID 4100), asked"
+        ));
     }
 
     #[test]

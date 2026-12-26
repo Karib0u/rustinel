@@ -190,13 +190,19 @@ impl EcsAlert {
             .as_deref()
             .and_then(basename)
             .unwrap_or_else(|| actor.thread_name.clone());
-        let who = match (&actor.logon_user, &actor.user) {
+        let mut who = match (&actor.logon_user, &actor.user) {
             (Some(login), Some(user)) if login != user => {
                 format!("{name} (PID {}, {user}, logged in as {login})", actor.pid)
             }
             (_, Some(user)) => format!("{name} (PID {}, {user})", actor.pid),
             _ => format!("{name} (PID {})", actor.pid),
         };
+        if let Some(pid) = actor.parent_pid {
+            match actor.parent_executable.as_deref().and_then(basename) {
+                Some(parent) => who.push_str(&format!(", started by {parent} (PID {pid}),")),
+                None => who.push_str(&format!(", started by PID {pid},")),
+            }
+        }
         let description = if access.kind == "ptrace_access" {
             format!(
                 "{who} asked for ptrace access to the agent ({}): it can read and \
