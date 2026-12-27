@@ -17,12 +17,11 @@ Fields a platform never fills are listed in [Field availability](field-availabil
 | `field[any]` / `field[all]` ([SEP #212](https://github.com/SigmaHQ/sigma-specification/issues/212)) | Yes |
 | `%placeholder%` expansion with `expand` | Yes |
 | `sigma-version` aware evaluation ([SEP #213](https://github.com/SigmaHQ/sigma-specification/issues/213)) | Yes |
-| Correlation rules (`event_count`, `value_count`, `temporal`, ...) | Yes, windows use event time |
+| Correlation rules (`event_count`, `value_count`, `temporal`, ...) | Yes, windows use event time; referenced rules stay silent unless `generate: true` |
 | Filter rules | Yes |
 
 Rules are loaded recursively from `scanner.sigma_rules_path` and from every directory in `scanner.sigma_local_rules_paths`.
 A correlation or filter can reference a rule in another file.
-Following the Sigma specification, a detection rule referenced only by correlations with `generate: false` (the default) feeds those correlations without emitting standalone alerts; set `generate: true` on a correlation rule to keep standalone alerts for its referenced rules.
 A filter must name its target rules by id, name, or title under `filter.rules`.
 A filter with `rules: any`, an empty list, or no `rules` key is not loaded, because it would suppress matches for every rule in the tree; `rustinel doctor` reports it under `sigma_rules_unsupported`, and `rustinel sigma doctor` as `untargeted_filter`.
 Each loaded filter is logged with its targets.
