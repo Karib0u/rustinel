@@ -140,7 +140,8 @@ Fields each platform never fills are listed in [Field availability](field-availa
   `gdb`, `strace`, crash handlers and profilers do what an injector does, so rules need to exclude them by `SourceImage`.
   Repeats of the same access are reported once a minute, because `strace` reads its target's memory on nearly every system call.
 - **Some process access is not reported.**
-  The kernel refuses a caller without the right user or capabilities before the hook runs, so those attempts leave no event.
+  Opening `/proc/<pid>/mem` without the file permission fails before the access check and leaves no event.
+  On a kernel without a symbol for `__ptrace_may_access`, refused `ptrace` attaches leave none either, and `doctor` reports `process_access` as degraded.
   Read-level access, such as `/proc/<pid>/maps`, is not reported either.
   What a tracer does after it attached, such as writing registers, is not reported separately.
   The agent's own accesses are left out.

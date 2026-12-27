@@ -354,3 +354,56 @@ async fn live_access_to_the_agent_raises_alerts() {
         "the agent's own lookups raised an alert"
     );
 }
+
+/// `nobody` may not attach to the sensor, which runs as root. The kernel says
+/// so before it asks a security module, and the attempt still raises an alert.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires root, tracefs, kernel BTF, and a built eBPF object"]
+async fn live_refused_access_to_the_agent_raises_an_alert() {
+    let Started {
+        sensor,
+        alerts,
+        events: _events,
+    } = start();
+    let agent = std::process::id() as libc::pid_t;
+    // SAFETY: the child only makes raw system calls and exits.
+    let child = unsafe { libc::fork() };
+    assert!(child >= 0, "fork: {}", io::Error::last_os_error());
+    if child == 0 {
+        // SAFETY: plain system calls; `_exit` runs no destructors.
+        unsafe {
+            if libc::setresuid(65534, 65534, 65534) != 0 {
+                libc::_exit(1);
+            }
+            let attached = libc::ptrace(libc::PTRACE_SEIZE, agent, 0, 0) == 0;
+            libc::_exit(if attached { 2 } else { 0 });
+        }
+    }
+    let mut status = 0;
+    // SAFETY: `child` is this process's child and `status` a valid pointer.
+    assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+    assert_eq!(status, 0, "the attach was allowed, or setup failed");
+
+    let alert = || {
+        let alerts = alerts.lock().unwrap();
+        alerts
+            .iter()
+            .find(|alert| alert["process.pid"] == child)
+            .cloned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while alert().is_none() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    sensor.shutdown();
+    let alert = alert().expect("no alert for the refused attach");
+    assert_eq!(alert["rule.name"], "agent::tamper::ptrace_access");
+    assert_eq!(alert["event.outcome"], "failure", "{alert:#}");
+    assert_eq!(alert["edr.agent.access.attempts"], 1, "{alert:#}");
+    assert_eq!(alert["edr.agent.access.allowed"], 0, "{alert:#}");
+    assert_eq!(
+        alert["edr.agent.access.operations"],
+        serde_json::json!(["ptrace_seize"])
+    );
+    assert_eq!(alert["user.id"], "65534", "{alert:#}");
+}

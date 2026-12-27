@@ -49,6 +49,8 @@ run linux_links live_links_name_their_target_and_unnamed_files_are_creates
 run linux_links live_links_report_the_paths_the_kernel_found
 run linux_links live_renamed_symbolic_links_keep_their_target
 run linux_process_access live_process_access_names_the_operation_once
+run linux_process_access live_refused_process_access_is_reported_once
+run linux_ebpf_hardening live_refused_access_to_the_agent_raises_an_alert
 
 # A tmpfs over /sys/kernel/btf in a private mount namespace hides kernel BTF
 # from the test only; the host and later steps keep seeing it.

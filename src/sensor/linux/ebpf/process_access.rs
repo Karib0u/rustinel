@@ -14,8 +14,8 @@ use super::super::process_access_abi::{
     METHOD_PTRACE_TRACEME, SIZE_UNKNOWN,
 };
 use super::{
-    attach_answered_kprobe, attach_kprobe, attach_optional_tracepoint, linux_user_id,
-    process_start_key, try_attach_kprobe, LoadedEbpf,
+    attach_answered_kprobe, attach_kprobe, attach_optional_tracepoint, attach_refused_access,
+    linux_user_id, process_start_key, try_attach_kprobe, LoadedEbpf,
 };
 use crate::models::{ProcessAccessFields, ProcessAccessOutcome};
 use crate::sensor::{
@@ -41,6 +41,7 @@ pub(super) fn attach(bpf: &mut LoadedEbpf) -> Result<()> {
     ] {
         attach_answered_kprobe(bpf, program, function, function);
     }
+    attach_refused_access(bpf);
     Ok(())
 }
 

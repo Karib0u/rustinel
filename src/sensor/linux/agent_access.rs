@@ -12,8 +12,8 @@
 //! the kernel, so it depends neither on a Sigma rule nor on the event queue.
 //!
 //! The agent's own requests are not reported. Neither are attempts the kernel
-//! turns down before it looks the object up or reaches the LSM hook, such as a
-//! ptrace attach by an unprivileged user that does not own the agent.
+//! turns down before the probes see them, such as opening `/proc/<pid>/mem`
+//! without the file permission.
 //!
 //! One process can open dozens of objects in a burst, as `bpftool prog show`
 //! does, so attempts are grouped per process and kind for a second.

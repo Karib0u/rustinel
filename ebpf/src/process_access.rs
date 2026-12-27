@@ -29,9 +29,9 @@
 //! the note of an open that failed before the check, which a later read of
 //! `/proc/<pid>/stack` by the same thread would otherwise pick up.
 //!
-//! The kernel compares user IDs and capabilities before it calls the hook, so
-//! an attempt it refuses on those grounds is not seen here. It skips the hook
-//! when a thread group inspects itself, and so do these probes.
+//! The kernel compares user IDs and capabilities before it calls the hook. An
+//! attempt it refuses on those grounds is reported by `refused_access.rs`. It
+//! skips the hook when a thread group inspects itself, and so do these probes.
 //!
 //! The agent is a target like any other. Userspace raises an alert for it, so
 //! for the agent every attempt is sent, repeated or not named by any hook.
@@ -295,6 +295,7 @@ unsafe fn try_access(ctx: &ProbeContext) -> Option<u32> {
     if mode & PTRACE_MODE_ATTACH == 0 {
         return None;
     }
+    crate::refused_access::forget_check();
     let task: u64 = ctx.arg(0)?;
     let target = thread_group(task)?;
     remember(Pending {
@@ -343,6 +344,16 @@ unsafe fn try_answered(ctx: &RetProbeContext) -> Option<u32> {
     } else {
         submit(pending.other, pending.other_start, pending.note, ret)
     }
+}
+
+/// Report an access to `task` that the kernel refused with `ret` before it
+/// called the hook.
+#[inline(always)]
+pub unsafe fn submit_refused(task: u64, mode: u32, ret: i32) -> Option<u32> {
+    let (agent, _, _) = other_than_agent()?;
+    let target = thread_group(task)?;
+    let note = take_note(mode, target == agent)?;
+    submit(target, process_start_time(target, task), note, ret)
 }
 
 /// Report what the current process did to `target`.

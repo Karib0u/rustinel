@@ -1883,6 +1883,33 @@ fn attach_agent_access(bpf: &mut LoadedEbpf) -> super::agent_access::AgentObject
     objects
 }
 
+/// Attach the probes that report access the kernel refuses before it calls the
+/// security hook; see `ebpf/src/refused_access.rs`.
+fn attach_refused_access(bpf: &mut LoadedEbpf) {
+    let (exit, function) = ("handle_ptrace_check_exit", "__ptrace_may_access");
+    let (exit, function) = match try_attach_kprobe(bpf, exit, function) {
+        Ok(()) => (exit, function),
+        Err(error) => {
+            // The function is `static`, so a kernel can lack its symbol.
+            let reason = format!("{error:#}; refused ptrace attaches are not reported");
+            record_unavailable_hook(bpf.counters(), exit, &reason);
+            warn!(program = exit, function, %reason, "eBPF hook failed to attach");
+            let (exit, function) = ("handle_ptrace_check_bool_exit", "ptrace_may_access");
+            if let Err(error) = try_attach_kprobe(bpf, exit, function) {
+                let reason = format!("{error:#}; refused access is not reported");
+                record_unavailable_hook(bpf.counters(), exit, &reason);
+                warn!(program = exit, function, %reason, "eBPF hook failed to attach");
+                return;
+            }
+            (exit, function)
+        }
+    };
+    for feature in features_for_program(exit) {
+        bpf.counters().record_hook(feature, exit, true, None);
+    }
+    let _ = attach_kprobe(bpf, "handle_ptrace_check", function);
+}
+
 fn attach_file_identity(
     bpf: &mut LoadedEbpf,
     layout: &super::task_btf::FileIdentityLayout,
@@ -1932,9 +1959,11 @@ fn record_unavailable_hook(counters: &LinuxEbpfCounters, program: &str, reason: 
 fn features_for_program(program: &str) -> &'static [&'static str] {
     match program {
         "handle_bpf_request" | "handle_bpf_request_exit" => &["agent_bpf_access"],
-        "handle_ptrace_access" | "handle_ptrace_access_exit" => {
-            &["agent_ptrace_access", "process_access"]
-        }
+        "handle_ptrace_access"
+        | "handle_ptrace_access_exit"
+        | "handle_ptrace_check"
+        | "handle_ptrace_check_exit"
+        | "handle_ptrace_check_bool_exit" => &["agent_ptrace_access", "process_access"],
         "handle_ptrace_request"
         | "handle_process_vm_readv"
         | "handle_process_vm_writev"

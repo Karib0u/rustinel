@@ -46,7 +46,7 @@ The Linux collector routes attach-level access checks to Sigma `product: linux`,
 | Field | Meaning |
 | --- | --- |
 | `DesiredAccess` | The operation: `ptrace_attach`, `ptrace_seize`, `process_vm_readv`, `process_vm_writev`, `pidfd_getfd`, `ptrace_traceme`, or `proc_mem_read` and `proc_mem_write` for opening `/proc/<pid>/mem`. |
-| `AccessOutcome`, `ReturnCode` | The answer of the kernel's security modules: `success` and `0`, or `failure` and the error number, such as `1` for `EPERM`. |
+| `AccessOutcome`, `ReturnCode` | The kernel's answer: `success` and `0`, or `failure` and the error number, such as `1` for `EPERM`. |
 | `SourceUser` | The effective user at the time of the access. |
 
 Alerts for `process_vm_readv` and `process_vm_writev` also carry `TargetAddress`, `RequestedBytes` and `RegionCount` under `edr.process.access`.
@@ -124,8 +124,8 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `network_connection` | `3 / rawsocket` | `socket syscall tracepoints` | `SourcePort` | socket creation does not bind the local endpoint |
 | `sysmon` | linux | `network_connection` | `3 / udpsend` | `udp_sendmsg or udpv6_sendmsg fexit with runtime BTF` | `SourceIp` | the UDP hook captures the remote tuple |
 | `sysmon` | linux | `network_connection` | `3 / udpsend` | `udp_sendmsg or udpv6_sendmsg fexit with runtime BTF` | `SourcePort` | the UDP hook captures the remote tuple |
-| `sysmon` | linux | `process_access` | `10 / access` | `security_ptrace_access_check in attach mode, and security_ptrace_traceme` | `CallTrace` | the hook does not collect a call stack |
-| `sysmon` | linux | `process_access` | `10 / access` | `security_ptrace_access_check in attach mode, and security_ptrace_traceme` | `GrantedAccess` | Linux has no access mask; `DesiredAccess` names the operation |
+| `sysmon` | linux | `process_access` | `10 / access` | `__ptrace_may_access and security_ptrace_access_check in attach mode, and security_ptrace_traceme` | `CallTrace` | the hook does not collect a call stack |
+| `sysmon` | linux | `process_access` | `10 / access` | `__ptrace_may_access and security_ptrace_access_check in attach mode, and security_ptrace_traceme` | `GrantedAccess` | Linux has no access mask; `DesiredAccess` names the operation |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `Company` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `Description` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `FileVersion` | PE version resources are Windows-only |

@@ -2230,7 +2230,7 @@ const LINUX_DRIVER_LOAD: &[FieldContract] = &[
 ];
 
 const LINUX_ACCESS_SOURCE: &str =
-    "security_ptrace_access_check in attach mode, and security_ptrace_traceme";
+    "__ptrace_may_access and security_ptrace_access_check in attach mode, and security_ptrace_traceme";
 const ACCESS_CACHED: &str = "the process identity is still present in the process cache";
 const LINUX_PROCESS_ACCESS: &[FieldContract] = &[
     always("SourceProcessId", Some(UNRELEASED)),

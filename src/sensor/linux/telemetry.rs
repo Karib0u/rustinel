@@ -408,6 +408,11 @@ mod tests {
                 feature,
                 &["handle_ptrace_access"],
             )));
+            // Those for refused access do not stand in for them.
+            assert!(!linux_feature_is_active(&linux_feature(
+                feature,
+                &["handle_ptrace_check_exit", "handle_ptrace_check"],
+            )));
         }
     }
 
