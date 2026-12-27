@@ -2229,6 +2229,43 @@ const LINUX_DRIVER_LOAD: &[FieldContract] = &[
     never("SignatureStatus", Some(UNRELEASED), MODULE_NOT_RESOLVED),
 ];
 
+const LINUX_ACCESS_SOURCE: &str =
+    "security_ptrace_access_check in attach mode, and security_ptrace_traceme";
+const ACCESS_CACHED: &str = "the process identity is still present in the process cache";
+const LINUX_PROCESS_ACCESS: &[FieldContract] = &[
+    always("SourceProcessId", Some(UNRELEASED)),
+    always("TargetProcessId", Some(UNRELEASED)),
+    always("ReturnCode", Some(UNRELEASED)),
+    always("AccessOutcome", Some(UNRELEASED)),
+    conditional(
+        "DesiredAccess",
+        Some(UNRELEASED),
+        "the operation has a hook of its own; a 32-bit system call on x86-64 has none",
+    ),
+    conditional("SourceImage", Some(UNRELEASED), ACCESS_CACHED),
+    conditional("TargetImage", Some(UNRELEASED), ACCESS_CACHED),
+    conditional(
+        "SourceUser",
+        Some(UNRELEASED),
+        "runtime BTF resolves effective credentials, or the process cache has a user",
+    ),
+    conditional(
+        "TargetUser",
+        Some(UNRELEASED),
+        "the process cache has a user for the target; it is the one the target started with",
+    ),
+    never(
+        "GrantedAccess",
+        Some(UNRELEASED),
+        "Linux has no access mask; `DesiredAccess` names the operation",
+    ),
+    never(
+        "CallTrace",
+        Some(UNRELEASED),
+        "the hook does not collect a call stack",
+    ),
+];
+
 const AUTH_PROGRAM: &str = "journald recorded `SYSLOG_IDENTIFIER` or `_COMM`";
 const AUTH_IMAGE: &str =
     "journald read `/proc/<pid>/exe` before the sender exited; it does so on receipt";
@@ -4022,6 +4059,15 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         "ebpf",
         LINUX_MODULE_SOURCE,
         LINUX_DRIVER_LOAD
+    ),
+    contract!(
+        Linux,
+        "process_access",
+        Some(10),
+        Access,
+        "ebpf",
+        LINUX_ACCESS_SOURCE,
+        LINUX_PROCESS_ACCESS
     ),
     auth_contract!(Other, Other, AUTH_OTHER),
     auth_contract!(Other, Sshd, AUTH_OTHER),

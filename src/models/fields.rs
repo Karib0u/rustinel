@@ -226,6 +226,15 @@ pub struct ProcessAccessFields {
     pub return_code: Option<String>,
     #[serde(default)]
     pub access_outcome: ProcessAccessOutcome,
+    /// Where in the target the caller asked to read or write, for the first
+    /// `process_vm_*` call of a kind on Linux. Alert context, not Sigma fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_address: Option<String>,
+    /// Bytes requested in all regions; absent when that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

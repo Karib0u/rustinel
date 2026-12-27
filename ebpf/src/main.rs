@@ -40,7 +40,8 @@
 //! | `handle_dns_recvmmsg*`| `sys_enter/exit_recvmmsg`    | emit DNS response |
 //! | `handle_dns_read`     | `fexit/ksys_read`            | emit DNS response |
 //! | `handle_bpf_request`  | `kprobe/security_bpf`        | agent access   |
-//! | `handle_ptrace_access`| `kprobe/security_ptrace_access_check` | agent access |
+//! | `handle_ptrace_access`| `kprobe/security_ptrace_access_check` | process access, emit Event 10 |
+//! | `handle_ptrace_request`, `handle_process_vm_*`, `handle_pidfd_getfd`, `handle_proc_mem_open` | see `process_access.rs` | name the access |
 //! | `handle_module_*`     | `module/module_load`, kprobes | emit Event 6 |
 //!
 //! Requirements: Linux 5.8+; runtime BTF enables task identity fields.
@@ -59,14 +60,15 @@ pub mod file;
 pub mod module_load;
 pub mod network;
 pub mod process;
+pub mod process_access;
 pub mod socket_tuple;
 pub mod task_identity;
 pub mod telemetry;
 
 // The ABI shared with the userspace loader lives in `rustinel-ebpf-common`.
 pub use rustinel_ebpf_common::{
-    agent_access_abi, exec_file_abi, file_identity_abi, module_load_abi, socket_tuple_abi,
-    task_identity_abi,
+    agent_access_abi, exec_file_abi, file_identity_abi, module_load_abi, process_access_abi,
+    socket_tuple_abi, task_identity_abi,
 };
 
 /// Explicit eBPF ELF license string passed to the Linux kernel verifier.
@@ -85,7 +87,7 @@ pub static _license: [u8; 13] = *b"Dual MIT/GPL\0";
 /// program. Keep it in sync with `LINUX_EBPF_ABI_VERSION` in the loader.
 #[used]
 #[no_mangle]
-pub static RUSTINEL_ABI_VERSION: u32 = 15;
+pub static RUSTINEL_ABI_VERSION: u32 = 16;
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
