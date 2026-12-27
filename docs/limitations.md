@@ -149,6 +149,18 @@ Fields each platform never fills are listed in [Field availability](field-availa
   Without it, file events keep syscall paths and success checks, but inode and device identity are unavailable and `doctor` reports `file_identity` unavailable.
 - **File events whose path cannot be rebuilt are dropped** and counted as `unresolved_file_events`.
   `..` is collapsed as text without following symlinks.
+- **A new link is a file creation**, so `file_event` rules match it.
+  `systemctl enable` creates links in the folders that systemd persistence rules watch; use `LinkType` and `LinkTarget` to tell them apart.
+  Hard links report the real path of both names, and symbolic links the real path of the link; the target of a symbolic link is the text stored in it, made absolute.
+  Without BTF or `CONFIG_SECURITY_PATH`, or when a path is too deep or long to resolve in the kernel, the names given to the system call are used instead.
+  `LinkTarget` is absent when the target is longer than 511 bytes, cannot be resolved, or would only name an open file through `/proc`.
+  Links are not scanned again, because their content is not new.
+- **Renaming a symbolic link reports `LinkType`, and `LinkTarget` if Rustinel saw the link being made.**
+  `ln -sf` over an existing file does this: it makes the link under a temporary name, then renames it.
+  The last 4,096 links are remembered; a restart forgets them.
+  Without BTF, a renamed link has neither field.
+- **Giving a name to an unnamed `O_TMPFILE` file is a file creation without link fields**, and the file is scanned.
+  Without BTF or `CONFIG_SECURITY_PATH` it cannot be told from a hard link, so it is reported as one and not scanned.
 - **Silent: stale directory descriptors.**
   Paths relative to a directory descriptor opened before Rustinel started, duplicated, inherited, or opened without `O_DIRECTORY` are resolved via `/proc` shortly after; if the descriptor was reused by then, the path can be wrong.
 

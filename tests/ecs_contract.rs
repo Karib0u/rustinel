@@ -337,6 +337,8 @@ fn ecs_category_coverage_maps_event_contract_fields() {
                 11,
                 64,
                 EventFields::FileEvent(FileEventFields {
+                    link_type: None,
+                    link_target: None,
                     source_filename: None,
                     target_filename: Some(r"C:\Temp\payload.dll".to_string()),
                     process_id: Some("111".to_string()),

@@ -177,6 +177,8 @@ fn file_at(target: &str) -> CanonicalEvent {
         Platform::Windows,
         EventCategory::File,
         EventFields::FileEvent(FileEventFields {
+            link_type: None,
+            link_target: None,
             source_filename: None,
             target_filename: Some(target.to_string()),
             process_id: None,

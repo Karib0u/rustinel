@@ -22,6 +22,10 @@
 //! | `handle_unlink*_exit` | `sys_exit_unlink/unlinkat`  | emit Event 23 |
 //! | `handle_rename*`      | `sys_enter_rename/renameat/renameat2` | queue rename |
 //! | `handle_rename*_exit` | `sys_exit_rename/renameat/renameat2` | emit rename |
+//! | `handle_link*`        | `sys_enter_link/linkat`               | queue hard link |
+//! | `handle_link*_exit`   | `sys_exit_link/linkat`                | emit hard link |
+//! | `handle_symlink*`     | `sys_enter_symlink/symlinkat`         | queue symbolic link |
+//! | `handle_symlink*_exit`| `sys_exit_symlink/symlinkat`          | emit symbolic link |
 //! | `handle_mkdir*`       | `sys_enter_mkdir/mkdirat` | queue directory create |
 //! | `handle_mkdir*_exit`  | `sys_exit_mkdir/mkdirat` | emit directory create |
 //! | `handle_rmdir`        | `syscalls/sys_enter_rmdir`  | queue directory delete |
@@ -81,7 +85,7 @@ pub static _license: [u8; 13] = *b"Dual MIT/GPL\0";
 /// program. Keep it in sync with `LINUX_EBPF_ABI_VERSION` in the loader.
 #[used]
 #[no_mangle]
-pub static RUSTINEL_ABI_VERSION: u32 = 14;
+pub static RUSTINEL_ABI_VERSION: u32 = 15;
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {

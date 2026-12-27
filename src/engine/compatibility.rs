@@ -1697,7 +1697,7 @@ fn potential_fidelity(platform: Platform, logsource: &LogSourceKey, field: &str)
     if matches!(
         category,
         "file_event" | "file_create" | "file_delete" | "file_rename"
-    ) && matches!(field, "TargetFilename" | "SourceFilename")
+    ) && matches!(field, "TargetFilename" | "SourceFilename" | "LinkTarget")
     {
         values.insert(Fidelity::Derived);
     }

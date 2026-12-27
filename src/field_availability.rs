@@ -2144,6 +2144,16 @@ const LINUX_FILE: &[FieldContract] = &[
         "the action is rename and the old path can be resolved",
     ),
     conditional(
+        "LinkType",
+        Some(UNRELEASED),
+        "the created file is a link (`hard` or `symbolic`), or the renamed file is a symbolic link",
+    ),
+    conditional(
+        "LinkTarget",
+        Some(UNRELEASED),
+        "the created file is a link whose path is complete and could be resolved, or the renamed file is a symbolic link Rustinel saw being created",
+    ),
+    conditional(
         "Image",
         SINCE_BASELINE,
         "the process identity is still present in the process cache",
