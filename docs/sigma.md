@@ -17,7 +17,7 @@ Fields a platform never fills are listed in [Field availability](field-availabil
 | `field[any]` / `field[all]` ([SEP #212](https://github.com/SigmaHQ/sigma-specification/issues/212)) | Yes |
 | `%placeholder%` expansion with `expand` | Yes |
 | `sigma-version` aware evaluation ([SEP #213](https://github.com/SigmaHQ/sigma-specification/issues/213)) | Yes |
-| Correlation rules (`event_count`, `value_count`, `temporal`, ...) | Yes, windows use event time |
+| Correlation rules (`event_count`, `value_count`, `temporal`, ...) | Yes, windows use event time; referenced rules stay silent unless `generate: true` |
 | Filter rules | Yes |
 
 Rules are loaded recursively from `scanner.sigma_rules_path` and from every directory in `scanner.sigma_local_rules_paths`.
