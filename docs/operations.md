@@ -78,6 +78,11 @@ The service definitions are:
 - **macOS:** `/Library/LaunchDaemons/com.rustinel.agent.plist`.
 - **Windows:** the `Rustinel` service in the Service Control Manager.
 
+On Linux, systemd restarts the service after five seconds whenever it ends, also when someone kills it.
+Only `systemctl stop` or `rustinel service stop` keeps it stopped.
+The unit also lowers the chance that the agent is killed when memory runs out, keeps it out of swap, and turns off core dumps.
+To apply this to an existing service, run `rustinel service install` and `rustinel service restart`; `install` replaces the unit file, so keep your own changes in a drop-in (`systemctl edit rustinel`).
+
 Windows recovery restarts the service after five seconds on crashes and non-crash error stops, with three restart actions and a failure-count reset period of 24 hours.
 Run `rustinel service install` to apply these settings to an existing service, then inspect them with `sc.exe qfailure Rustinel` and `sc.exe qfailureflag Rustinel`.
 

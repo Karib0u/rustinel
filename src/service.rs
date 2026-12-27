@@ -157,11 +157,15 @@ After=network.target time-sync.target\n\
 Type=simple\n\
 ExecStart={} run --config {} --no-console\n\
 WorkingDirectory={}\n\
-Restart=on-failure\n\
+Restart=always\n\
 RestartSec=5s\n\
 KillSignal=SIGINT\n\
 TimeoutStopSec=30s\n\
 User=root\n\
+OOMScoreAdjust=-900\n\
+ManagedOOMPreference=omit\n\
+MemorySwapMax=0\n\
+LimitCORE=0\n\
 AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_RESOURCE CAP_KILL CAP_SYS_PTRACE CAP_DAC_READ_SEARCH\n\
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_RESOURCE CAP_KILL CAP_SYS_PTRACE CAP_DAC_READ_SEARCH\n\
 NoNewPrivileges=true\n\
@@ -492,6 +496,20 @@ mod tests {
 
         assert_eq!(result, ServiceCommandResult::Status(ServiceStatus::Unknown));
         assert_eq!(backend.calls(), ["status"]);
+    }
+
+    /// Release archives ship `rustinel.service` for manual installs.
+    #[test]
+    fn shipped_systemd_unit_matches_the_managed_one() {
+        fn directives(unit: &str) -> Vec<&str> {
+            unit.lines()
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .collect()
+        }
+        let paths = ManagedServicePaths::for_platform(InstallPlatform::Linux);
+        let managed = SystemdDefinition::managed(&paths);
+        let shipped = include_str!("../rustinel.service");
+        assert_eq!(directives(shipped), directives(&managed.contents));
     }
 
     #[test]

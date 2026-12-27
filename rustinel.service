@@ -1,5 +1,5 @@
 [Unit]
-Description=Rustinel eBPF Sentinel
+Description=Rustinel endpoint detection agent
 Documentation=https://github.com/Karib0u/rustinel
 After=network.target time-sync.target
 
@@ -7,11 +7,21 @@ After=network.target time-sync.target
 Type=simple
 ExecStart=/opt/rustinel/rustinel run --config /etc/rustinel/config.toml --no-console
 WorkingDirectory=/opt/rustinel
-Restart=on-failure
+# A plain kill ends in a clean exit, which on-failure would not restart.
+# `systemctl stop` still stops the service.
+Restart=always
 RestartSec=5s
 KillSignal=SIGINT
 TimeoutStopSec=30s
 User=root
+
+# Keep running when memory is short, including when a user causes it.
+# The first covers the kernel, the second systemd-oomd.
+OOMScoreAdjust=-900
+ManagedOOMPreference=omit
+MemorySwapMax=0
+# A core dump would hold rules, events, and command lines.
+LimitCORE=0
 
 # Allow eBPF program loading and network observability without full root.
 # CAP_BPF loads and attaches eBPF programs.
