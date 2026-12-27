@@ -15,6 +15,7 @@ pub mod exec_file_abi;
 pub mod file_identity_abi;
 pub mod module_load_abi;
 pub mod process_access_abi;
+pub mod self_injection_abi;
 pub mod socket_tuple_abi;
 pub mod task_identity_abi;
 

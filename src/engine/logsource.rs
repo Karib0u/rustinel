@@ -230,6 +230,7 @@ impl Engine {
             category,
             "process_creation"
                 | "process_access"
+                | "process_tampering"
                 | "network_connection"
                 | "file_event"
                 | "file_create"
@@ -300,6 +301,7 @@ impl Engine {
                 LogSourceKey::from_parts(Some("linux"), Some(SYSMON_VIEW), Some("dns_query")),
                 LogSourceKey::from_parts(Some("linux"), Some(SYSMON_VIEW), Some("driver_load")),
                 LogSourceKey::from_parts(Some("linux"), None, Some("process_access")),
+                LogSourceKey::from_parts(Some("linux"), None, Some("process_tampering")),
                 LogSourceKey::from_parts(Some("linux"), Some("auth"), None),
                 LogSourceKey::from_parts(Some("linux"), Some("sshd"), None),
                 LogSourceKey::from_parts(Some("linux"), Some("sudo"), None),
@@ -612,6 +614,13 @@ impl Engine {
                     Some(platform_product(platform)),
                     None,
                     Some("process_access"),
+                ));
+            }
+            EventCategory::ProcessTampering => {
+                aliases.push(LogSourceKey::from_parts(
+                    Some(platform_product(platform)),
+                    None,
+                    Some("process_tampering"),
                 ));
             }
             EventCategory::Process => {

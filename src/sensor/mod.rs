@@ -42,9 +42,9 @@ use tokio::sync::mpsc::Sender;
 use crate::models::{
     ApplicationEventFields, AuthLogFields, DnsQueryFields, EventCategory, EventFields,
     FileEventFields, ImageLoadFields, NetworkConnectionFields, PowerShellClassicStartFields,
-    PowerShellModuleFields, PowerShellScriptFields, ProcessAccessFields, RegistryEventFields,
-    RemoteThreadFields, SecurityAuditFields, ServiceCreationFields, TaskCreationFields,
-    WmiEventFields,
+    PowerShellModuleFields, PowerShellScriptFields, ProcessAccessFields, ProcessTamperingFields,
+    RegistryEventFields, RemoteThreadFields, SecurityAuditFields, ServiceCreationFields,
+    TaskCreationFields, WmiEventFields,
 };
 
 /// Cross-platform sensor interface.
@@ -136,6 +136,7 @@ impl Default for SensorEventRouter {
 pub enum RawPayload {
     Process(RawProcessEvent),
     ProcessAccess(RawProcessAccess),
+    ProcessTampering(ProcessTamperingFields),
     Network(NetworkConnectionFields),
     File(FileEventFields),
     Dns(DnsQueryFields),
@@ -169,6 +170,7 @@ impl RawPayload {
         match self {
             Self::Process(_) => EventCategory::Process,
             Self::ProcessAccess(_) => EventCategory::ProcessAccess,
+            Self::ProcessTampering(_) => EventCategory::ProcessTampering,
             Self::Network(_) => EventCategory::Network,
             Self::File(_) => EventCategory::File,
             Self::Dns(_) => EventCategory::Dns,
@@ -195,6 +197,7 @@ impl RawPayload {
         match self {
             Self::Process(fields) => EventFields::ProcessCreation(fields.compatibility_fields()),
             Self::ProcessAccess(access) => EventFields::ProcessAccess(access.fields),
+            Self::ProcessTampering(fields) => EventFields::ProcessTampering(fields),
             Self::Network(fields) => EventFields::NetworkConnection(fields),
             Self::File(fields) => EventFields::FileEvent(fields),
             Self::Dns(fields) => EventFields::DnsQuery(fields),
@@ -224,6 +227,7 @@ impl TryFrom<EventFields> for RawPayload {
                 fields,
                 target_start_key: None,
             })),
+            EventFields::ProcessTampering(fields) => Ok(Self::ProcessTampering(fields)),
             EventFields::NetworkConnection(fields) => Ok(Self::Network(fields)),
             EventFields::FileEvent(fields) => Ok(Self::File(fields)),
             EventFields::DnsQuery(fields) => Ok(Self::Dns(fields)),

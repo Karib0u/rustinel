@@ -543,6 +543,15 @@ impl NormalizedEvent {
                 Field::AccessOutcome => Some(Value::String(f.access_outcome.as_str())),
                 _ => None,
             },
+            EventFields::ProcessTampering(f) => match key {
+                Field::ProcessId => f.process_id.as_deref().map(Value::String),
+                Field::ProcessImage => f.image.as_deref().map(Value::String),
+                Field::User => f.user.as_deref().map(Value::String),
+                Field::MemoryType => f.memory.memory_type.as_deref().map(Value::String),
+                Field::MemoryProtection => f.memory.memory_protection.as_deref().map(Value::String),
+                Field::Operation => f.memory.operation.as_deref().map(Value::String),
+                _ => None,
+            },
             EventFields::ProcessCreation(f) => match key {
                 Field::Signed => f
                     .exec
@@ -891,6 +900,10 @@ impl NormalizedEvent {
 pub enum EventCategory {
     Process,
     ProcessAccess,
+    /// A process changing its own memory. Carries [`ProcessTamperingFields`].
+    ///
+    /// [`ProcessTamperingFields`]: super::ProcessTamperingFields
+    ProcessTampering,
     Network,
     File,
     Registry,
@@ -916,7 +929,7 @@ pub enum EventCategory {
 
 impl EventCategory {
     /// Every category, for tables that must cover each one.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Process,
         Self::Network,
         Self::File,
@@ -936,6 +949,7 @@ impl EventCategory {
         Self::Application,
         Self::AuthLog,
         Self::ProcessAccess,
+        Self::ProcessTampering,
     ];
 }
 

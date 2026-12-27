@@ -155,6 +155,7 @@ pub fn extract(event: &NormalizedEvent) -> Observables<'_> {
             push_ip(&mut out, f.get("SourceIp"));
         }
         EventFields::RemoteThread(_)
+        | EventFields::ProcessTampering(_)
         | EventFields::PowerShellModule(_)
         | EventFields::TaskCreation(_)
         | EventFields::SecurityAudit(_)

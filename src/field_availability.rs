@@ -2266,6 +2266,24 @@ const LINUX_PROCESS_ACCESS: &[FieldContract] = &[
     ),
 ];
 
+const LINUX_PROCESS_TAMPERING: &[FieldContract] = &[
+    always("ProcessId", Some(UNRELEASED)),
+    always("MemoryType", Some(UNRELEASED)),
+    always("MemoryProtection", Some(UNRELEASED)),
+    always("Operation", Some(UNRELEASED)),
+    conditional("Image", Some(UNRELEASED), ACCESS_CACHED),
+    conditional(
+        "User",
+        Some(UNRELEASED),
+        "runtime BTF resolves effective credentials and the kernel read succeeds",
+    ),
+    never(
+        "Type",
+        Some(UNRELEASED),
+        "Sysmon's kinds of tampering do not exist on Linux; `MemoryType` says what was changed",
+    ),
+];
+
 const AUTH_PROGRAM: &str = "journald recorded `SYSLOG_IDENTIFIER` or `_COMM`";
 const AUTH_IMAGE: &str =
     "journald read `/proc/<pid>/exe` before the sender exited; it does so on receipt";
@@ -4069,6 +4087,15 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         LINUX_ACCESS_SOURCE,
         LINUX_PROCESS_ACCESS
     ),
+    contract!(
+        Linux,
+        "process_tampering",
+        Some(25),
+        Access,
+        "ebpf",
+        "security_file_mprotect and security_mmap_file, for memory that becomes executable",
+        LINUX_PROCESS_TAMPERING
+    ),
     auth_contract!(Other, Other, AUTH_OTHER),
     auth_contract!(Other, Sshd, AUTH_OTHER),
     auth_contract!(Other, Sudo, AUTH_OTHER),
@@ -4198,6 +4225,7 @@ pub const fn category_name(category: EventCategory) -> &'static str {
     match category {
         EventCategory::Process => "process_creation",
         EventCategory::ProcessAccess => "process_access",
+        EventCategory::ProcessTampering => "process_tampering",
         EventCategory::Network => "network_connection",
         EventCategory::File => "file_event",
         EventCategory::Registry => "registry_event",

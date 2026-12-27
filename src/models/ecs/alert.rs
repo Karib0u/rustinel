@@ -733,6 +733,9 @@ pub struct EcsAlert {
     #[serde(rename = "edr.process.access", skip_serializing_if = "Option::is_none")]
     pub edr_process_access: Option<crate::models::ProcessAccessFields>,
 
+    #[serde(rename = "edr.process.memory", skip_serializing_if = "Option::is_none")]
+    pub edr_process_memory: Option<Box<crate::models::ProcessMemoryFields>>,
+
     // ========================================================================
     // Windows Security Channel Fields
     // ========================================================================

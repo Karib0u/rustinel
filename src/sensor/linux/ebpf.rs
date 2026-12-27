@@ -50,6 +50,7 @@ mod activity;
 mod module_load;
 mod process_access;
 pub(super) use process_access::method_name as access_method_name;
+mod self_injection;
 
 /// Sysmon-compatible event IDs emitted for Linux events.
 const EVENT_ID_PROCESS_CREATE: u16 = 1;
@@ -505,6 +506,7 @@ impl Sensor for EbpfSensor {
         if access_config.task_tgid != 0 {
             process_access::attach(&mut bpf)?;
         }
+        self_injection::attach(&mut bpf, &task_plans.self_injection)?;
 
         for (program, error) in bpf.syscall_cpus.cover_pending() {
             // The hook stays attached; on an affected kernel it only misses
@@ -851,6 +853,12 @@ fn drain_process_ring(
             }
             telemetry.record_emitted(LinuxEbpfFamily::Process);
             try_send(tx, process_access::build_event(&ev, time_converter));
+            continue;
+        }
+        if let Some(ev) = self_injection::parse(bytes) {
+            telemetry.record_decoded(LinuxEbpfFamily::Process);
+            telemetry.record_emitted(LinuxEbpfFamily::Process);
+            try_send(tx, self_injection::build_event(&ev, time_converter));
             continue;
         }
         let Some(ev) = parse_event::<ProcessEvent>(bytes) else {
@@ -1973,6 +1981,7 @@ fn features_for_program(program: &str) -> &'static [&'static str] {
         | "handle_mem_open"
         | "handle_proc_mem_open"
         | "handle_proc_mem_open_exit" => &["process_access"],
+        "handle_exec_change" | "handle_exec_map" => &["process_tampering"],
         "handle_exec"
         | "handle_fork"
         | "handle_exit"

@@ -491,6 +491,7 @@ impl From<&Alert> for EcsAlert {
             edr_process_target_image: None,
             edr_kernel_module: None,
             edr_process_access: None,
+            edr_process_memory: None,
             edr_security: None,
             edr_auth_log: None,
             related_ip: None,
@@ -512,6 +513,12 @@ impl From<&Alert> for EcsAlert {
                 ecs.edr_process_target_image = f.target_image.clone();
                 ecs.event_outcome = Some(f.access_outcome.as_str().to_string());
                 ecs.edr_process_access = Some(f.clone());
+            }
+            EventFields::ProcessTampering(f) => {
+                ecs.process_executable = f.image.clone();
+                ecs.process_pid = parse_u64(&f.process_id);
+                apply_user_fields(&mut ecs, f.user.as_deref());
+                ecs.edr_process_memory = Some(Box::new(f.memory.clone()));
             }
             EventFields::ProcessCreation(f) => {
                 ecs.windows_process_metadata = f.windows.clone();

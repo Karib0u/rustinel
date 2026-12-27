@@ -105,8 +105,8 @@ fn linux_btf_result() -> DiagnosticResult {
     } else {
         DiagnosticResult::warn(
             "linux_btf",
-            "Kernel BTF is unavailable; process identity fields, process access events and the \
-             alert for access to the agent's process are disabled",
+            "Kernel BTF is unavailable; process identity fields, process access events, \
+             process tampering events and the alert for access to the agent's process are disabled",
             path.display().to_string(),
         )
         .with_fix(super::LINUX_BTF_FIX)

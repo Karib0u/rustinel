@@ -16,6 +16,7 @@ use super::EventCategory;
 pub enum EventFields {
     ProcessCreation(ProcessCreationFields),
     ProcessAccess(ProcessAccessFields),
+    ProcessTampering(ProcessTamperingFields),
     FileEvent(FileEventFields),
     RegistryEvent(RegistryEventFields),
     NetworkConnection(NetworkConnectionFields),
@@ -55,6 +56,9 @@ impl EventFields {
             EventCategory::Process => serde_json::from_value(payload).map(Self::ProcessCreation),
             EventCategory::ProcessAccess => {
                 serde_json::from_value(payload).map(Self::ProcessAccess)
+            }
+            EventCategory::ProcessTampering => {
+                serde_json::from_value(payload).map(Self::ProcessTampering)
             }
             EventCategory::Network => serde_json::from_value(payload).map(Self::NetworkConnection),
             EventCategory::File => serde_json::from_value(payload).map(Self::FileEvent),
@@ -254,6 +258,40 @@ impl ProcessAccessOutcome {
             Self::Unknown => "unknown",
         }
     }
+}
+
+/// A process that made memory of its own executable (Sigma: process_tampering).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ProcessTamperingFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(flatten)]
+    pub memory: ProcessMemoryFields,
+}
+
+/// The memory a [`ProcessTamperingFields`] event is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ProcessMemoryFields {
+    /// `anonymous`, `memfd`, `file`, `heap`, `stack` or `modified_file`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_type: Option<String>,
+    /// `rwx` when also writable, otherwise `r-x`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_protection: Option<String>,
+    /// `mprotect` or `mmap`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// The whole mapping; absent for `mmap`. Alert context, not Sigma fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_size: Option<u64>,
 }
 
 /// Process creation event fields (Sigma: process_creation).

@@ -58,6 +58,37 @@ A loader can rewrite its own child this way without ever attaching to it.
 The same source, target, operation and result are reported once a minute.
 See [Limitations](limitations.md) for what is not reported.
 
+### Linux process tampering
+
+The Linux collector reports a process that makes memory of its own executable to Sigma `product: linux`, `category: process_tampering`, with `EventID` `25`.
+Code that was loaded into memory without a file has to do this before it can run.
+The category and the ID are Sysmon's, but its `Type` field and the kinds of tampering it names exist only on Windows.
+
+| Field | Meaning |
+| --- | --- |
+| `MemoryType` | What the memory is, see below. |
+| `MemoryProtection` | `rwx` when it is writable as well, otherwise `r-x`. |
+| `Operation` | `mprotect` when existing memory became executable, `mmap` when new memory was from the start. |
+| `Image`, `ProcessId`, `User` | The process, with its effective user at that time. |
+
+| `MemoryType` | Meaning |
+| --- | --- |
+| `anonymous` | Plain memory, including the stacks of threads other than the main one. |
+| `memfd` | A file with no name on disk: a memfd, shared memory, or a deleted file. |
+| `file` | A file on disk that is mapped writable and executable, or becomes executable later. Not the program file itself, which the kernel maps at the start. |
+| `heap` | The heap that grows with `brk`. |
+| `stack` | The stack of the main thread. |
+| `modified_file` | A file on disk of which the process changed its copy in memory, such as patched library code. |
+
+**`anonymous` and `memfd` are normal for many programs.**
+Browsers, Java, Node.js, .NET, and tools with a regular expression compiler, such as `grep -P`, compile code while they run.
+`heap`, `stack` and `modified_file` are rare in normal use and make better rules.
+
+Alerts also carry `MemoryAddress` and `MemorySize` of the whole mapping under `edr.process.memory`, but not for `mmap`, where the kernel has not chosen the address yet.
+Sigma rules cannot select on them.
+The same process, memory type, protection and operation are reported once a minute.
+See [Limitations](limitations.md) for what is not reported.
+
 ## Linux socket actions
 
 Linux eBPF reports three additional actions under `product: linux`, `category: network_connection` (Event ID 3).
@@ -133,6 +164,7 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `OriginalFileName` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `Product` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `TargetImage` | a process-creation event has no target process |
+| `sysmon` | linux | `process_tampering` | `25 / access` | `security_file_mprotect and security_mmap_file, for memory that becomes executable` | `Type` | Sysmon's kinds of tampering do not exist on Linux; `MemoryType` says what was changed |
 | `sysmon` | macos | `dns_query` | `22 / query` | `/dev/bpf` | `QueryResults` | the BPF DNS path emits queries, not responses |
 | `sysmon` | macos | `dns_query` | `22 / query` | `/dev/bpf` | `QueryStatus` | the BPF DNS path emits queries, not responses |
 | `sysmon` | macos | `dns_query` | `22 / query` | `/dev/bpf` | `QueryTruncated` | the BPF DNS path parses one packet and drops a question it cannot finish |

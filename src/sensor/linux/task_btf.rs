@@ -23,6 +23,7 @@ pub struct TaskPlans {
     pub warnings: Vec<(String, String)>,
     pub ia32_status_offset: Result<u32>,
     pub exec_file: Result<super::exec_file_abi::ExecFileOffsets>,
+    pub self_injection: Result<super::self_injection_abi::SelfInjectionOffsets>,
 }
 
 impl TaskPlans {
@@ -48,6 +49,10 @@ impl TaskPlans {
             },
             exec_file: match &btf {
                 Ok(btf) => btf.exec_file_offsets(),
+                Err(error) => Err(anyhow!("{error:#}")),
+            },
+            self_injection: match &btf {
+                Ok(btf) => btf.self_injection_offsets(),
                 Err(error) => Err(anyhow!("{error:#}")),
             },
         };
@@ -456,6 +461,28 @@ impl Btf {
             task_fs: self.file_field("task_struct", &["fs"], Pointer("fs_struct"))?,
             fs_root_mnt: self.file_field("fs_struct", &["root", "mnt"], Pointer("vfsmount"))?,
             fs_root_dentry: self.file_field("fs_struct", &["root", "dentry"], Pointer("dentry"))?,
+        })
+    }
+
+    /// Layout for telling apart the kinds of memory a process makes executable.
+    fn self_injection_offsets(&self) -> Result<super::self_injection_abi::SelfInjectionOffsets> {
+        use FileFieldType::{Pointer, Scalar};
+        let vma = "vm_area_struct";
+        Ok(super::self_injection_abi::SelfInjectionOffsets {
+            enabled: 1,
+            vma_start: self.file_field(vma, &["vm_start"], Scalar(8))?,
+            vma_end: self.file_field(vma, &["vm_end"], Scalar(8))?,
+            vma_flags: self.file_field(vma, &["vm_flags"], Scalar(8))?,
+            vma_file: self.file_field(vma, &["vm_file"], Pointer("file"))?,
+            vma_mm: self.file_field(vma, &["vm_mm"], Pointer("mm_struct"))?,
+            vma_anon_vma: self.file_field(vma, &["anon_vma"], Pointer("anon_vma"))?,
+            mm_start_brk: self.file_field("mm_struct", &["start_brk"], Scalar(8))?,
+            mm_brk: self.file_field("mm_struct", &["brk"], Scalar(8))?,
+            mm_start_stack: self.file_field("mm_struct", &["start_stack"], Scalar(8))?,
+            mm_exe_file: self.file_field("mm_struct", &["exe_file"], Pointer("file"))?,
+            task_mm: self.file_field("task_struct", &["mm"], Pointer("mm_struct"))?,
+            file_inode: self.file_field("file", &["f_inode"], Pointer("inode"))?,
+            inode_nlink: self.file_field("inode", &["i_nlink"], Scalar(4))?,
         })
     }
 
@@ -1359,7 +1386,17 @@ mod exec_file_tests {
                     vec![member("f_inode", 8, 32), member("", 20, 64)],
                 ), // 21
                 pointer(21),                                        // 22
-                composite("mm_struct", 4, 1400, vec![member("exe_file", 22, 936)]), // 23
+                composite(
+                    "mm_struct",
+                    4,
+                    1400,
+                    vec![
+                        member("start_brk", 4, 360),
+                        member("brk", 4, 368),
+                        member("start_stack", 4, 376),
+                        member("exe_file", 22, 936),
+                    ],
+                ), // 23
                 pointer(23),                                        // 24
                 composite("fs_struct", 4, 64, vec![member("root", 19, 24)]), // 25
                 pointer(25),                                        // 26
@@ -1373,6 +1410,34 @@ mod exec_file_tests {
                         member("fs", 26, 2600),
                     ],
                 ), // 27
+                composite("anon_vma", 4, 104, Vec::new()),          // 28
+                pointer(28),                                        // 29
+                // Recent kernels wrap the range and the flags in unions.
+                composite(
+                    "",
+                    4,
+                    16,
+                    vec![member("vm_start", 4, 0), member("vm_end", 4, 8)],
+                ), // 30
+                composite("", 5, 16, vec![member("", 30, 0)]), // 31
+                composite(
+                    "",
+                    5,
+                    8,
+                    vec![member("vm_flags", 4, 0), member("__vm_flags", 4, 0)],
+                ), // 32
+                composite(
+                    "vm_area_struct",
+                    4,
+                    256,
+                    vec![
+                        member("", 31, 0),
+                        member("vm_mm", 24, 16),
+                        member("", 32, 32),
+                        member("anon_vma", 29, 120),
+                        member("vm_file", 22, 144),
+                    ],
+                ), // 33
             ],
         }
     }
@@ -1414,6 +1479,34 @@ mod exec_file_tests {
         btf.types[DENTRY].members[1].bitfield = true;
         assert!(btf.exec_file_offsets().is_err());
         assert!(TaskPlans::resolve(Btf::parse(&[])).exec_file.is_err());
+    }
+
+    #[test]
+    fn self_injection_offsets_follow_kernel_btf() {
+        let offsets = fixture().self_injection_offsets().unwrap();
+        assert_eq!(offsets.enabled, 1);
+        assert_eq!((offsets.vma_start, offsets.vma_end), (0, 8));
+        assert_eq!((offsets.vma_mm, offsets.vma_flags), (16, 32));
+        assert_eq!((offsets.vma_anon_vma, offsets.vma_file), (120, 144));
+        assert_eq!((offsets.mm_start_brk, offsets.mm_brk), (360, 368));
+        assert_eq!((offsets.mm_start_stack, offsets.mm_exe_file), (376, 936));
+        assert_eq!((offsets.task_mm, offsets.inode_nlink), (2336, 72));
+
+        let mut btf = fixture();
+        btf.types[33].members[4].name = "renamed_file".into();
+        assert!(btf.self_injection_offsets().is_err());
+        assert!(TaskPlans::resolve(Btf::parse(&[])).self_injection.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn running_kernel_self_injection_layout_is_supported() {
+        if std::fs::File::open(BTF_PATH).is_err() {
+            crate::utils::test_skip::skip("/sys/kernel/btf/vmlinux is not readable");
+            return;
+        }
+        let offsets = TaskPlans::load().self_injection;
+        assert_eq!(offsets.expect("running kernel layout").enabled, 1);
     }
 
     #[cfg(target_os = "linux")]

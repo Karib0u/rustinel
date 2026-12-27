@@ -22,7 +22,7 @@ done < <(
     --test linux_task_identity --test linux_socket_tuple \
     --test linux_file_paths --test linux_container_context \
     --test linux_ebpf_hardening --test linux_module_load --test linux_links \
-    --test linux_process_access |
+    --test linux_process_access --test linux_self_injection |
     jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["test"] and .executable != null) | "\(.target.name) \(.executable)"'
 )
 
@@ -51,6 +51,7 @@ run linux_links live_renamed_symbolic_links_keep_their_target
 run linux_process_access live_process_access_names_the_operation_once
 run linux_process_access live_refused_process_access_is_reported_once
 run linux_ebpf_hardening live_refused_access_to_the_agent_raises_an_alert
+run linux_self_injection live_memory_made_executable_is_reported_once_per_kind
 
 # A tmpfs over /sys/kernel/btf in a private mount namespace hides kernel BTF
 # from the test only; the host and later steps keep seeing it.

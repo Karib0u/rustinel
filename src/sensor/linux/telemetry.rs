@@ -321,6 +321,7 @@ fn linux_feature_is_active(feature: &LinuxEbpfFeatureSnapshot) -> bool {
         "agent_ptrace_access" | "process_access" => {
             attached("handle_ptrace_access") && attached("handle_ptrace_access_exit")
         }
+        "process_tampering" => attached("handle_exec_change") || attached("handle_exec_map"),
         "network_listen" => attached("handle_listen"),
         "network_udp_send" => attached("handle_udp4_send") || attached("handle_udp6_send"),
         "network_raw_socket" => attached("handle_raw_socket") && attached("handle_raw_socket_exit"),

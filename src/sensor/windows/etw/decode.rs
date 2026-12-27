@@ -222,6 +222,9 @@ pub(super) fn decode_routed(
                 payload: RawPayload::ProcessAccess(access),
             })
         }
+        EventCategory::ProcessTampering => {
+            unreachable!("no Windows provider reports process tampering")
+        }
         EventCategory::RemoteThread => {
             let target = parser.get_u32("ProcessID");
             match ThreadStart::classify(record.process_id(), target) {

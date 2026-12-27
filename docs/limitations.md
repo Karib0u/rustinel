@@ -147,6 +147,14 @@ Fields each platform never fills are listed in [Field availability](field-availa
   The agent's own accesses are left out.
   Access to the agent is reported like any other, and also raises an `agent::tamper::ptrace_access` alert.
   Without BTF there are no process access events.
+- **Process tampering is normal for programs that compile code.**
+  The event says that memory became executable, not what is in it, so an attack inside a browser looks like the browser's own work.
+  It is sent before the kernel decides, so a request that SELinux then refuses is reported as well.
+- **Some executable memory is not reported.**
+  This is the case when memory that is already executable becomes writable too, for a stack that the program file asks to be executable, and for the program file itself, which the kernel maps when it starts it.
+  A program that runs from a memfd is in `process_creation`, with `ExecMemfd`.
+  Memory that was executable before Rustinel started, and the agent's own, is not reported either.
+  Without BTF there are no process tampering events.
 - **Silent: `io_uring` file operations have no file event.**
   File-based Sigma rules, file IOC path matching, and written-file YARA scanning miss them.
   When the submission tracepoint is available, eBPF telemetry counts submissions by process (all opcodes, no path or result); socket hooks still capture `io_uring` network connections.

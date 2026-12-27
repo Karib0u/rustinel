@@ -680,7 +680,7 @@ mod tests {
 
     #[test]
     fn unsupported_category_is_classified_as_unknown() {
-        let source = logsource(Some("windows"), None, Some("process_tampering"));
+        let source = logsource(Some("windows"), None, Some("pipe_created"));
 
         assert_eq!(
             windows_engine().classify_logsource(&source).status,
