@@ -67,6 +67,7 @@ fn presentation_mode_does_not_change_correlation_input() {
     let low = matching_rule("Low Match", "low-match", "low");
     let correlation = r#"title: Both Matches
 id: both-matches
+generate: true
 correlation:
   type: temporal
   rules:
@@ -95,6 +96,48 @@ level: high
                 .map(|alert| alert.rule_name.as_str())
                 .collect::<Vec<_>>(),
             expected
+        );
+    }
+}
+
+#[test]
+fn suppressed_correlation_feeder_does_not_shadow_standalone_rule_in_best_mode() {
+    let feeder = matching_rule("Critical Feeder", "critical-feeder", "critical");
+    let standalone = matching_rule("Low Standalone", "low-standalone", "low");
+    let correlation = r#"title: Feeder Burst
+id: feeder-burst
+correlation:
+  type: event_count
+  rules:
+    - critical-feeder
+  timespan: 1m
+  condition:
+    gte: 2
+level: high
+"#;
+    let yaml = format!("{feeder}---\n{standalone}---\n{correlation}");
+
+    for mode in [SigmaMatchMode::Best, SigmaMatchMode::All] {
+        let fixture = SigmaFixture::new();
+        fixture.write_rule("correlation.yml", &yaml);
+        let engine = engine_with_mode(&fixture, mode);
+
+        let first = engine.check_event(&linux_process_event());
+        assert_eq!(
+            first
+                .iter()
+                .map(|alert| alert.rule_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Low Standalone"]
+        );
+
+        let second = engine.check_event(&linux_process_event());
+        assert_eq!(
+            second
+                .iter()
+                .map(|alert| alert.rule_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Low Standalone", "Feeder Burst"]
         );
     }
 }

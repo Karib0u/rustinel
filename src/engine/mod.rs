@@ -532,17 +532,19 @@ impl Engine {
             self.store.restore_synthetic_detection_id(&mut result);
             result
         };
+        let standalone = results
+            .iter()
+            .filter(|result| !self.store.is_correlation_only_detection(result))
+            .cloned()
+            .map(restore_id);
         if self.sigma_match_mode == SigmaMatchMode::Best {
-            return results
-                .iter()
-                .cloned()
-                .map(restore_id)
+            return standalone
                 .min_by(|left, right| alert::result_rank(left).cmp(&alert::result_rank(right)))
                 .into_iter()
                 .collect();
         }
 
-        let mut results = results.iter().cloned().map(restore_id).collect::<Vec<_>>();
+        let mut results = standalone.collect::<Vec<_>>();
         results.sort_by(|left, right| alert::result_rank(left).cmp(&alert::result_rank(right)));
         results
     }
@@ -1581,9 +1583,11 @@ correlation:
             r"C:\Windows\System32\whoami.exe",
             "whoami",
         );
-        assert_eq!(
-            rule_names(&engine.evaluate_event_pass(&event, DetectionPass::Admission)),
-            vec!["Whoami Image"]
+        assert!(
+            engine
+                .evaluate_event_pass(&event, DetectionPass::Admission)
+                .is_empty(),
+            "referenced rule without generate: true feeds the correlation without standalone output"
         );
         assert!(engine.flush_due(Instant::now()).is_empty());
         let due = Instant::now() + store::CORRELATION_REORDER_BUDGET;

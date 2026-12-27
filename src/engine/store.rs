@@ -128,6 +128,17 @@ pub(crate) struct RuleStore {
     /// RSigma uses the ID field to route detection results into correlations,
     /// so these IDs are removed again before Rustinel builds an alert.
     synthetic_detection_ids: std::collections::HashSet<(String, String)>,
+    /// `(effective_id, title)` -> `rule.name` for detection rules that carry a
+    /// `name`, so correlation references by name are matched even when the rule
+    /// also has an `id`.
+    detection_names: HashMap<(Option<String>, String), String>,
+    /// Rule identities referenced by correlations with `generate: false` (the
+    /// Sigma default) and not by any `generate: true` correlation.
+    correlation_only_rules: HashSet<String>,
+    /// Rule identities referenced by at least one correlation with
+    /// `generate: true`. Wins over `correlation_only_rules` regardless of load
+    /// order.
+    generated_rules: HashSet<String>,
     /// Rules evaluated only after artifact resolution.
     deferred: DeferredRules,
 }
@@ -148,6 +159,9 @@ impl RuleStore {
             conditions: HashMap::new(),
             metadata: HashMap::new(),
             synthetic_detection_ids: std::collections::HashSet::new(),
+            detection_names: HashMap::new(),
+            correlation_only_rules: HashSet::new(),
+            generated_rules: HashSet::new(),
             deferred: DeferredRules::default(),
         }
     }
@@ -254,6 +268,12 @@ impl RuleStore {
         self.deferred
             .extend(DeferredRules::classify(&compiled_collection));
 
+        for rule in &compiled_collection.rules {
+            if let Some(name) = rule.name.as_deref().filter(|name| !name.is_empty()) {
+                self.detection_names
+                    .insert((rule.id.clone(), rule.title.clone()), name.to_string());
+            }
+        }
         for rule in &collection.rules {
             *self
                 .counts
@@ -276,6 +296,14 @@ impl RuleStore {
             }
         }
         for correlation in &collection.correlations {
+            for rule_ref in &correlation.rules {
+                if correlation.generate {
+                    self.generated_rules.insert(rule_ref.clone());
+                    self.correlation_only_rules.remove(rule_ref);
+                } else if !self.generated_rules.contains(rule_ref) {
+                    self.correlation_only_rules.insert(rule_ref.clone());
+                }
+            }
             self.remember_description(
                 correlation.id.as_deref(),
                 &correlation.title,
@@ -358,6 +386,32 @@ impl RuleStore {
         self.metadata
             .get(&(rule_id.map(str::to_string), rule_title.to_string()))
             .cloned()
+    }
+
+    pub(crate) fn is_correlation_only_detection(&self, result: &EvaluationResult) -> bool {
+        if !result.is_detection() || self.correlation_only_rules.is_empty() {
+            return false;
+        }
+        let name = self
+            .detection_names
+            .get(&(
+                result.header.rule_id.clone(),
+                result.header.rule_title.clone(),
+            ))
+            .map(String::as_str);
+        let identities = [
+            result.header.rule_id.as_deref(),
+            name,
+            Some(result.header.rule_title.as_str()),
+        ];
+        identities
+            .into_iter()
+            .flatten()
+            .any(|identity| self.correlation_only_rules.contains(identity))
+            && !identities
+                .into_iter()
+                .flatten()
+                .any(|identity| self.generated_rules.contains(identity))
     }
 
     pub(crate) fn restore_synthetic_detection_id(&self, result: &mut EvaluationResult) {

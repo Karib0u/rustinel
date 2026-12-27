@@ -342,13 +342,11 @@ level: high
     assert!(stats.failed_rules.is_empty());
 
     let first = engine.check_event(&process_event("2026-01-01T00:00:00Z"));
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0].rule_name, "Base Process Rule");
+    assert!(first.is_empty());
 
     let second = engine.check_event(&process_event("2026-01-01T00:00:01Z"));
-    assert_eq!(second.len(), 2);
-    assert_eq!(second[0].rule_name, "Base Process Rule");
-    assert_eq!(second[1].rule_name, "Repeated Process Rule");
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].rule_name, "Repeated Process Rule");
 }
 
 #[test]

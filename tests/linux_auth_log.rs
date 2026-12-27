@@ -209,7 +209,10 @@ fn a_correlation_does_not_fire_below_its_threshold() {
                 &format!("Failed password for root from 192.0.2.9 port {attempt} ssh2"),
             ),
         );
-        assert_eq!(names, ["SSH Failed Login"]);
+        assert!(
+            names.is_empty(),
+            "below threshold neither the suppressed base rule nor the correlation should fire"
+        );
     }
 }
 

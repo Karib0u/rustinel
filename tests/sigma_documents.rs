@@ -162,19 +162,20 @@ filter:
         .is_empty());
 
     let first = engine.check_event(&process_event("2026-01-01T00:00:01Z", "bob"));
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0].rule_name, "Base Process Rule");
+    assert!(
+        first.is_empty(),
+        "correlation without generate: true suppresses standalone base alerts"
+    );
 
     let second = engine.check_event(&process_event("2026-01-01T00:00:02Z", "bob"));
-    assert_eq!(second.len(), 2);
-    assert_eq!(second[0].rule_name, "Base Process Rule");
-    assert_eq!(second[1].rule_name, "Repeated Process Rule");
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].rule_name, "Repeated Process Rule");
     assert_eq!(
-        second[1].rule_id.as_deref(),
+        second[0].rule_id.as_deref(),
         Some("sigma::repeated-process-rule")
     );
 
-    let details = second[1]
+    let details = second[0]
         .match_details
         .as_ref()
         .expect("correlation details are part of the alert");
@@ -288,23 +289,19 @@ correlation:
     .expect("write timestamp fixture");
 
     let engine = engine_for(fixture.path());
-    assert_eq!(
-        engine
-            .check_event(&process_event("2026-01-01T00:00:00Z", "alice"))
-            .len(),
-        1
-    );
-    assert_eq!(
+    assert!(engine
+        .check_event(&process_event("2026-01-01T00:00:00Z", "alice"))
+        .is_empty());
+    assert!(
         engine
             .check_event(&process_event("2026-01-01T00:10:00Z", "alice"))
-            .len(),
-        1,
+            .is_empty(),
         "events ten minutes apart must not share a five-minute window"
     );
 
     let result = engine.check_event(&process_event("2026-01-01T00:10:01Z", "alice"));
-    assert_eq!(result.len(), 2);
-    assert_eq!(result[1].rule_name, "Two Curl Processes");
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].rule_name, "Two Curl Processes");
 }
 
 #[test]
@@ -324,6 +321,7 @@ detection:
 ---
 title: Repeated Named Curl Process
 id: repeated-named-curl-process
+generate: true
 correlation:
   type: event_count
   rules:
@@ -402,15 +400,13 @@ level: high
 
     let engine = engine_for(fixture.path());
     let process = engine.check_event(&process_event("2026-01-01T00:00:00Z", "alice"));
-    assert_eq!(process.len(), 1);
-    assert_eq!(process[0].rule_name, "Curl Process");
+    assert!(process.is_empty());
 
     let network = engine.check_event(&network_event("2026-01-01T00:00:01Z", "alice"));
-    assert_eq!(network.len(), 2);
-    assert_eq!(network[0].rule_name, "HTTPS Connection");
-    assert_eq!(network[1].rule_name, "Curl Then HTTPS");
+    assert_eq!(network.len(), 1);
+    assert_eq!(network[0].rule_name, "Curl Then HTTPS");
     assert_eq!(
-        network[1]
+        network[0]
             .match_details
             .as_ref()
             .and_then(|details| details.correlation.as_ref())
@@ -630,12 +626,95 @@ level: medium
 
     let engine = engine_for(fixture.path());
     let process = engine.check_event(&process_event("2026-01-01T00:00:00Z", "alice"));
-    assert_eq!(process.len(), 2);
-    assert_eq!(process[0].rule_name, "Curl Process For Implicit Temporal");
-    assert_eq!(process[1].rule_name, "Explicit Any Curl Or HTTPS");
+    assert_eq!(process.len(), 1);
+    assert_eq!(process[0].rule_name, "Explicit Any Curl Or HTTPS");
 
     let network = engine.check_event(&network_event("2026-01-01T00:00:01Z", "alice"));
-    assert_eq!(network.len(), 3);
-    assert_eq!(network[1].rule_name, "Implicit Curl Then HTTPS");
-    assert_eq!(network[2].rule_name, "Explicit Any Curl Or HTTPS");
+    assert_eq!(network.len(), 2);
+    assert_eq!(network[0].rule_name, "Implicit Curl Then HTTPS");
+    assert_eq!(network[1].rule_name, "Explicit Any Curl Or HTTPS");
+}
+
+#[test]
+fn correlation_generate_true_wins_regardless_of_load_order_and_reference_kind() {
+    let base = r#"title: Dual Identity Curl
+id: dual-identity-curl
+name: dual_curl_name
+logsource:
+  product: linux
+  category: process_creation
+detection:
+  selection:
+    Image: /usr/bin/curl
+  condition: selection
+level: informational
+"#;
+    let silent = r#"title: Silent Burst
+id: silent-burst
+correlation:
+  type: event_count
+  rules:
+    - dual-identity-curl
+  timespan: 5m
+  condition:
+    gte: 2
+"#;
+    let noisy = r#"title: Loud Burst
+id: loud-burst
+generate: true
+correlation:
+  type: event_count
+  rules:
+    - dual_curl_name
+  timespan: 5m
+  condition:
+    gte: 3
+"#;
+
+    // Silent correlation alone suppresses the referenced rule (whether referenced by id or name).
+    let silent_only = TempDir::new().expect("temporary rule directory");
+    fs::write(
+        silent_only.path().join("rules.yml"),
+        format!("{base}---\n{silent}"),
+    )
+    .expect("write silent rules");
+    let engine = engine_for(silent_only.path());
+    assert!(engine
+        .check_event(&process_event("2026-01-01T00:00:00Z", "alice"))
+        .is_empty());
+    let second = engine.check_event(&process_event("2026-01-01T00:00:01Z", "alice"));
+    assert_eq!(
+        second
+            .iter()
+            .map(|alert| alert.rule_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Silent Burst"]
+    );
+
+    // Adding a `generate: true` correlation referencing the same rule (even by
+    // name while the silent correlation references its id) keeps standalone
+    // alerts in either load order.
+    for (label, yaml) in [
+        (
+            "silent_then_loud",
+            format!("{base}---\n{silent}---\n{noisy}"),
+        ),
+        (
+            "loud_then_silent",
+            format!("{base}---\n{noisy}---\n{silent}"),
+        ),
+    ] {
+        let fixture = TempDir::new().expect("temporary rule directory");
+        fs::write(fixture.path().join("rules.yml"), yaml).expect("write mixed rules");
+        let engine = engine_for(fixture.path());
+        let first = engine.check_event(&process_event("2026-01-01T00:00:00Z", "alice"));
+        assert_eq!(
+            first
+                .iter()
+                .map(|alert| alert.rule_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Dual Identity Curl"],
+            "{label}: generate: true must keep standalone output"
+        );
+    }
 }
