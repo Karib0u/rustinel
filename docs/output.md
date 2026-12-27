@@ -124,7 +124,7 @@ Rustinel targets ECS 9.6.0, and moves to a newer release only after checking eve
 | `edr.task` | Scheduled tasks (Windows) |
 | `edr.security` | Security audit events (Windows) |
 | `edr.auth_log` | Authentication log records (Linux) |
-| `edr.agent` | Operational alerts about the agent itself: [sensor loss](#sensor-loss-alerts), [ETW provider tamper](#etw-provider-tamper-alerts), and [start and stop](agent-health.md#lifecycle-alerts) |
+| `edr.agent` | Operational alerts about the agent itself: [sensor loss](#sensor-loss-alerts), [ETW provider tamper](#etw-provider-tamper-alerts), [access to the agent](agent-health.md#agent-access-alerts), and [start and stop](agent-health.md#lifecycle-alerts) |
 
 ### Sensor loss alerts
 
@@ -199,6 +199,10 @@ Rustinel does not re-enable the provider itself.
 
 Tamper alerts are written directly to the sink like [loss alerts](#sensor-loss-alerts), so they bypass deduplication and active response never sees them.
 The checks and mismatches are counted in the [`etw_provider_watch`](telemetry.md#etw_provider_watch) entry of `telemetry.json`.
+
+### Agent access alerts
+
+On Linux, the agent raises `agent::tamper::bpf_object_access` and `agent::tamper::ptrace_access` when another process reaches for its eBPF objects or its memory, see [agent access alerts](agent-health.md#agent-access-alerts).
 
 ### Heartbeat and lifecycle alerts
 

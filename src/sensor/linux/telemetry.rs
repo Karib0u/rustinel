@@ -311,6 +311,16 @@ fn linux_feature_is_active(feature: &LinuxEbpfFeatureSnapshot) -> bool {
                 && attached("handle_dgram_connect")
                 && (attached("handle_accept2") || attached("handle_accept4"))
         }
+        "agent_bpf_access" => [
+            "object_ids",
+            "handle_bpf_request",
+            "handle_bpf_request_exit",
+        ]
+        .into_iter()
+        .all(attached),
+        "agent_ptrace_access" => {
+            attached("handle_ptrace_access") && attached("handle_ptrace_access_exit")
+        }
         "network_listen" => attached("handle_listen"),
         "network_udp_send" => attached("handle_udp4_send") || attached("handle_udp6_send"),
         "network_raw_socket" => attached("handle_raw_socket") && attached("handle_raw_socket_exit"),
