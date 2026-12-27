@@ -14,4 +14,4 @@ The live capture records coverage for a 32-bit TCP connection, DNS lookup and pr
 It checks the TCP destination port and exec arguments and records the DNS field observation after verifying the lookup succeeded.
 Results are saved in `file-coverage.json`.
 
-Extend the group with an anonymous temporary file publication case when coverage for `O_TMPFILE` and `linkat` is implemented (#146).
+Links, and publishing an `O_TMPFILE` file with `linkat`, are covered by `tests/linux_links.rs`.

@@ -69,6 +69,7 @@ const FILE_EVENT_CHANGE: u32 = 4;
 /// drain loop to name the `dfd` of later `*at` calls, never forwarded.
 const FILE_EVENT_DIR_OPEN: u32 = 5;
 const FILE_EVENT_INDEX_RESET: u32 = 6;
+use super::paths::{link_details, FILE_EVENT_LINK, FILE_EVENT_SYMLINK};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -407,6 +408,36 @@ impl Sensor for EbpfSensor {
             "syscalls",
             "sys_exit_rename",
         )?;
+        for syscall in ["linkat", "symlinkat"] {
+            let program = format!("handle_{syscall}");
+            attach_tracepoint(
+                &mut bpf,
+                &program,
+                "syscalls",
+                &format!("sys_enter_{syscall}"),
+            )?;
+            attach_tracepoint(
+                &mut bpf,
+                &format!("{program}_exit"),
+                "syscalls",
+                &format!("sys_exit_{syscall}"),
+            )?;
+        }
+        for syscall in ["link", "symlink"] {
+            let program = format!("handle_{syscall}");
+            attach_optional_tracepoint(
+                &mut bpf,
+                &program,
+                "syscalls",
+                &format!("sys_enter_{syscall}"),
+            )?;
+            attach_optional_tracepoint(
+                &mut bpf,
+                &format!("{program}_exit"),
+                "syscalls",
+                &format!("sys_exit_{syscall}"),
+            )?;
+        }
         attach_optional_tracepoint(&mut bpf, "handle_mkdir", "syscalls", "sys_enter_mkdir")?;
         attach_optional_tracepoint(&mut bpf, "handle_mkdir_exit", "syscalls", "sys_exit_mkdir")?;
         attach_tracepoint(&mut bpf, "handle_mkdirat", "syscalls", "sys_enter_mkdirat")?;
@@ -890,6 +921,7 @@ fn drain_file_ring(
             telemetry.record_internal(LinuxEbpfFamily::File);
             continue;
         }
+        dir_fds.links.observe(&ev);
         let unresolved_before = *unresolved;
         if let Some(sensor_event) =
             build_file_event_with_clock(&ev, dir_fds, unresolved, time_converter)
@@ -1243,7 +1275,7 @@ fn build_file_event_with_clock(
     }
 
     let action = match ev.kind {
-        FILE_EVENT_CREATE => SensorAction::Create,
+        FILE_EVENT_CREATE | FILE_EVENT_LINK | FILE_EVENT_SYMLINK => SensorAction::Create,
         FILE_EVENT_DELETE => SensorAction::Delete,
         FILE_EVENT_RENAME => SensorAction::Rename,
         FILE_EVENT_CHANGE => SensorAction::Modify,
@@ -1295,6 +1327,7 @@ fn build_file_event_with_clock(
         .filter(|value| !value.is_empty())
         .and_then(|value| resolve_at_path(dir_fds, ev.pid, ev.aux_dfd, ev.aux_dfd_token, &value));
 
+    let link = link_details(ev, dir_fds, &target_filename);
     let user = linux_user_id(ev.uid);
     let path_truncated = truncation_marker(ev.flags, source_filename.is_some()).map(str::to_string);
 
@@ -1311,6 +1344,9 @@ fn build_file_event_with_clock(
             {
                 provenance.mark_derived("SourceFilename");
             }
+            if link.derived {
+                provenance.mark_derived("LinkTarget");
+            }
             provenance
         },
         platform: Platform::Linux,
@@ -1324,6 +1360,8 @@ fn build_file_event_with_clock(
         parent_process_start_key: None,
         payload: RawPayload::File(FileEventFields {
             source_filename,
+            link_type: link.kind.map(str::to_string),
+            link_target: link.target,
             target_filename: Some(target_filename),
             process_id: Some(ev.pid.to_string()),
             // `comm` is a short process name, not an executable path. Leave
@@ -1836,6 +1874,12 @@ fn attach_file_identity(
         (layout.mkdir_program, "vfs_mkdir"),
         ("handle_vfs_mkdir_identity_exit", "vfs_mkdir"),
         ("handle_vfs_rename_identity", "vfs_rename"),
+        // Kernels built without CONFIG_SECURITY_PATH lack the security_path hooks.
+        ("handle_link_identity", "security_path_link"),
+        ("handle_link_target_path", "security_path_link"),
+        ("handle_link_path", "security_path_link"),
+        ("handle_symlink_path", "security_path_symlink"),
+        ("handle_symlink_identity_exit", "vfs_symlink"),
     ] {
         attach_kprobe(bpf, program, function)?;
     }
@@ -1900,7 +1944,9 @@ fn features_for_program(program: &str) -> &'static [&'static str] {
         | "handle_vfs_mkdir_identity1"
         | "handle_vfs_mkdir_identity2"
         | "handle_vfs_mkdir_identity_exit"
-        | "handle_vfs_rename_identity" => &["file_identity"],
+        | "handle_vfs_rename_identity"
+        | "handle_link_identity"
+        | "handle_symlink_identity_exit" => &["file_identity"],
         "handle_module_load" | "handle_module_file" | "handle_module_memory" => &["module_load"],
         _ => &["file"],
     }
@@ -3146,6 +3192,188 @@ detection:
                 assert_eq!(fields.target_filename.as_deref(), Some("/tmp/new.txt"));
             }
             other => panic!("unexpected payload: {:?}", other),
+        }
+    }
+
+    /// `(LinkType, LinkTarget)` of the event for a link to `target`.
+    fn link_fields(kind: u32, target: &str, flags: u32) -> (Option<String>, Option<String>) {
+        let mut raw = file_event(kind, 99, "/etc/systemd/system/a.wants/x.service", "ln");
+        raw.aux_path = fixed(target);
+        raw.flags = flags;
+        let event = build_file_event(&raw, &DirFdIndex::new(), &mut 0).expect("link event");
+        assert_eq!(event.action, SensorAction::Create);
+        let RawPayload::File(fields) = event.payload else {
+            panic!("expected a file payload");
+        };
+        assert_eq!(
+            fields.target_filename.as_deref(),
+            Some("/etc/systemd/system/a.wants/x.service")
+        );
+        assert_eq!(fields.source_filename, None);
+        assert_eq!(fields.path_truncated, None);
+        (fields.link_type, fields.link_target)
+    }
+
+    #[test]
+    fn a_link_is_a_create_that_names_where_it_leads() {
+        let some = |kind: &str, target: &str| (Some(kind.to_string()), Some(target.to_string()));
+        assert_eq!(
+            link_fields(FILE_EVENT_LINK, "/etc/shadow", 0),
+            some("hard", "/etc/shadow")
+        );
+        assert_eq!(
+            link_fields(FILE_EVENT_SYMLINK, "/tmp/x.service", 0),
+            some("symbolic", "/tmp/x.service")
+        );
+        // A relative symbolic link is followed from its own directory.
+        assert_eq!(
+            link_fields(FILE_EVENT_SYMLINK, "../x.service", 0),
+            some("symbolic", "/etc/systemd/system/x.service")
+        );
+        assert_eq!(
+            link_fields(FILE_EVENT_SYMLINK, "../../../../../../etc/shadow", 0),
+            some("symbolic", "/etc/shadow")
+        );
+    }
+
+    #[test]
+    fn a_link_target_that_is_not_known_is_left_out() {
+        let hard = (Some("hard".to_string()), None);
+        assert_eq!(link_fields(FILE_EVENT_LINK, "", 0), hard);
+        assert_eq!(
+            link_fields(
+                FILE_EVENT_LINK,
+                "/tmp/cut",
+                super::super::events::FILE_FLAG_AUX_PATH_TRUNCATED
+            ),
+            hard
+        );
+    }
+
+    #[test]
+    fn a_hard_link_through_an_open_file_never_names_the_descriptor() {
+        let hard = |target: Option<&str>| (Some("hard".to_string()), target.map(str::to_string));
+        for alias in ["/proc/self/fd/3", "/proc/self/cwd/x", "/dev/fd/3"] {
+            assert_eq!(link_fields(FILE_EVENT_LINK, alias, 0), hard(None));
+        }
+        // The kernel's own path is taken as it is, on any mount.
+        assert_eq!(
+            link_fields(
+                FILE_EVENT_LINK,
+                "/etc/shadow",
+                super::super::events::FILE_FLAG_AUX_PATH_RESOLVED
+            ),
+            hard(Some("/etc/shadow"))
+        );
+        // Text stored in a symbolic link is kept even when it points there.
+        assert_eq!(
+            link_fields(FILE_EVENT_SYMLINK, "/proc/self/fd/3", 0)
+                .1
+                .as_deref(),
+            Some("/proc/self/fd/3")
+        );
+    }
+
+    #[test]
+    fn a_renamed_symbolic_link_keeps_its_target() {
+        use super::super::events::FILE_FLAG_SYMLINK_SOURCE;
+
+        let observed = |inode: u64, kind: u32, target: &str| {
+            let mut raw = file_event(kind, 99, "/home/a/Cu5fbzbl", "ln");
+            raw.aux_path = fixed(target);
+            (raw.device, raw.inode) = (7, inode);
+            raw
+        };
+        let renamed = |index: &DirFdIndex, inode: u64, flags: u32| {
+            let mut raw = observed(inode, FILE_EVENT_RENAME, "/home/a/Cu5fbzbl");
+            raw.path = fixed("/home/a/sub/.bash_history");
+            raw.flags = flags;
+            let event = build_file_event(&raw, index, &mut 0).expect("rename event");
+            assert_eq!(event.action, SensorAction::Rename);
+            let RawPayload::File(fields) = event.payload else {
+                panic!("expected a file payload");
+            };
+            assert_eq!(fields.source_filename.as_deref(), Some("/home/a/Cu5fbzbl"));
+            (fields.link_type, fields.link_target)
+        };
+        let symbolic =
+            |target: Option<&str>| (Some("symbolic".to_string()), target.map(str::to_string));
+
+        let mut index = DirFdIndex::new();
+        index
+            .links
+            .observe(&observed(1, FILE_EVENT_SYMLINK, "/dev/null"));
+        index
+            .links
+            .observe(&observed(2, FILE_EVENT_SYMLINK, "../x"));
+        let mut cut = observed(3, FILE_EVENT_SYMLINK, "/cut");
+        cut.flags = super::super::events::FILE_FLAG_AUX_PATH_TRUNCATED;
+        index.links.observe(&cut);
+
+        let link = FILE_FLAG_SYMLINK_SOURCE;
+        assert_eq!(renamed(&index, 1, link), symbolic(Some("/dev/null")));
+        // Relative text is followed from where the link is now.
+        assert_eq!(renamed(&index, 2, link), symbolic(Some("/home/a/x")));
+        // Cut short, or made before the sensor started.
+        assert_eq!(renamed(&index, 3, link), symbolic(None));
+        assert_eq!(renamed(&index, 4, link), symbolic(None));
+        assert_eq!(renamed(&index, 0, link), symbolic(None));
+        // The inode now belongs to an ordinary file.
+        assert_eq!(renamed(&index, 1, 0), (None, None));
+
+        index.links.observe(&observed(1, FILE_EVENT_DELETE, ""));
+        assert_eq!(renamed(&index, 1, link), symbolic(None));
+    }
+
+    #[test]
+    fn naming_an_unnamed_file_is_an_ordinary_create() {
+        assert_eq!(
+            link_fields(
+                FILE_EVENT_LINK,
+                "/proc/self/fd/3",
+                super::super::events::FILE_FLAG_UNNAMED_SOURCE
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_rule_can_tell_links_apart_by_where_they_lead() {
+        let rule = r#"
+title: Unit linked from outside the packaged units
+id: 0f8b6a3e-2b0c-4a35-9d44-7f3a8d8c1f20
+logsource:
+  product: linux
+  category: file_event
+detection:
+  selection:
+    TargetFilename|startswith: '/etc/systemd/system/'
+    LinkType: 'symbolic'
+  filter:
+    LinkTarget|startswith: '/usr/lib/systemd/system/'
+  condition: selection and not filter
+level: medium
+"#;
+        let mut engine = crate::engine::Engine::new_for_platform(Platform::Linux);
+        let rules = tempfile::tempdir().unwrap();
+        std::fs::write(rules.path().join("link.yml"), rule).unwrap();
+        engine.load_rules(rules.path()).unwrap();
+        assert!(engine.stats().failed_rules.is_empty());
+        let normalizer = crate::normalizer::Normalizer::new(Arc::new(HostState::default()));
+        for (target, expected) in [
+            ("/tmp/x.service", 1),
+            ("/usr/lib/systemd/system/x.service", 0),
+        ] {
+            let mut raw = file_event(
+                FILE_EVENT_SYMLINK,
+                u32::MAX - 1,
+                "/etc/systemd/system/x.service",
+                "ln",
+            );
+            raw.aux_path = fixed(target);
+            let event = build_file_event(&raw, &DirFdIndex::new(), &mut 0).unwrap();
+            let event = normalizer.normalize(&event).unwrap();
+            assert_eq!(engine.check_event(&event).len(), expected, "{target}");
         }
     }
 

@@ -138,7 +138,7 @@ These count fields, not rules: a rule that references a `Never` field inside an 
 | View | Platform | Always | Conditional | Never |
 | --- | --- | ---: | ---: | ---: |
 | `sysmon` | windows | 225 | 1172 | 70 |
-| `sysmon` | linux | 144 | 173 | 64 |
+| `sysmon` | linux | 144 | 181 | 64 |
 | `sysmon` | macos | 27 | 31 | 28 |
 | `auditd` | linux | 15 | 23 | 47 |
 

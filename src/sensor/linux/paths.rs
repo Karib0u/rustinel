@@ -57,7 +57,10 @@
 use std::collections::HashMap;
 use std::collections::VecDeque;
 
-use super::events::{FILE_FLAG_AUX_PATH_TRUNCATED, FILE_FLAG_PATH_TRUNCATED};
+use super::events::{
+    bytes_to_string, FileEvent, FILE_FLAG_AUX_PATH_RESOLVED, FILE_FLAG_AUX_PATH_TRUNCATED,
+    FILE_FLAG_PATH_TRUNCATED, FILE_FLAG_SYMLINK_SOURCE, FILE_FLAG_UNNAMED_SOURCE,
+};
 
 /// `dfd` value meaning "resolve against the process working directory".
 pub const AT_FDCWD: i32 = -100;
@@ -74,6 +77,57 @@ pub struct DirFdIndex {
     paths: HashMap<(u32, i32), IndexedDir>,
     order: VecDeque<(u32, i32)>,
     capacity: usize,
+    /// Kept here because the same ring reader fills and reads both.
+    pub(super) links: SymlinkIndex,
+}
+
+/// Targets of the symbolic links this sensor watched being made, by the link's
+/// `(device, inode)`, so a later rename can say where the link leads.
+///
+/// `ln -sf` over an existing file makes the link under a temporary name and
+/// renames it into place. Reading the target back from the filesystem instead
+/// could block the ring reader on a slow or hostile mount.
+#[derive(Default)]
+pub(super) struct SymlinkIndex {
+    targets: HashMap<(u32, u64), String>,
+    order: VecDeque<(u32, u64)>,
+}
+
+/// Links remembered before the oldest is dropped, at most 2 MiB of text.
+const SYMLINK_CAPACITY: usize = 4096;
+
+impl SymlinkIndex {
+    /// Learn from a file event before it is reported.
+    pub(super) fn observe(&mut self, event: &FileEvent) {
+        let key = (event.device, event.inode);
+        if event.inode == 0 {
+            return;
+        }
+        match event.kind {
+            FILE_EVENT_SYMLINK if event.flags & FILE_FLAG_AUX_PATH_TRUNCATED == 0 => {
+                let target = bytes_to_string(&event.aux_path);
+                if self.targets.insert(key, target).is_none() {
+                    self.order.push_back(key);
+                }
+                if self.order.len() > SYMLINK_CAPACITY {
+                    if let Some(oldest) = self.order.pop_front() {
+                        self.targets.remove(&oldest);
+                    }
+                }
+            }
+            // The inode number may be given to another link next.
+            FILE_EVENT_SYMLINK | FILE_EVENT_DELETE if self.targets.remove(&key).is_some() => {
+                self.order.retain(|held| *held != key);
+            }
+            _ => {}
+        }
+    }
+
+    fn get(&self, event: &FileEvent) -> Option<&str> {
+        self.targets
+            .get(&(event.device, event.inode))
+            .map(String::as_str)
+    }
 }
 
 struct IndexedDir {
@@ -97,6 +151,7 @@ impl DirFdIndex {
             paths: HashMap::new(),
             order: VecDeque::new(),
             capacity: capacity.max(1),
+            links: SymlinkIndex::default(),
         }
     }
 
@@ -138,7 +193,7 @@ impl DirFdIndex {
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.paths.len()
+        self.paths.len() + self.links.targets.len()
     }
 }
 
@@ -348,6 +403,76 @@ fn normalize_absolute(path: &str) -> String {
         out.push('/');
     }
     out
+}
+
+const FILE_EVENT_DELETE: u32 = 2;
+const FILE_EVENT_RENAME: u32 = 3;
+pub(super) const FILE_EVENT_LINK: u32 = 7;
+pub(super) const FILE_EVENT_SYMLINK: u32 = 8;
+
+/// What a link event says beyond the new name. Empty for every other event.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct LinkDetails {
+    pub kind: Option<&'static str>,
+    /// Absolute path the link leads to.
+    pub target: Option<String>,
+    /// `target` differs from the syscall argument.
+    pub derived: bool,
+}
+
+/// Describe the link `event` created at, or renamed to, `link_path`.
+///
+/// Naming an unnamed (`O_TMPFILE`) file is reported as an ordinary create: the
+/// file has no other name to point at, and its content is new.
+///
+/// A target that was cut short or cannot be resolved is left out rather than
+/// reported wrong.
+pub(super) fn link_details(event: &FileEvent, index: &DirFdIndex, link_path: &str) -> LinkDetails {
+    let kind = match event.kind {
+        FILE_EVENT_LINK if event.flags & FILE_FLAG_UNNAMED_SOURCE == 0 => "hard",
+        FILE_EVENT_SYMLINK => "symbolic",
+        FILE_EVENT_RENAME if event.flags & FILE_FLAG_SYMLINK_SOURCE != 0 => {
+            let target = index
+                .links
+                .get(event)
+                .map(|raw| symlink_target(raw, link_path));
+            return LinkDetails {
+                kind: Some("symbolic"),
+                derived: target.is_some(),
+                target,
+            };
+        }
+        _ => return LinkDetails::default(),
+    };
+    let raw = bytes_to_string(&event.aux_path);
+    let resolved = event.flags & FILE_FLAG_AUX_PATH_RESOLVED != 0;
+    let target = if raw.is_empty() || event.flags & FILE_FLAG_AUX_PATH_TRUNCATED != 0 {
+        None
+    } else if kind == "hard" && resolved {
+        Some(raw.clone())
+    } else if kind == "hard" {
+        // No file in /proc can be hard-linked, so such a path (or its /dev/fd
+        // alias) names an open file indirectly and is not where the link leads.
+        resolve_at_path(index, event.pid, event.aux_dfd, event.aux_dfd_token, &raw)
+            .filter(|path| !path.starts_with("/proc/") && !path.starts_with("/dev/fd/"))
+    } else {
+        Some(symlink_target(&raw, link_path))
+    };
+    LinkDetails {
+        kind: Some(kind),
+        derived: target.as_ref().is_some_and(|target| *target != raw),
+        target,
+    }
+}
+
+/// The path a symbolic link at `link_path` leads to, given the text stored in it.
+fn symlink_target(raw: &str, link_path: &str) -> String {
+    if raw.starts_with('/') {
+        normalize_absolute(raw)
+    } else {
+        // A relative symbolic link is followed from its own directory.
+        normalize_absolute(&format!("{link_path}/../{raw}"))
+    }
 }
 
 /// Describe which of an event's paths the kernel-side buffer cut short.

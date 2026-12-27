@@ -9,6 +9,8 @@
 //!   candidates, then emit them only on successful exit.
 //! - `syscalls/sys_enter_rename`, `renameat`, and `renameat2` queue rename
 //!   candidates, then emit them only on successful exit.
+//! - `syscalls/sys_enter_link`, `linkat`, `symlink`, and `symlinkat` queue link
+//!   candidates, then emit them only on successful exit.
 //! - `syscalls/sys_enter_mkdir` and `mkdirat` queue directory creates, then emit
 //!   them only on successful exit.
 //!
@@ -80,8 +82,10 @@ use aya_ebpf::{
 };
 
 use crate::events::{
-    event_metadata, FileEvent, FileIndexEvent, FILE_FLAG_AUX_PATH_TRUNCATED,
-    FILE_FLAG_PATH_RESOLVED, FILE_FLAG_PATH_TRUNCATED, FILE_FLAG_ROOT_CAPTURED, FILE_PATH_LEN,
+    event_metadata, FileEvent, FileIndexEvent, FILE_FLAG_AUX_PATH_RESOLVED,
+    FILE_FLAG_AUX_PATH_TRUNCATED,
+    FILE_FLAG_PATH_RESOLVED, FILE_FLAG_PATH_TRUNCATED, FILE_FLAG_ROOT_CAPTURED,
+    FILE_FLAG_SYMLINK_SOURCE, FILE_FLAG_UNNAMED_SOURCE, FILE_PATH_LEN,
 };
 use crate::file_identity_abi::FileIdentityOffsets;
 use crate::process::current_process_start_time;
@@ -133,6 +137,21 @@ pub struct FileTracepointOffsets {
     pub dup2_new_fd: u32,
     pub dup3_old_fd: u32,
     pub dup3_new_fd: u32,
+    pub linkat_old_dfd: u32,
+    pub linkat_old_path: u32,
+    pub linkat_new_dfd: u32,
+    pub linkat_new_path: u32,
+    pub linkat_ret: u32,
+    pub link_old_path: u32,
+    pub link_new_path: u32,
+    pub link_ret: u32,
+    pub symlinkat_target: u32,
+    pub symlinkat_dfd: u32,
+    pub symlinkat_path: u32,
+    pub symlinkat_ret: u32,
+    pub symlink_target: u32,
+    pub symlink_path: u32,
+    pub symlink_ret: u32,
 }
 
 #[no_mangle]
@@ -168,6 +187,8 @@ const FILE_KIND_CHANGE: u32 = 4;
 const FILE_KIND_DIR_OPEN: u32 = 5;
 /// Not a file event: discard every cached directory owned by this process.
 const FILE_KIND_INDEX_RESET: u32 = 6;
+const FILE_KIND_LINK: u32 = 7;
+const FILE_KIND_SYMLINK: u32 = 8;
 
 /// Ring buffer shared with the userspace loader for file events.
 ///
@@ -206,8 +227,8 @@ static FILE_SCRATCH: PerCpuArray<FileEvent> = PerCpuArray::with_max_entries(1, 0
 pub static FILE_IDENTITY_OFFSETS: Array<FileIdentityOffsets> =
     Array::with_max_entries(1, BPF_F_RDONLY_PROG);
 
-/// The mkdir dentry has no inode at function entry. Hold it until the matching
-/// return probe, then read the inode before the syscall exit emits the event.
+/// A new directory or symbolic link has no inode at function entry. Hold its
+/// dentry until the matching return probe, then read the inode before the syscall exit emits the event.
 #[map]
 static PENDING_MKDIR_DENTRY: HashMap<u32, u64> = HashMap::with_max_entries(16_384, 0);
 
@@ -284,6 +305,66 @@ pub fn handle_vfs_rmdir_identity2(ctx: ProbeContext) -> u32 {
 #[kprobe]
 pub fn handle_vfs_rename_identity(ctx: ProbeContext) -> u32 {
     unsafe { try_capture_rename_identity(ctx.arg::<u64>(0).unwrap_or(0)) }.unwrap_or(1)
+}
+
+// Hard links are captured at `security_path_link(old_dentry, new_dir, new_dentry)`
+// and symbolic links at `security_path_symlink(dir, dentry, old_name)`. Both run
+// after the kernel looked the names up, once per attempt, and overlayfs does not
+// call them for the links it makes internally. Each path walk is a program of
+// its own, so a kernel that refuses one still gets the rest.
+
+#[kprobe]
+pub fn handle_link_identity(ctx: ProbeContext) -> u32 {
+    unsafe { try_capture_link_identity(ctx.arg::<u64>(0).unwrap_or(0)) }.unwrap_or(1)
+}
+
+#[kprobe]
+pub fn handle_link_target_path(ctx: ProbeContext) -> u32 {
+    let old_dentry = ctx.arg::<u64>(0).unwrap_or(0);
+    let new_dir = ctx.arg::<u64>(1).unwrap_or(0);
+    if let Some(pending) = unsafe { pending_event(FILE_KIND_LINK) } {
+        unsafe {
+            // The existing file is on the same mount: a link cannot cross one.
+            if crate::exec_file::resolve_dentry_path(new_dir, old_dentry, &mut (*pending).aux_path)
+            {
+                (*pending).flags = ((*pending).flags & !FILE_FLAG_AUX_PATH_TRUNCATED)
+                    | FILE_FLAG_AUX_PATH_RESOLVED;
+            }
+        }
+    }
+    0
+}
+
+#[kprobe]
+pub fn handle_link_path(ctx: ProbeContext) -> u32 {
+    let new_dir = ctx.arg::<u64>(1).unwrap_or(0);
+    let new_dentry = ctx.arg::<u64>(2).unwrap_or(0);
+    unsafe { capture_new_name(FILE_KIND_LINK, new_dir, new_dentry) }
+}
+
+#[kprobe]
+pub fn handle_symlink_path(ctx: ProbeContext) -> u32 {
+    let dir = ctx.arg::<u64>(0).unwrap_or(0);
+    let dentry = ctx.arg::<u64>(1).unwrap_or(0);
+    unsafe {
+        // The link has no inode yet; `handle_symlink_identity_exit` reads it.
+        if dentry != 0 && pending_event(FILE_KIND_SYMLINK).is_some() {
+            let tid = bpf_get_current_pid_tgid() as u32;
+            let _ = PENDING_MKDIR_DENTRY.insert(&tid, &dentry, 0);
+        }
+        capture_new_name(FILE_KIND_SYMLINK, dir, dentry)
+    }
+}
+
+#[kretprobe]
+pub fn handle_symlink_identity_exit(_ctx: RetProbeContext) -> u32 {
+    let tid = bpf_get_current_pid_tgid() as u32;
+    let Some(dentry) = (unsafe { PENDING_MKDIR_DENTRY.get(&tid).copied() }) else {
+        return 0;
+    };
+    // overlayfs calls `vfs_symlink` again inside the first call. The link has no
+    // inode when the inner call returns, so this reads nothing until the last.
+    unsafe { try_capture_dentry_identity(dentry, FILE_KIND_SYMLINK) }.unwrap_or(1)
 }
 
 #[kprobe]
@@ -446,6 +527,82 @@ pub fn handle_rename_exit(ctx: TracePointContext) -> u32 {
             &ctx,
             FILE_KIND_RENAME,
             tracepoint_offset(core::ptr::addr_of!(FILE_TRACEPOINT_OFFSETS.rename_ret)),
+        )
+    }
+    .unwrap_or(1)
+}
+
+/// Queue a potential hard-link event for `linkat`.
+#[tracepoint]
+pub fn handle_linkat(ctx: TracePointContext) -> u32 {
+    unsafe { try_handle_linkat(&ctx) }.unwrap_or(1)
+}
+
+/// Emit a hard-link event only after `linkat` succeeds.
+#[tracepoint]
+pub fn handle_linkat_exit(ctx: TracePointContext) -> u32 {
+    unsafe {
+        try_handle_file_operation_exit(
+            &ctx,
+            FILE_KIND_LINK,
+            tracepoint_offset(core::ptr::addr_of!(FILE_TRACEPOINT_OFFSETS.linkat_ret)),
+        )
+    }
+    .unwrap_or(1)
+}
+
+/// Queue a potential hard-link event for `link`.
+#[tracepoint]
+pub fn handle_link(ctx: TracePointContext) -> u32 {
+    unsafe { try_handle_link(&ctx) }.unwrap_or(1)
+}
+
+/// Emit a hard-link event only after `link` succeeds.
+#[tracepoint]
+pub fn handle_link_exit(ctx: TracePointContext) -> u32 {
+    unsafe {
+        try_handle_file_operation_exit(
+            &ctx,
+            FILE_KIND_LINK,
+            tracepoint_offset(core::ptr::addr_of!(FILE_TRACEPOINT_OFFSETS.link_ret)),
+        )
+    }
+    .unwrap_or(1)
+}
+
+/// Queue a potential symbolic-link event for `symlinkat`.
+#[tracepoint]
+pub fn handle_symlinkat(ctx: TracePointContext) -> u32 {
+    unsafe { try_handle_symlinkat(&ctx) }.unwrap_or(1)
+}
+
+/// Emit a symbolic-link event only after `symlinkat` succeeds.
+#[tracepoint]
+pub fn handle_symlinkat_exit(ctx: TracePointContext) -> u32 {
+    unsafe {
+        try_handle_file_operation_exit(
+            &ctx,
+            FILE_KIND_SYMLINK,
+            tracepoint_offset(core::ptr::addr_of!(FILE_TRACEPOINT_OFFSETS.symlinkat_ret)),
+        )
+    }
+    .unwrap_or(1)
+}
+
+/// Queue a potential symbolic-link event for `symlink`.
+#[tracepoint]
+pub fn handle_symlink(ctx: TracePointContext) -> u32 {
+    unsafe { try_handle_symlink(&ctx) }.unwrap_or(1)
+}
+
+/// Emit a symbolic-link event only after `symlink` succeeds.
+#[tracepoint]
+pub fn handle_symlink_exit(ctx: TracePointContext) -> u32 {
+    unsafe {
+        try_handle_file_operation_exit(
+            &ctx,
+            FILE_KIND_SYMLINK,
+            tracepoint_offset(core::ptr::addr_of!(FILE_TRACEPOINT_OFFSETS.symlink_ret)),
         )
     }
     .unwrap_or(1)
@@ -753,7 +910,65 @@ unsafe fn try_capture_rename_identity(rename_data: u64) -> Result<u32, i64> {
     let Some(dentry) = read_kernel::<u64>(rename_data, offsets.renamedata_old_dentry) else {
         return Ok(0);
     };
-    try_capture_dentry_identity(dentry, FILE_KIND_RENAME)
+    let Some(pending) = pending_event(FILE_KIND_RENAME) else {
+        return Ok(0);
+    };
+    // overlayfs calls `vfs_rename` again inside the first call, on the files of
+    // its upper layer. The first call has the file the process named.
+    if (*pending).inode != 0 {
+        return Ok(0);
+    }
+    let Some(inode) = read_kernel::<u64>(dentry, offsets.dentry_inode) else {
+        return Ok(0);
+    };
+    if crate::exec_file::inode_is_symlink(inode) {
+        (*pending).flags |= FILE_FLAG_SYMLINK_SOURCE;
+    }
+    set_pending_identity(inode, FILE_KIND_RENAME)
+}
+
+/// This thread's pending event, if it is of `kind`.
+#[inline(always)]
+unsafe fn pending_event(kind: u32) -> Option<*mut FileEvent> {
+    let tid = bpf_get_current_pid_tgid() as u32;
+    let pending = FILE_PENDING.get_ptr_mut(&tid)?;
+    ((*pending).kind == kind).then_some(pending)
+}
+
+/// Replace the name given to the syscall with the one the kernel found.
+#[inline(always)]
+unsafe fn capture_new_name(kind: u32, parent: u64, dentry: u64) -> u32 {
+    if let Some(pending) = pending_event(kind) {
+        if crate::exec_file::resolve_dentry_path(parent, dentry, &mut (*pending).path) {
+            (*pending).flags =
+                ((*pending).flags & !FILE_FLAG_PATH_TRUNCATED) | FILE_FLAG_PATH_RESOLVED;
+        }
+    }
+    0
+}
+
+#[inline(always)]
+unsafe fn try_capture_link_identity(dentry: u64) -> Result<u32, i64> {
+    let Some(offsets) = FILE_IDENTITY_OFFSETS.get(0) else {
+        return Ok(0);
+    };
+    if offsets.enabled == 0 {
+        return Ok(0);
+    }
+    let Some(inode) = read_kernel::<u64>(dentry, offsets.dentry_inode) else {
+        return Ok(0);
+    };
+    let unnamed = crate::exec_file::inode_links(inode) == Some(0);
+    if let Some(pending) = pending_event(FILE_KIND_LINK) {
+        // The kernel may look the names up again and retry, so the last attempt
+        // decides.
+        (*pending).flags = if unnamed {
+            (*pending).flags | FILE_FLAG_UNNAMED_SOURCE
+        } else {
+            (*pending).flags & !FILE_FLAG_UNNAMED_SOURCE
+        };
+    }
+    set_pending_identity(inode, FILE_KIND_LINK)
 }
 
 #[inline(always)]
@@ -989,7 +1204,13 @@ unsafe fn try_handle_rename(ctx: &TracePointContext) -> Result<u32, i64> {
     let new_path_ptr = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
         FILE_TRACEPOINT_OFFSETS.rename_new_path
     )))?;
-    queue_rename_event_from_args(AT_FDCWD, old_path_ptr, AT_FDCWD, new_path_ptr)
+    queue_two_path_event(
+        FILE_KIND_RENAME,
+        AT_FDCWD,
+        old_path_ptr,
+        AT_FDCWD,
+        new_path_ptr,
+    )
 }
 
 #[inline(always)]
@@ -1109,7 +1330,13 @@ unsafe fn queue_rename_event(ctx: &TracePointContext) -> Result<u32, i64> {
     let new_path_ptr: u64 = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
         FILE_TRACEPOINT_OFFSETS.renameat_new_path
     )))?;
-    queue_rename_event_from_args(old_dfd, old_path_ptr, new_dfd, new_path_ptr)
+    queue_two_path_event(
+        FILE_KIND_RENAME,
+        old_dfd,
+        old_path_ptr,
+        new_dfd,
+        new_path_ptr,
+    )
 }
 
 #[inline(always)]
@@ -1126,11 +1353,72 @@ unsafe fn try_handle_renameat2(ctx: &TracePointContext) -> Result<u32, i64> {
     let new_path_ptr: u64 = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
         FILE_TRACEPOINT_OFFSETS.renameat2_new_path
     )))?;
-    queue_rename_event_from_args(old_dfd, old_path_ptr, new_dfd, new_path_ptr)
+    queue_two_path_event(
+        FILE_KIND_RENAME,
+        old_dfd,
+        old_path_ptr,
+        new_dfd,
+        new_path_ptr,
+    )
 }
 
 #[inline(always)]
-unsafe fn queue_rename_event_from_args(
+unsafe fn try_handle_linkat(ctx: &TracePointContext) -> Result<u32, i64> {
+    let old_dfd = ctx.read_at::<i64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.linkat_old_dfd
+    )))? as i32;
+    let old_path_ptr = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.linkat_old_path
+    )))?;
+    let new_dfd = ctx.read_at::<i64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.linkat_new_dfd
+    )))? as i32;
+    let new_path_ptr = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.linkat_new_path
+    )))?;
+    queue_two_path_event(FILE_KIND_LINK, old_dfd, old_path_ptr, new_dfd, new_path_ptr)
+}
+
+#[inline(always)]
+unsafe fn try_handle_link(ctx: &TracePointContext) -> Result<u32, i64> {
+    let old_path_ptr = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.link_old_path
+    )))?;
+    let new_path_ptr = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.link_new_path
+    )))?;
+    queue_two_path_event(FILE_KIND_LINK, AT_FDCWD, old_path_ptr, AT_FDCWD, new_path_ptr)
+}
+
+/// The first argument is the text stored in the link, not a path to resolve.
+#[inline(always)]
+unsafe fn try_handle_symlinkat(ctx: &TracePointContext) -> Result<u32, i64> {
+    let old_path_ptr = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.symlinkat_target
+    )))?;
+    let new_dfd = ctx.read_at::<i64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.symlinkat_dfd
+    )))? as i32;
+    let new_path_ptr = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.symlinkat_path
+    )))?;
+    queue_two_path_event(FILE_KIND_SYMLINK, AT_FDCWD, old_path_ptr, new_dfd, new_path_ptr)
+}
+
+#[inline(always)]
+unsafe fn try_handle_symlink(ctx: &TracePointContext) -> Result<u32, i64> {
+    let old_path_ptr = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.symlink_target
+    )))?;
+    let new_path_ptr = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
+        FILE_TRACEPOINT_OFFSETS.symlink_path
+    )))?;
+    queue_two_path_event(FILE_KIND_SYMLINK, AT_FDCWD, old_path_ptr, AT_FDCWD, new_path_ptr)
+}
+
+#[inline(always)]
+unsafe fn queue_two_path_event(
+    kind: u32,
     old_dfd: i32,
     old_path_ptr: u64,
     new_dfd: i32,
@@ -1150,8 +1438,14 @@ unsafe fn queue_rename_event_from_args(
     let Some(target_truncated) = read_user_path(new_path_ptr, &mut (*event).path) else {
         return Ok(0);
     };
-    let Some(source_truncated) = read_user_path(old_path_ptr, &mut (*event).aux_path) else {
-        return Ok(0);
+    let source_truncated = match read_user_path(old_path_ptr, &mut (*event).aux_path) {
+        Some(truncated) => truncated,
+        // `linkat` with `AT_EMPTY_PATH` names its source by descriptor alone.
+        None if kind == FILE_KIND_LINK => {
+            (*event).aux_path[0] = 0;
+            false
+        }
+        None => return Ok(0),
     };
 
     let mut flags = 0u32;
@@ -1163,7 +1457,7 @@ unsafe fn queue_rename_event_from_args(
     }
 
     let pid_tgid = bpf_get_current_pid_tgid();
-    (*event).kind = FILE_KIND_RENAME;
+    (*event).kind = kind;
     (*event).pid = (pid_tgid >> 32) as u32;
     (*event).uid = crate::task_identity::effective_uid().unwrap_or(u32::MAX);
     (*event).flags = flags;
@@ -1207,7 +1501,12 @@ unsafe fn emit_pending_file_event(
     if should_emit && (kind == kind_a || kind == kind_b || kind == kind_c) {
         if matches!(
             kind,
-            FILE_KIND_CREATE | FILE_KIND_DELETE | FILE_KIND_RENAME | FILE_KIND_CHANGE
+            FILE_KIND_CREATE
+                | FILE_KIND_DELETE
+                | FILE_KIND_RENAME
+                | FILE_KIND_CHANGE
+                | FILE_KIND_LINK
+                | FILE_KIND_SYMLINK
         ) {
             ((*pending).event_time_ns, (*pending).source_seq) = event_metadata();
         }

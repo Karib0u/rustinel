@@ -380,6 +380,18 @@ pub struct FileEventFields {
     #[serde(rename = "SourceFilename", skip_serializing_if = "Option::is_none")]
     pub source_filename: Option<String>,
 
+    /// `hard` or `symbolic` when the created file is a link (Linux).
+    #[serde(rename = "LinkType", default, skip_serializing_if = "Option::is_none")]
+    pub link_type: Option<String>,
+
+    /// Absolute path the link leads to.
+    #[serde(
+        rename = "LinkTarget",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub link_target: Option<String>,
+
     #[serde(rename = "TargetFilename", skip_serializing_if = "Option::is_none")]
     pub target_filename: Option<String>,
 

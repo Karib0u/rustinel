@@ -453,6 +453,14 @@ pub struct EcsAlert {
     #[serde(rename = "file.path", skip_serializing_if = "Option::is_none")]
     pub file_path: Option<String>,
 
+    /// What a link leads to.
+    #[serde(rename = "file.target_path", skip_serializing_if = "Option::is_none")]
+    pub file_target_path: Option<String>,
+
+    /// `hard` or `symbolic`.
+    #[serde(rename = "edr.file.link_type", skip_serializing_if = "Option::is_none")]
+    pub edr_file_link_type: Option<String>,
+
     #[serde(rename = "file.name", skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
 

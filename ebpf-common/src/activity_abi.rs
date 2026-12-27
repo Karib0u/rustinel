@@ -44,7 +44,7 @@ pub fn ia32_successful_exit(status: u32, result: i64) -> bool {
 
 #[inline(always)]
 pub fn ia32_file_syscall(id: i64) -> bool {
-    // i386 syscall table: legacy open/creat/unlink/rename/mkdir/rmdir and
+    // i386 syscall table: legacy open/creat/link/unlink/rename/mkdir/rmdir/symlink and
     // the corresponding *at operations (openat2 and renameat2 included).
-    matches!(id, 5 | 8 | 10 | 38..=40 | 295 | 296 | 301 | 302 | 353 | 437)
+    matches!(id, 5 | 8..=10 | 38..=40 | 83 | 295 | 296 | 301..=304 | 353 | 437)
 }
