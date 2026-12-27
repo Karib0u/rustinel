@@ -1120,6 +1120,16 @@ unsafe fn try_queue_open(flags: u64, dfd: i32, path_ptr: u64) -> Result<u32, i64
     Ok(0)
 }
 
+/// Whether this thread is inside an open that asked for write access.
+#[inline(always)]
+pub fn opening_for_write() -> bool {
+    let tid = bpf_get_current_pid_tgid() as u32;
+    match unsafe { FILE_PENDING.get(&tid) } {
+        Some(pending) => matches!(pending.kind, FILE_KIND_CREATE | FILE_KIND_CHANGE),
+        None => false,
+    }
+}
+
 #[inline(always)]
 unsafe fn try_handle_open_exit(ctx: &TracePointContext, ret_offset: usize) -> Result<u32, i64> {
     let ret: i64 = ctx.read_at::<i64>(ret_offset)?;

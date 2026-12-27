@@ -135,13 +135,19 @@ const PROCESS_EVENT_FORK: u32 = 3;
 
 #[inline(always)]
 pub unsafe fn current_process_start_time(pid: u32) -> u64 {
+    process_start_time(pid, aya_ebpf::helpers::bpf_get_current_task())
+}
+
+/// Sensor-minted identity of thread group `pid`, with `task` any of its threads.
+#[inline(always)]
+pub unsafe fn process_start_time(pid: u32, task: u64) -> u64 {
     if let Some(start) = PROCESS_START_TIMES.get(&pid) {
         return *start;
     }
     let Some(inventory) = PROCESS_INVENTORY.get(&pid) else {
         return 0;
     };
-    let Some(start) = crate::task_identity::start_boottime() else {
+    let Some(start) = crate::task_identity::start_boottime_of(task) else {
         return 0;
     };
     let hz = inventory.clock_ticks_per_second;

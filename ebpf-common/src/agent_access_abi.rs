@@ -1,9 +1,9 @@
-//! Another process reaching for the agent's eBPF objects or its memory.
+//! Another process reaching for the agent's eBPF objects.
 //!
 //! The probes in `ebpf/src/agent_access.rs` report a process that asks the
-//! kernel for one of the agent's maps, programs or links by ID, and one that
-//! asks for ptrace-level access to the agent. Either is the first step of
-//! tampering with the sensor; see `src/sensor/linux/agent_access.rs`.
+//! kernel for one of the agent's maps, programs or links by ID, which is a
+//! first step of tampering with the sensor; see
+//! `src/sensor/linux/agent_access.rs`.
 
 /// `BPF_MAP_GET_FD_BY_ID` named one of the agent's maps.
 pub const ACCESS_BPF_MAP: u32 = 1;
@@ -11,8 +11,6 @@ pub const ACCESS_BPF_MAP: u32 = 1;
 pub const ACCESS_BPF_PROG: u32 = 2;
 /// `BPF_LINK_GET_FD_BY_ID` named one of the agent's links.
 pub const ACCESS_BPF_LINK: u32 = 3;
-/// A ptrace access check in attach mode against the agent.
-pub const ACCESS_PTRACE: u32 = 4;
 
 const BPF_PROG_GET_FD_BY_ID: u32 = 13;
 const BPF_MAP_GET_FD_BY_ID: u32 = 14;
@@ -29,11 +27,6 @@ pub const fn object_kind(command: u32) -> Option<u32> {
         _ => None,
     }
 }
-
-/// `PTRACE_MODE_ATTACH` from `include/linux/ptrace.h`: ptrace itself,
-/// `pidfd_getfd`, `process_vm_readv`/`writev` and `/proc/<pid>/mem`. Read mode
-/// covers `ps` and `/proc/<pid>/fd` listings, which are not reported.
-pub const PTRACE_MODE_ATTACH: u32 = 0x02;
 
 /// Key of `AGENT_OBJECT_IDS`: `(kind << 32) | id`, with `kind` one of the
 /// `ACCESS_BPF_*` constants.
@@ -52,7 +45,8 @@ pub struct AgentAccessConfig {
     /// The agent's thread group ID in the initial PID namespace. Zero turns
     /// every probe off.
     pub agent_tgid: u32,
-    /// Offset of `task_struct.tgid`; zero keeps the ptrace probe quiet.
+    /// Offset of `task_struct.tgid`; zero keeps the process access
+    /// probes quiet.
     pub task_tgid: u32,
 }
 
@@ -67,9 +61,9 @@ pub struct AgentAccessEvent {
     pub pid: u32,
     pub tid: u32,
     pub uid: u32,
-    /// The map, program or link ID; the agent's PID for ptrace.
+    /// The map, program or link ID.
     pub target_id: u32,
-    /// The ptrace mode bits, or `open_flags` of the `bpf(2)` request.
+    /// `open_flags` of the `bpf(2)` request.
     pub mode: u32,
     /// What the kernel answered: a new descriptor or 0 when it allowed the
     /// access, a negative errno when it refused.

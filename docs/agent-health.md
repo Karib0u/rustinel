@@ -76,10 +76,11 @@ Kernel probes report both, and Rustinel raises an alert naming the process that 
 | `edr.agent.access.allowed` | Attempts the kernel allowed |
 | `edr.agent.access.targets` | For `bpf_object_access`, the objects asked for, such as `map PROCESS_RING (id 12)`, at most 16 |
 | `edr.agent.access.targets_omitted` | Objects asked for beyond those listed |
-| `edr.agent.access.ptrace_modes` | For `ptrace_access`, the distinct access modes the kernel checked: `attach_realcreds` for `ptrace`, `pidfd_getfd` and `process_vm_readv`, `attach_fscreds` for `/proc/<pid>/mem` |
+| `edr.agent.access.operations` | For `ptrace_access`, the distinct operations tried, named like `DesiredAccess` in [Linux process access](field-availability.md#linux-process-access), or `other` |
 
 The bpf alert covers `BPF_MAP_GET_FD_BY_ID`, `BPF_PROG_GET_FD_BY_ID` and `BPF_LINK_GET_FD_BY_ID` for any object the agent loaded.
-The ptrace alert covers attach-mode access checks: `ptrace` itself, `pidfd_getfd`, `process_vm_readv` and `process_vm_writev`, and `/proc/<pid>/mem`.
+The ptrace alert is built on the same events as Sigma's `process_access`, but needs no rule, and it counts every attempt while Sigma sees repeats once a minute.
+It covers attach-mode access checks: `ptrace` itself, `pidfd_getfd`, `process_vm_readv` and `process_vm_writev`, and `/proc/<pid>/mem`.
 Read-mode access such as `ps` or listing `/proc/<pid>/fd` is not reported.
 An alert reports every attempt the probes see, with what the kernel answered: a `bpf_object_access` alert with `failure` is a process without `CAP_SYS_ADMIN` trying, one with `success` got a descriptor to the object.
 For ptrace, `success` means the kernel's checks and every LSM allowed the access, and `failure` that one of them, such as Yama, refused it.

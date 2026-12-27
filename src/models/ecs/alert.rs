@@ -823,13 +823,13 @@ pub struct AgentAccess {
         skip_serializing_if = "is_zero"
     )]
     pub targets_omitted: u64,
-    /// The distinct ptrace access modes checked, such as `attach_realcreds`
-    /// for `ptrace` and `pidfd_getfd`, `attach_fscreds` for `/proc/<pid>/mem`.
+    /// For ptrace access, the distinct operations tried, named like
+    /// `DesiredAccess` of a process access event, or `other`.
     #[serde(
-        rename = "edr.agent.access.ptrace_modes",
+        rename = "edr.agent.access.operations",
         skip_serializing_if = "Vec::is_empty"
     )]
-    pub ptrace_modes: Vec<String>,
+    pub operations: Vec<String>,
     /// The process that made the attempts, lifted into `process.*` and
     /// `user.*`.
     #[serde(flatten)]
