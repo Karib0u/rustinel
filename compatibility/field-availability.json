@@ -21313,7 +21313,7 @@
       "field": "NamespaceTypes",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "always on success; a refused `setns` does not have to name the types it was for"
+      "reason": "always on success; a refused `setns` does not have to name the types it was for, and a call blocked by seccomp never does"
     },
     {
       "view": "sysmon",

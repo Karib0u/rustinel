@@ -205,7 +205,8 @@ pub(super) fn build_event(
 mod tests {
     use super::super::super::namespace_abi::TYPE_USER;
     use super::*;
-    use crate::models::{EventFields, FieldViewName, NormalizedEvent};
+    use crate::models::ecs::EcsAlert;
+    use crate::models::{Alert, EventFields, FieldViewName, NormalizedEvent};
     use crate::normalizer::Normalizer;
     use crate::state::HostState;
     use std::sync::Arc;
@@ -314,7 +315,7 @@ mod tests {
     }
 
     /// Alerts of one rule for each event.
-    fn matches(logsource: &str, detection: &str, events: &[NamespaceEvent]) -> Vec<usize> {
+    fn alerts(logsource: &str, detection: &str, events: &[NamespaceEvent]) -> Vec<Vec<Alert>> {
         let rule = format!(
             "title: Namespace\nid: 5b0b8a5a-9a0f-4f0b-8f0e-0a4d2c1f7e22\n\
              logsource:\n  product: linux\n  {logsource}\ndetection:\n{detection}\nlevel: high\n"
@@ -326,8 +327,26 @@ mod tests {
         assert!(engine.stats().failed_rules.is_empty());
         events
             .iter()
-            .map(|ev| engine.check_event(&normalized(ev)).len())
+            .map(|ev| engine.check_event(&normalized(ev)))
             .collect()
+    }
+
+    fn matches(logsource: &str, detection: &str, events: &[NamespaceEvent]) -> Vec<usize> {
+        alerts(logsource, detection, events)
+            .iter()
+            .map(Vec::len)
+            .collect()
+    }
+
+    #[test]
+    fn alerts_carry_the_ecs_outcome() {
+        let detection = "  selection:\n    Operation: setns\n  condition: selection";
+        let events = [joined(HOST_MNT), event(OPERATION_SETNS, 0, -1)];
+        let outcomes = alerts("category: namespace_change", detection, &events)
+            .iter()
+            .map(|alerts| EcsAlert::from(&alerts[0]).event_outcome.unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(outcomes, ["success", "failure"]);
     }
 
     #[test]

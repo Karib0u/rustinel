@@ -2294,7 +2294,7 @@ const LINUX_NAMESPACE_CHANGE: &[FieldContract] = &[
     conditional(
         "NamespaceTypes",
         Some(UNRELEASED),
-        "always on success; a refused `setns` does not have to name the types it was for",
+        "always on success; a refused `setns` does not have to name the types it was for, and a call blocked by seccomp never does",
     ),
     conditional(
         "HostNamespaces",

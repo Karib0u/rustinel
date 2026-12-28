@@ -12,6 +12,9 @@
 //! and the exit hook compares them. Joining a namespace the thread is already
 //! in changes nothing and is not reported.
 //!
+//! Container runtimes block these calls with a seccomp filter. Such a call has
+//! an exit but no entry, and is reported as refused.
+//!
 //! `clone` is reported from `handle_fork` in `process.rs`, which already knows
 //! its flags. The kernel has not run the new process by then, so there are no
 //! IDs.
@@ -174,7 +177,24 @@ unsafe fn left_tracepoint(ctx: &TracePointContext, offset: u32, operation: u32) 
     if offset == 0 {
         return None;
     }
-    left(ctx.read_at::<i64>(offset as usize).ok()?, operation)
+    let ret = ctx.read_at::<i64>(offset as usize).ok()?;
+    if NAMESPACE_PENDING.get(&bpf_get_current_pid_tgid()).is_none() {
+        return blocked(ret, operation);
+    }
+    left(ret, operation)
+}
+
+/// A seccomp filter ends a call before the entry hook, but not before the exit
+/// hook. So a refusal without an entry is a call that such a filter blocked.
+/// The exit hook has no arguments, so the types stay unknown.
+#[inline(always)]
+unsafe fn blocked(ret: i64, operation: u32) -> Option<u32> {
+    if ret != -EPERM && ret != -EACCES {
+        return None;
+    }
+    let unknown = [0; TYPE_COUNT];
+    let uid = crate::task_identity::effective_uid().unwrap_or(u32::MAX);
+    report(operation, 0, ret as i32, uid, &unknown, &unknown)
 }
 
 /// The kernel passes the user's registers, not the arguments.

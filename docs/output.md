@@ -51,7 +51,7 @@ One JSON object per line, following ECS 9.6.0.
 | `event.code` | Sysmon-style or native event ID |
 | `event.dataset` | `edr.<family>`, see below |
 | `event.provider` | The originating Rustinel sensor: `etw`, `windows_event_log`, `ebpf`, `journald`, `esf`, or `bpf` |
-| `event.outcome` | `success` or `failure`, on [Linux authentication](linux-auth-log.md) records that report one |
+| `event.outcome` | `success` or `failure`, on process access, namespace changes, access to the agent, and [Linux authentication](linux-auth-log.md) records that report one |
 | `event.sequence` | Native sequence number, when the source has one |
 | `event.count` | Rollup alerts only: repeats suppressed by [deduplication](detection.md#deduplication) |
 | `rule.name` | Rule title |

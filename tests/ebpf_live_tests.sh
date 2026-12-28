@@ -56,6 +56,7 @@ run linux_self_injection live_memory_made_executable_is_reported_once_per_kind
 run linux_namespaces live_setns_names_the_host_and_repeats_are_dropped
 run linux_namespaces live_new_namespaces_are_reported_for_clone_and_unshare
 run linux_namespaces live_escape_from_a_container_is_reported_with_its_id
+run linux_namespaces live_calls_blocked_by_seccomp_are_reported
 if [[ $(uname -m) == x86_64 ]]; then
   run linux_namespaces live_32_bit_calls_are_reported
 fi

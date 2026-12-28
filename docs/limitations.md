@@ -161,9 +161,10 @@ Fields each platform never fills are listed in [Field availability](field-availa
 - **Some container escapes change no namespace.**
   Starting a privileged container with the host's disk mounted is one, and so is a kernel exploit that needs no namespace.
 - **Some namespace changes are not reported.**
-  This is the case for a `clone` that fails, for calls that a seccomp filter blocks, and for calls that fail with an error other than `EPERM` or `EACCES`.
-  32-bit programs are covered only for `setns` and `unshare`, and only on x86-64.
-  A refused `setns` has no `NamespaceTypes` when the caller did not name any.
+  This is the case for a `clone` that fails, and for calls that fail with an error other than `EPERM` or `EACCES`.
+  `nsenter` can also fail before it calls `setns`, when it may not open `/proc/<pid>/ns/`.
+  32-bit programs are covered only for `setns` and `unshare`, only on x86-64, and not when a seccomp filter blocks the call.
+  A refused `setns` has no `NamespaceTypes` when the caller did not name any, and neither has a call that a seccomp filter blocked.
   `setns` and `unshare` can change a single thread, but the event names only the process.
   The agent's own changes are left out.
   Without BTF there are no events for `setns` and `unshare`.

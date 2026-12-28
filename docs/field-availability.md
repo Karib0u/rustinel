@@ -98,9 +98,9 @@ Sysmon has no such event, so the category is Rustinel's own and the event has no
 | Field | Meaning |
 | --- | --- |
 | `Operation` | `setns` when it entered existing namespaces, `unshare` when it moved itself into new ones, `clone` when it started a child in new ones. |
-| `NamespaceTypes` | The types that changed: `mnt`, `pid`, `net`, `ipc`, `uts`, `user`, `cgroup`, `time`. For a refused call, the types it asked for. |
+| `NamespaceTypes` | The types that changed: `mnt`, `pid`, `net`, `ipc`, `uts`, `user`, `cgroup`, `time`. For a refused call, the types it asked for, if known. |
 | `HostNamespaces` | Those of them where the process is now in the host's namespace. Absent if there are none, or if Rustinel cannot tell. |
-| `AccessOutcome`, `ReturnCode` | `success` and `0`, or `failure` and the error number: `1` for `EPERM`, `13` for `EACCES`. |
+| `AccessOutcome`, `ReturnCode` | `success` and `0`, or `failure` and the error number: `1` for `EPERM`, `13` for `EACCES`. This includes calls blocked by a seccomp filter, as Docker uses by default. |
 | `Image`, `ProcessId`, `User` | The process that made the call, with its effective user at that time. |
 | `ContainerId`, `ContainerRuntime`, `CgroupPath` | The container the process belongs to. Entering another namespace does not change it. |
 

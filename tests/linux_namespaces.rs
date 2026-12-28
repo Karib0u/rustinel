@@ -221,30 +221,39 @@ async fn live_new_namespaces_are_reported_for_clone_and_unshare() {
     );
 }
 
+/// A running container, removed at the end.
+struct Container(String);
+
+impl Container {
+    fn start(options: &[&str]) -> Self {
+        let started = Command::new("docker")
+            .args(["run", "-d"])
+            .args(options)
+            .args(["docker.io/library/alpine:3.20", "sleep", "600"])
+            .stderr(Stdio::inherit())
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "docker run failed");
+        Self(String::from_utf8(started.stdout).unwrap().trim().into())
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "-f", &self.0])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
 /// falco#974: a privileged container that shares the host's PID namespace needs
 /// nothing but `nsenter` to get out.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires root, docker, kernel BTF, and a built eBPF object"]
 async fn live_escape_from_a_container_is_reported_with_its_id() {
-    struct Container(String);
-    impl Drop for Container {
-        fn drop(&mut self) {
-            let _ = Command::new("docker")
-                .args(["rm", "-f", &self.0])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-    }
-
-    let started = Command::new("docker")
-        .args(["run", "-d", "--privileged", "--pid=host"])
-        .args(["docker.io/library/alpine:3.20", "sleep", "600"])
-        .stderr(Stdio::inherit())
-        .output()
-        .unwrap();
-    assert!(started.status.success(), "docker run failed");
-    let container = Container(String::from_utf8(started.stdout).unwrap().trim().into());
+    let container = Container::start(&["--privileged", "--pid=host"]);
 
     let mut watch = Watch::start();
     let mut escape = Command::new("docker")
@@ -265,6 +274,38 @@ async fn live_escape_from_a_container_is_reported_with_its_id() {
         ("setns", "mnt".to_string(), "mnt".to_string(), "0")
     );
     assert_eq!(seen[0].container.container_id.as_ref(), Some(&container.0));
+}
+
+/// Docker's default seccomp filter blocks these calls before the kernel runs
+/// them, so the entry hook never sees them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires root, docker, kernel BTF, and a built eBPF object"]
+async fn live_calls_blocked_by_seccomp_are_reported() {
+    let container = Container::start(&[]);
+    let mut watch = Watch::start();
+    for (command, operation) in [
+        (&["unshare", "-U", "-r", "-n", "true"][..], "unshare"),
+        (&["nsenter", "-t", "1", "-m", "true"], "setns"),
+    ] {
+        let status = Command::new("docker")
+            .args(["exec", &container.0])
+            .args(command)
+            .status()
+            .unwrap();
+        assert!(!status.success(), "{operation} was not blocked");
+        let seen = watch
+            .until(
+                |event, _| event.process_name.as_deref() == Some(command[0]),
+                |_| true,
+            )
+            .await;
+        // The filter ends the call before its arguments can be read.
+        assert_eq!(
+            summary(&seen[0]),
+            (operation, String::new(), String::new(), "1")
+        );
+        assert_eq!(seen[0].container.container_id.as_ref(), Some(&container.0));
+    }
 }
 
 /// 32-bit system calls skip the tracepoints and have probes of their own.
