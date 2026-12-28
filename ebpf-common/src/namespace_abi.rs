@@ -63,16 +63,23 @@ pub const fn types_of(flags: u32) -> u32 {
     types
 }
 
+/// 1 unless `value` is zero, by the carry out of 32 bits.
+#[inline(always)]
+pub const fn one_if_set(value: u32) -> u32 {
+    ((value as u64 + u32::MAX as u64) >> 32) as u32
+}
+
 /// The type mask of the IDs that differ. Zero stands for an ID that could not
 /// be read, which is no change.
+///
+/// Without a branch for each type: the verifier of Linux 5.10 follows every
+/// combination of them and gives up.
 #[inline(always)]
 pub fn changed(old: &[u32; TYPE_COUNT], new: &[u32; TYPE_COUNT]) -> u32 {
     let mut types = 0;
     let mut i = 0;
     while i < TYPE_COUNT {
-        if old[i] != 0 && new[i] != 0 && old[i] != new[i] {
-            types |= 1 << i;
-        }
+        types |= (one_if_set(old[i]) & one_if_set(new[i]) & one_if_set(old[i] ^ new[i])) << i;
         i += 1;
     }
     types

@@ -108,13 +108,10 @@ Stable reason codes in schema version 1 are:
 | `process_tampering` (Linux: memory made executable) | | ✓ | |
 | `namespace_change` (Rustinel's own category) | | ✓ | |
 | `driver_load` (Linux: kernel modules) | ✓ | ✓ | |
-| `ps_script`, `ps_module` | ✓ | | |
-| `ps_classic_start` (also `service: powershell-classic`) | ✓ | | |
+| `ps_script`, `ps_module`, `ps_classic_start` (also `service: powershell-classic`) | ✓ | | |
 | `wmi_event`, `service: wmi` | ✓ | | |
-| `service_creation` | ✓ | | |
-| `task_creation` | ✓ | | |
-| `service: security` | ✓ | | |
-| `service: windefend` | ✓ | | |
+| `service_creation`, `task_creation` | ✓ | | |
+| `service: security`, `service: windefend` | ✓ | | |
 | `category: antivirus` (no product) | ✓ | | |
 | `service: auditd` | | ✓ | |
 | `service: auth`, `service: sshd`, `service: sudo` | | ✓ | |

@@ -30,6 +30,7 @@ use aya_ebpf::{
     helpers::{
         bpf_get_current_cgroup_id, bpf_get_current_comm, bpf_get_current_pid_tgid,
         bpf_get_current_task, bpf_ktime_get_boot_ns, bpf_probe_read_kernel,
+        generated::bpf_probe_read_kernel as bpf_probe_read_kernel_raw,
     },
     macros::{kprobe, kretprobe, map, tracepoint},
     maps::{Array, LruHashMap},
@@ -39,7 +40,7 @@ use aya_ebpf::{
 use crate::agent_access::other_than_agent;
 use crate::events::event_metadata;
 use crate::namespace_abi::{
-    changed, types_of, NamespaceEvent, NamespaceOffsets, NamespaceTracepointOffsets, EACCES, EPERM,
+    changed, one_if_set, types_of, NamespaceEvent, NamespaceOffsets, NamespaceTracepointOffsets, EACCES, EPERM,
     MISSING, NAMESPACE_FLAGS, OPERATION_CLONE, OPERATION_SETNS, OPERATION_UNSHARE, REPEAT_AFTER_NS,
     TYPE_COUNT, TYPE_USER,
 };
@@ -177,24 +178,7 @@ unsafe fn left_tracepoint(ctx: &TracePointContext, offset: u32, operation: u32) 
     if offset == 0 {
         return None;
     }
-    let ret = ctx.read_at::<i64>(offset as usize).ok()?;
-    if NAMESPACE_PENDING.get(&bpf_get_current_pid_tgid()).is_none() {
-        return blocked(ret, operation);
-    }
-    left(ret, operation)
-}
-
-/// A seccomp filter ends a call before the entry hook, but not before the exit
-/// hook. So a refusal without an entry is a call that such a filter blocked.
-/// The exit hook has no arguments, so the types stay unknown.
-#[inline(always)]
-unsafe fn blocked(ret: i64, operation: u32) -> Option<u32> {
-    if ret != -EPERM && ret != -EACCES {
-        return None;
-    }
-    let unknown = [0; TYPE_COUNT];
-    let uid = crate::task_identity::effective_uid().unwrap_or(u32::MAX);
-    report(operation, 0, ret as i32, uid, &unknown, &unknown)
+    left(ctx.read_at::<i64>(offset as usize).ok()?, operation)
 }
 
 /// The kernel passes the user's registers, not the arguments.
@@ -216,6 +200,21 @@ unsafe fn read<T: Copy>(pointer: u64, offset: u32) -> Option<T> {
     bpf_probe_read_kernel((pointer + (offset & 0xffff) as u64) as *const T).ok()
 }
 
+/// Like `read`, but zero when it fails, and without a branch: these reads are
+/// chained for eight types, and the verifier of Linux 5.10 follows every
+/// combination of outcomes.
+#[inline(always)]
+unsafe fn read_or_zero<T: Copy + Default>(pointer: u64, offset: u32) -> T {
+    let mut value = T::default();
+    // The kernel zeroes the buffer when it cannot read.
+    let _ = bpf_probe_read_kernel_raw(
+        (&mut value as *mut T).cast(),
+        size_of::<T>() as u32,
+        (pointer + (offset & 0xffff) as u64) as *const _,
+    );
+    value
+}
+
 /// The namespace IDs of the current thread; zero where one cannot be read.
 ///
 /// For `pid` and `time` these are the namespaces its children start in, the
@@ -229,10 +228,10 @@ unsafe fn current_ids(offsets: &NamespaceOffsets) -> Option<[u32; TYPE_COUNT]> {
     let mut i = 0;
     while i < TYPE_COUNT {
         let owner = if i == TYPE_USER { cred } else { nsproxy };
-        if offsets.pointers[i] != MISSING {
-            let namespace = read::<u64>(owner, offsets.pointers[i]).unwrap_or(0);
-            ids[i] = read::<u32>(namespace, offsets.ids[i]).unwrap_or(0);
-        }
+        let namespace = read_or_zero::<u64>(owner, offsets.pointers[i]);
+        // Zero for a type this kernel does not have.
+        let known = 0u32.wrapping_sub(one_if_set(offsets.pointers[i] ^ MISSING));
+        ids[i] = read_or_zero::<u32>(namespace, offsets.ids[i]) & known;
         i += 1;
     }
     Some(ids)
@@ -263,32 +262,44 @@ unsafe fn entered(flags: u32, operation: u32) -> Option<u32> {
     Some(0)
 }
 
+/// A seccomp filter ends a call before the entry hook, but not before the exit
+/// hook. So a refusal without an entry is a call that such a filter blocked.
+/// The exit hook has no arguments, so the types stay unknown.
 #[inline(always)]
 unsafe fn left(ret: i64, operation: u32) -> Option<u32> {
     let thread = bpf_get_current_pid_tgid();
-    let pending = *NAMESPACE_PENDING.get(&thread)?;
-    let _ = NAMESPACE_PENDING.remove(&thread);
-    if ret == 0 {
-        let new = current_ids(offsets()?)?;
-        let types = changed(&pending.old, &new);
-        if types == 0 {
-            return None;
+    let mut new = [0; TYPE_COUNT];
+    let (pending, types) = match NAMESPACE_PENDING.get(&thread) {
+        Some(pending) => {
+            let pending = *pending;
+            let _ = NAMESPACE_PENDING.remove(&thread);
+            if ret == 0 {
+                new = current_ids(offsets()?)?;
+            }
+            (pending, types_of(pending.flags))
         }
-        report(operation, types, 0, pending.uid, &pending.old, &new)
+        None if ret == 0 => return None,
+        None => (
+            Pending {
+                old: new,
+                flags: 0,
+                uid: crate::task_identity::effective_uid().unwrap_or(u32::MAX),
+            },
+            0,
+        ),
+    };
+    let types = if ret == 0 {
+        match changed(&pending.old, &new) {
+            0 => return None,
+            types => types,
+        }
     } else if ret == -EPERM || ret == -EACCES {
-        let unknown = [0; TYPE_COUNT];
-        report(
-            operation,
-            types_of(pending.flags),
-            ret as i32,
-            pending.uid,
-            &pending.old,
-            &unknown,
-        )
+        types
     } else {
         // A wrong argument, or a limit that was reached.
-        None
-    }
+        return None;
+    };
+    report(operation, types, ret as i32, pending.uid, &pending.old, &new)
 }
 
 /// Report a `clone` whose flags ask for new namespaces. Called when it has
@@ -323,9 +334,7 @@ unsafe fn report(
     if operation == OPERATION_SETNS {
         let mut i = 0;
         while i < TYPE_COUNT {
-            if types & (1 << i) != 0 {
-                key.joined[i] = new[i];
-            }
+            key.joined[i] = new[i] & 0u32.wrapping_sub((types >> i) & 1);
             i += 1;
         }
     }
