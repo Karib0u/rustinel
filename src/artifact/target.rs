@@ -168,14 +168,21 @@ impl ArtifactTarget {
                     .and_then(|exec| exec.file_identity.clone())
                     .map(ExpectedIdentity::Exact),
             ),
+            // A Linux module path is relative to the loader's mount namespace,
+            // and the kernel measured no identity to check a file against.
+            EventFields::ImageLoad(_) if event.normalized().platform == Platform::Linux => {
+                return None
+            }
             EventFields::ImageLoad(fields) => {
                 (ArtifactKind::LoadedImage, fields.image_loaded.clone(), None)
             }
+            // A link is another way to reach content that already existed.
             EventFields::FileEvent(fields)
                 if matches!(
                     event.action,
                     SensorAction::Create | SensorAction::Modify | SensorAction::Rename
-                ) && written_files.is_some_and(|select| select(event, fields)) =>
+                ) && fields.link_type.is_none()
+                    && written_files.is_some_and(|select| select(event, fields)) =>
             {
                 (
                     ArtifactKind::WrittenFile,

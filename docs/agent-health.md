@@ -76,15 +76,16 @@ Kernel probes report both, and Rustinel raises an alert naming the process that 
 | `edr.agent.access.allowed` | Attempts the kernel allowed |
 | `edr.agent.access.targets` | For `bpf_object_access`, the objects asked for, such as `map PROCESS_RING (id 12)`, at most 16 |
 | `edr.agent.access.targets_omitted` | Objects asked for beyond those listed |
-| `edr.agent.access.ptrace_modes` | For `ptrace_access`, the distinct access modes the kernel checked: `attach_realcreds` for `ptrace`, `pidfd_getfd` and `process_vm_readv`, `attach_fscreds` for `/proc/<pid>/mem` |
+| `edr.agent.access.operations` | For `ptrace_access`, the distinct operations tried, named like `DesiredAccess` in [Linux process access](field-availability.md#linux-process-access), or `other` |
 
 The bpf alert covers `BPF_MAP_GET_FD_BY_ID`, `BPF_PROG_GET_FD_BY_ID` and `BPF_LINK_GET_FD_BY_ID` for any object the agent loaded.
-The ptrace alert covers attach-mode access checks: `ptrace` itself, `pidfd_getfd`, `process_vm_readv` and `process_vm_writev`, and `/proc/<pid>/mem`.
+The ptrace alert is built on the same events as Sigma's `process_access`, but needs no rule, and it counts every attempt while Sigma sees repeats once a minute.
+It covers attach-mode access checks: `ptrace` itself, `pidfd_getfd`, `process_vm_readv` and `process_vm_writev`, and `/proc/<pid>/mem`.
 Read-mode access such as `ps` or listing `/proc/<pid>/fd` is not reported.
 An alert reports every attempt the probes see, with what the kernel answered: a `bpf_object_access` alert with `failure` is a process without `CAP_SYS_ADMIN` trying, one with `success` got a descriptor to the object.
-For ptrace, `success` means the kernel's checks and every LSM allowed the access, and `failure` that one of them, such as Yama, refused it.
+For ptrace, `success` means the kernel's checks and every LSM allowed the access, and `failure` that one of them refused it: the caller neither owns the agent nor holds `CAP_SYS_PTRACE`, or an LSM such as Yama said no.
 The alert does not say what the process then did with the object or the access.
-The kernel turns some attempts down before the probes see them, and those do not alert: a ptrace attach by a user who neither owns the agent nor holds `CAP_SYS_PTRACE`, and, on kernels before 5.19 with `kernel.unprivileged_bpf_disabled` set, a `bpf(2)` lookup by a process with neither `CAP_BPF` nor `CAP_SYS_ADMIN`.
+The kernel turns some attempts down before the probes see them, and those do not alert: opening `/proc/<pid>/mem` without the file permission, and, on kernels before 5.19 with `kernel.unprivileged_bpf_disabled` set, a `bpf(2)` lookup by a process with neither `CAP_BPF` nor `CAP_SYS_ADMIN`.
 
 The process comes from the agent's process cache when it knows it, and from `/proc` otherwise; a process that has exited and was never seen by the agent has only its PID and thread name.
 Ancestors are read from `/proc` and stop at one that has exited.
@@ -94,3 +95,4 @@ A second agent on the same host is another process: when one Rustinel reads the 
 The events share the process ring, so on a full ring they are lost with the process events, see [sensor loss alerts](output.md#sensor-loss-alerts).
 They are written directly to the sink like the other agent alerts, and bypass deduplication and active response.
 `rustinel doctor` lists the probes as the `agent_bpf_access` and `agent_ptrace_access` features.
+On a kernel without a symbol for `__ptrace_may_access`, `agent_ptrace_access` is degraded: a refused `ptrace` attach does not alert, while the other refused attempts still do.

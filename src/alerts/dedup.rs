@@ -105,6 +105,8 @@ struct SubjectIdentity {
     wmi_event_type: Option<String>,
     process_target_image: Option<String>,
     process_access: Option<Box<crate::models::ProcessAccessFields>>,
+    process_memory: Option<Box<crate::models::ProcessMemoryFields>>,
+    process_namespace: Option<Box<crate::models::NamespaceChange>>,
 }
 
 impl DedupKey {
@@ -167,7 +169,24 @@ impl DedupKey {
                 wmi_namespace: ecs.edr_wmi_namespace.clone(),
                 wmi_event_type: ecs.edr_wmi_event_type.clone(),
                 process_target_image: ecs.edr_process_target_image.clone(),
-                process_access: ecs.edr_process_access.clone().map(Box::new),
+                process_access: ecs.edr_process_access.clone().map(|mut access| {
+                    // Addresses differ on every run and would split repeats.
+                    access.target_address = None;
+                    access.requested_bytes = None;
+                    access.region_count = None;
+                    Box::new(access)
+                }),
+                process_memory: ecs.edr_process_memory.clone().map(|mut memory| {
+                    memory.memory_address = None;
+                    memory.memory_size = None;
+                    memory
+                }),
+                process_namespace: ecs.edr_process_namespace.clone().map(|mut change| {
+                    // Every new namespace has a new ID.
+                    change.old_ids.clear();
+                    change.new_ids.clear();
+                    change
+                }),
             },
         }
     }
@@ -489,11 +508,77 @@ mod tests {
         alert.event.fields = EventFields::ProcessAccess(ProcessAccessFields {
             return_code: Some("3221225506".to_string()),
             access_outcome: ProcessAccessOutcome::Failure,
-            ..fields
+            ..fields.clone()
         });
         let ecs = EcsAlert::from(&alert);
         assert!(dedup.record(&ecs, &alert));
         assert!(!dedup.record(&ecs, &alert));
+
+        // The address alone does not make it another alert.
+        alert.event.fields = EventFields::ProcessAccess(ProcessAccessFields {
+            target_address: Some("0x7f0000001000".to_string()),
+            requested_bytes: Some(64),
+            region_count: Some(1),
+            ..fields
+        });
+        assert!(!dedup.record(&EcsAlert::from(&alert), &alert));
+    }
+
+    #[test]
+    fn memory_kinds_are_distinct_alerts_and_addresses_are_not() {
+        use crate::models::{ProcessMemoryFields, ProcessTamperingFields};
+
+        let mut alert = make_alert("Memory", "/usr/bin/loader");
+        alert.event.category = EventCategory::ProcessTampering;
+        let mut set = |kind: &str, address: &str| {
+            alert.event.fields = EventFields::ProcessTampering(ProcessTamperingFields {
+                process_id: Some("42".to_string()),
+                memory: ProcessMemoryFields {
+                    memory_type: Some(kind.to_string()),
+                    memory_address: Some(address.to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            alert.clone()
+        };
+        let dedup = Deduplicator::new(60, 1000);
+        let mut record = |kind, address| {
+            let alert = set(kind, address);
+            dedup.record(&EcsAlert::from(&alert), &alert)
+        };
+        assert!(record("heap", "0x1000"));
+        assert!(!record("heap", "0x2000"));
+        assert!(record("stack", "0x1000"));
+    }
+
+    #[test]
+    fn namespace_types_are_distinct_alerts_and_ids_are_not() {
+        use crate::models::{NamespaceChange, NamespaceChangeFields};
+
+        let mut alert = make_alert("Namespace", "/usr/bin/tool");
+        alert.event.category = EventCategory::NamespaceChange;
+        let mut set = |host: &str, id: u32| {
+            alert.event.fields = EventFields::NamespaceChange(NamespaceChangeFields {
+                process_id: Some("42".to_string()),
+                change: Box::new(NamespaceChange {
+                    operation: "setns".to_string(),
+                    host_namespaces: vec![host.to_string()],
+                    new_ids: [(host.to_string(), id)].into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            alert.clone()
+        };
+        let dedup = Deduplicator::new(60, 1000);
+        let mut record = |host, id| {
+            let alert = set(host, id);
+            dedup.record(&EcsAlert::from(&alert), &alert)
+        };
+        assert!(record("mnt", 1));
+        assert!(!record("mnt", 2));
+        assert!(record("pid", 1));
     }
 
     #[test]

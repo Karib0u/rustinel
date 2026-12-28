@@ -324,6 +324,7 @@ fn never_fields_cannot_leak_through_the_sigma_accessor() {
             signature: None,
             signature_status: None,
             user: Some("Fake User".to_string()),
+            kernel_module: None,
         }),
     );
     assert!(matches!(

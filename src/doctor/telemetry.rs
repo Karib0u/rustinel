@@ -858,6 +858,19 @@ fn process_correlation_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticRe
     results
 }
 
+/// What to do about a feature with missing hooks. A newer kernel does not help
+/// when the kernel has no BTF.
+fn linux_feature_fix(unavailable_hooks: &[String]) -> &'static str {
+    if unavailable_hooks
+        .iter()
+        .any(|hook| hook.starts_with("runtime_btf: reading kernel BTF"))
+    {
+        super::LINUX_BTF_FIX
+    } else {
+        "The named hooks are not available on this kernel. Upgrade the kernel or disable rules that require this telemetry category"
+    }
+}
+
 /// Linux eBPF loss and reconciliation across every ring family.
 fn linux_ebpf_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult> {
     let Some(ebpf) = snapshot.linux_ebpf.as_ref() else {
@@ -880,15 +893,17 @@ fn linux_ebpf_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult> {
                 );
             }
 
-            let state = if feature.active { "degraded" } else { "unavailable" };
+            let state = if feature.active {
+                "degraded"
+            } else {
+                "unavailable"
+            };
             DiagnosticResult::warn(
                 id,
                 format!("Linux eBPF {} telemetry is {state}", feature.feature),
                 feature.unavailable_hooks.join("; "),
             )
-            .with_fix(
-                "The named hooks are not available on this kernel. Upgrade the kernel or disable rules that require this telemetry category",
-            )
+            .with_fix(linux_feature_fix(&feature.unavailable_hooks))
         })
         .collect::<Vec<_>>();
 
@@ -1728,6 +1743,22 @@ mod tests {
         assert_eq!(capability.status, DiagnosticStatus::Warn);
         assert!(capability.message.contains("degraded"));
         assert!(capability.detail.as_deref().unwrap().contains("sendmmsg"));
+    }
+
+    #[test]
+    fn only_a_kernel_without_btf_gets_the_btf_fix() {
+        let fix = |hook: &str| linux_feature_fix(&[hook.to_string()]);
+        assert_eq!(
+            fix("runtime_btf: reading kernel BTF: No such file or directory (os error 2)"),
+            crate::doctor::LINUX_BTF_FIX
+        );
+        // BTF is there but does not describe the structure, or a probe failed.
+        for other in [
+            "runtime_btf: struct task_struct not found",
+            "handle_ptrace_access: failed to attach",
+        ] {
+            assert!(fix(other).contains("Upgrade the kernel"), "{other}");
+        }
     }
 
     fn assess_at(dir: &Path, runtime: RuntimeState, now: &str) -> TelemetryAssessment {

@@ -22,6 +22,10 @@
 //! | `handle_unlink*_exit` | `sys_exit_unlink/unlinkat`  | emit Event 23 |
 //! | `handle_rename*`      | `sys_enter_rename/renameat/renameat2` | queue rename |
 //! | `handle_rename*_exit` | `sys_exit_rename/renameat/renameat2` | emit rename |
+//! | `handle_link*`        | `sys_enter_link/linkat`               | queue hard link |
+//! | `handle_link*_exit`   | `sys_exit_link/linkat`                | emit hard link |
+//! | `handle_symlink*`     | `sys_enter_symlink/symlinkat`         | queue symbolic link |
+//! | `handle_symlink*_exit`| `sys_exit_symlink/symlinkat`          | emit symbolic link |
 //! | `handle_mkdir*`       | `sys_enter_mkdir/mkdirat` | queue directory create |
 //! | `handle_mkdir*_exit`  | `sys_exit_mkdir/mkdirat` | emit directory create |
 //! | `handle_rmdir`        | `syscalls/sys_enter_rmdir`  | queue directory delete |
@@ -36,7 +40,12 @@
 //! | `handle_dns_recvmmsg*`| `sys_enter/exit_recvmmsg`    | emit DNS response |
 //! | `handle_dns_read`     | `fexit/ksys_read`            | emit DNS response |
 //! | `handle_bpf_request`  | `kprobe/security_bpf`        | agent access   |
-//! | `handle_ptrace_access`| `kprobe/security_ptrace_access_check` | agent access |
+//! | `handle_ptrace_access`| `kprobe/security_ptrace_access_check` | process access, emit Event 10 |
+//! | `handle_ptrace_check` | `kprobe/__ptrace_may_access` | refused access, see `refused_access.rs` |
+//! | `handle_ptrace_request`, `handle_process_vm_*`, `handle_pidfd_getfd`, `handle_mem_open`, `handle_proc_mem_open` | see `process_access.rs` | name the access |
+//! | `handle_exec_change`, `handle_exec_map` | see `self_injection.rs` | emit Event 25 |
+//! | `handle_setns`, `handle_unshare`, `handle_ia32_*` | see `namespace.rs` | namespace change |
+//! | `handle_module_*`     | `module/module_load`, kprobes | emit Event 6 |
 //!
 //! Requirements: Linux 5.8+; runtime BTF enables task identity fields.
 
@@ -51,15 +60,21 @@ pub mod dns;
 pub mod events;
 pub mod exec_file;
 pub mod file;
+pub mod module_load;
+pub mod namespace;
 pub mod network;
 pub mod process;
+pub mod process_access;
+pub mod refused_access;
+pub mod self_injection;
 pub mod socket_tuple;
 pub mod task_identity;
 pub mod telemetry;
 
 // The ABI shared with the userspace loader lives in `rustinel-ebpf-common`.
 pub use rustinel_ebpf_common::{
-    agent_access_abi, exec_file_abi, file_identity_abi, socket_tuple_abi, task_identity_abi,
+    agent_access_abi, exec_file_abi, file_identity_abi, module_load_abi, namespace_abi,
+    process_access_abi, self_injection_abi, socket_tuple_abi, task_identity_abi,
 };
 
 /// Explicit eBPF ELF license string passed to the Linux kernel verifier.
@@ -78,7 +93,7 @@ pub static _license: [u8; 13] = *b"Dual MIT/GPL\0";
 /// program. Keep it in sync with `LINUX_EBPF_ABI_VERSION` in the loader.
 #[used]
 #[no_mangle]
-pub static RUSTINEL_ABI_VERSION: u32 = 13;
+pub static RUSTINEL_ABI_VERSION: u32 = 19;
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {

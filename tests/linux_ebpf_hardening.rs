@@ -11,7 +11,7 @@
 //! service running on the same host is never touched.
 #![cfg(target_os = "linux")]
 
-use rustinel::sensor::{linux::EbpfSensor, Sensor};
+use rustinel::sensor::{linux::EbpfSensor, RawPayload, Sensor};
 use std::io;
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex};
@@ -167,7 +167,7 @@ fn delete(map: &LoadedMap, key: &[u8]) -> io::Result<()> {
 struct Started {
     sensor: EbpfSensor,
     alerts: Arc<Mutex<Vec<serde_json::Value>>>,
-    _events: tokio::sync::mpsc::Receiver<rustinel::sensor::RawEvent>,
+    events: tokio::sync::mpsc::Receiver<rustinel::sensor::RawEvent>,
 }
 
 fn start() -> Started {
@@ -187,7 +187,7 @@ fn start() -> Started {
     Started {
         sensor,
         alerts,
-        _events: rx,
+        events: rx,
     }
 }
 
@@ -195,7 +195,9 @@ fn start() -> Started {
 #[ignore = "requires root, tracefs, kernel BTF, and a built eBPF object"]
 async fn live_maps_are_frozen_and_offset_tables_read_only() {
     let Started {
-        sensor, _events, ..
+        sensor,
+        events: _events,
+        ..
     } = start();
     let maps = own_maps();
     assert!(maps.len() > OFFSET_TABLES.len(), "{maps:#?}");
@@ -230,14 +232,18 @@ async fn live_maps_are_frozen_and_offset_tables_read_only() {
     sensor.shutdown();
 }
 
-/// A child reads the sensor's memory with `process_vm_readv`, which the kernel
-/// allows, then drops to `nobody` and asks for one of the sensor's maps by ID,
+/// A child reads the sensor's memory with `process_vm_readv` three times, which
+/// the kernel allows, then drops to `nobody` and asks for one of the sensor's maps by ID,
 /// which it refuses. Both raise an alert naming the child with the kernel's
 /// answer; the sensor's own lookups at startup raise none.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires root, tracefs, kernel BTF, and a built eBPF object"]
 async fn live_access_to_the_agent_raises_alerts() {
-    let Started { sensor, alerts, .. } = start();
+    let Started {
+        sensor,
+        alerts,
+        mut events,
+    } = start();
     let map = find(&own_maps(), PROBE_STATE).id;
     let agent = std::process::id();
     let probe = 0x5au8;
@@ -267,7 +273,9 @@ async fn live_access_to_the_agent_raises_alerts() {
         // SAFETY: both vectors describe one valid byte; the child exits
         // without unwinding or running destructors.
         unsafe {
-            libc::process_vm_readv(agent as libc::pid_t, &local, 1, &remote, 1, 0);
+            for _ in 0..3 {
+                libc::process_vm_readv(agent as libc::pid_t, &local, 1, &remote, 1, 0);
+            }
             if libc::setresuid(65534, 65534, 65534) == 0 {
                 let _ = bpf(BPF_MAP_GET_FD_BY_ID, &mut attr);
             }
@@ -315,10 +323,22 @@ async fn live_access_to_the_agent_raises_alerts() {
     assert_eq!(bpf["user.id"], "65534", "{bpf:#}");
     let ptrace = rule("agent::tamper::ptrace_access").expect("ptrace alert");
     assert_eq!(
-        ptrace["edr.agent.access.ptrace_modes"],
-        serde_json::json!(["attach_realcreds"])
+        ptrace["edr.agent.access.operations"],
+        serde_json::json!(["process_vm_readv"])
     );
     assert_eq!(ptrace["event.outcome"], "success", "{ptrace:#}");
+    // The alert counts every read; the event for Sigma comes once.
+    assert_eq!(ptrace["edr.agent.access.attempts"], 3, "{ptrace:#}");
+    let mut accesses = 0;
+    while let Ok(event) = events.try_recv() {
+        if let RawPayload::ProcessAccess(access) = event.payload {
+            if event.pid == Some(child as u32) {
+                assert_eq!(access.fields.target_process_id, Some(agent.to_string()));
+                accesses += 1;
+            }
+        }
+    }
+    assert_eq!(accesses, 1, "process access events for the agent");
     // The child of this test process, with the tree above it.
     let exe = std::env::current_exe().unwrap();
     let exe = exe.to_str().unwrap();
@@ -333,4 +353,57 @@ async fn live_access_to_the_agent_raises_alerts() {
             .any(|alert| alert["process.pid"] == agent),
         "the agent's own lookups raised an alert"
     );
+}
+
+/// `nobody` may not attach to the sensor, which runs as root. The kernel says
+/// so before it asks a security module, and the attempt still raises an alert.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires root, tracefs, kernel BTF, and a built eBPF object"]
+async fn live_refused_access_to_the_agent_raises_an_alert() {
+    let Started {
+        sensor,
+        alerts,
+        events: _events,
+    } = start();
+    let agent = std::process::id() as libc::pid_t;
+    // SAFETY: the child only makes raw system calls and exits.
+    let child = unsafe { libc::fork() };
+    assert!(child >= 0, "fork: {}", io::Error::last_os_error());
+    if child == 0 {
+        // SAFETY: plain system calls; `_exit` runs no destructors.
+        unsafe {
+            if libc::setresuid(65534, 65534, 65534) != 0 {
+                libc::_exit(1);
+            }
+            let attached = libc::ptrace(libc::PTRACE_SEIZE, agent, 0, 0) == 0;
+            libc::_exit(if attached { 2 } else { 0 });
+        }
+    }
+    let mut status = 0;
+    // SAFETY: `child` is this process's child and `status` a valid pointer.
+    assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+    assert_eq!(status, 0, "the attach was allowed, or setup failed");
+
+    let alert = || {
+        let alerts = alerts.lock().unwrap();
+        alerts
+            .iter()
+            .find(|alert| alert["process.pid"] == child)
+            .cloned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while alert().is_none() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    sensor.shutdown();
+    let alert = alert().expect("no alert for the refused attach");
+    assert_eq!(alert["rule.name"], "agent::tamper::ptrace_access");
+    assert_eq!(alert["event.outcome"], "failure", "{alert:#}");
+    assert_eq!(alert["edr.agent.access.attempts"], 1, "{alert:#}");
+    assert_eq!(alert["edr.agent.access.allowed"], 0, "{alert:#}");
+    assert_eq!(
+        alert["edr.agent.access.operations"],
+        serde_json::json!(["ptrace_seize"])
+    );
+    assert_eq!(alert["user.id"], "65534", "{alert:#}");
 }

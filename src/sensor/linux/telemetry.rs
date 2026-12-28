@@ -318,9 +318,16 @@ fn linux_feature_is_active(feature: &LinuxEbpfFeatureSnapshot) -> bool {
         ]
         .into_iter()
         .all(attached),
-        "agent_ptrace_access" => {
+        "agent_ptrace_access" | "process_access" => {
             attached("handle_ptrace_access") && attached("handle_ptrace_access_exit")
         }
+        "process_tampering" => attached("handle_exec_change") || attached("handle_exec_map"),
+        "namespace_change" => [
+            ("handle_setns", "handle_setns_exit"),
+            ("handle_unshare", "handle_unshare_exit"),
+        ]
+        .into_iter()
+        .any(|(entry, exit)| attached(entry) && attached(exit)),
         "network_listen" => attached("handle_listen"),
         "network_udp_send" => attached("handle_udp4_send") || attached("handle_udp6_send"),
         "network_raw_socket" => attached("handle_raw_socket") && attached("handle_raw_socket_exit"),
@@ -337,6 +344,10 @@ fn linux_feature_is_active(feature: &LinuxEbpfFeatureSnapshot) -> bool {
             ("handle_renameat", "handle_renameat_exit"),
             ("handle_renameat2", "handle_renameat2_exit"),
             ("handle_rename", "handle_rename_exit"),
+            ("handle_linkat", "handle_linkat_exit"),
+            ("handle_link", "handle_link_exit"),
+            ("handle_symlinkat", "handle_symlinkat_exit"),
+            ("handle_symlink", "handle_symlink_exit"),
             ("handle_mkdir", "handle_mkdir_exit"),
             ("handle_mkdirat", "handle_mkdirat_exit"),
             ("handle_rmdir", "handle_rmdir_exit"),
@@ -391,6 +402,25 @@ mod tests {
             "file",
             &["handle_unlinkat", "handle_unlinkat_exit"]
         )));
+    }
+
+    #[test]
+    fn process_access_is_active_with_both_access_check_probes() {
+        for feature in ["agent_ptrace_access", "process_access"] {
+            assert!(linux_feature_is_active(&linux_feature(
+                feature,
+                &["handle_ptrace_access_exit", "handle_ptrace_access"],
+            )));
+            assert!(!linux_feature_is_active(&linux_feature(
+                feature,
+                &["handle_ptrace_access"],
+            )));
+            // Those for refused access do not stand in for them.
+            assert!(!linux_feature_is_active(&linux_feature(
+                feature,
+                &["handle_ptrace_check_exit", "handle_ptrace_check"],
+            )));
+        }
     }
 
     #[test]

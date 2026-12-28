@@ -222,6 +222,12 @@ pub(super) fn decode_routed(
                 payload: RawPayload::ProcessAccess(access),
             })
         }
+        EventCategory::ProcessTampering => {
+            unreachable!("no Windows provider reports process tampering")
+        }
+        EventCategory::NamespaceChange => {
+            unreachable!("only Linux has namespaces")
+        }
         EventCategory::RemoteThread => {
             let target = parser.get_u32("ProcessID");
             match ThreadStart::classify(record.process_id(), target) {
@@ -724,6 +730,8 @@ fn file_event_fields(
 ) -> Option<FileEventFields> {
     let mappings = field_maps::file_event_mappings();
     Some(FileEventFields {
+        link_type: None,
+        link_target: None,
         source_filename: None,
         target_filename: Some(convert_nt_to_dos(raw_path)),
         process_id: actor_process_id(
@@ -1089,6 +1097,7 @@ pub(super) fn decode_image_load(
         signature: None,
         signature_status: None,
         user: None,
+        kernel_module: None,
     };
 
     Some(DecodedEtwEvent {

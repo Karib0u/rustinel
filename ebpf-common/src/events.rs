@@ -219,6 +219,17 @@ pub const FILE_FLAG_PATH_RESOLVED: u32 = 1 << 2;
 /// or `mkdir`).
 pub const FILE_FLAG_ROOT_CAPTURED: u32 = 1 << 3;
 
+/// A hard link gave an unnamed file (`O_TMPFILE`) its first name, so the event
+/// is the creation of a file rather than a second name for one.
+pub const FILE_FLAG_UNNAMED_SOURCE: u32 = 1 << 4;
+
+/// `aux_path` is the linked file's path, resolved in the kernel from its dentry
+/// to the mount-namespace root. Only hard links set it.
+pub const FILE_FLAG_AUX_PATH_RESOLVED: u32 = 1 << 5;
+
+/// The renamed file is a symbolic link.
+pub const FILE_FLAG_SYMLINK_SOURCE: u32 = 1 << 6;
+
 /// `dfd` value meaning "resolve against the process working directory".
 pub const AT_FDCWD: i32 = -100;
 
@@ -228,6 +239,8 @@ pub const AT_FDCWD: i32 = -100;
 /// - kind 2 = delete (`unlinkat`, emitted on successful return)
 /// - kind 3 = rename (`renameat*`, emitted on successful return)
 /// - kind 4 = change (`openat` with write intent, emitted on successful return)
+/// - kind 7 = hard link (`link*`, emitted on successful return)
+/// - kind 8 = symbolic link (`symlink*`, emitted on successful return)
 ///
 /// `path` and `aux_path` are the raw pathname arguments, which the `*at`
 /// syscalls allow to be relative. Each carries the directory descriptor it is
@@ -237,7 +250,8 @@ pub const AT_FDCWD: i32 = -100;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FileEvent {
-    /// Event kind: 1 = create, 2 = delete, 3 = rename, 4 = change.
+    /// Event kind: 1 = create, 2 = delete, 3 = rename, 4 = change,
+    /// 7 = hard link, 8 = symbolic link.
     pub kind: u32,
     /// Thread group ID.
     pub pid: u32,
@@ -265,7 +279,8 @@ pub struct FileEvent {
     pub _identity_pad: u32,
     /// Null-terminated file path (target/new name for renames).
     pub path: [u8; FILE_PATH_LEN],
-    /// Null-terminated auxiliary path (source/old name for renames).
+    /// Null-terminated auxiliary path: the old name of a rename, the existing
+    /// file of a hard link, or the text stored in a symbolic link.
     pub aux_path: [u8; FILE_PATH_LEN],
     /// Null-terminated process name (`comm`, up to 15 chars).
     pub comm: [u8; 16],

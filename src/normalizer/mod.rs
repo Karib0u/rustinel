@@ -131,6 +131,26 @@ where
             RawPayload::ProcessAccess(access) => {
                 Some(self.normalize_process_access(event, access, &mut provenance))
             }
+            RawPayload::ProcessTampering(fields) => {
+                let mut fields = fields.clone();
+                self.resolve_actor_user(event.platform, &mut fields.user, None, &mut provenance);
+                self.enrich_image(event, &mut fields.image, &mut provenance);
+                Some(EventFields::ProcessTampering(fields))
+            }
+            RawPayload::NamespaceChange(fields) => {
+                let mut fields = fields.clone();
+                self.resolve_actor_user(event.platform, &mut fields.user, None, &mut provenance);
+                self.enrich_image(event, &mut fields.image, &mut provenance);
+                #[cfg(target_os = "linux")]
+                {
+                    *fields.container = container_context(self.state.resolve_container(
+                        event.pid.unwrap_or(0),
+                        None,
+                        fields.cgroup_id,
+                    ));
+                }
+                Some(EventFields::NamespaceChange(fields))
+            }
             RawPayload::Network(fields) => {
                 self.normalize_network(event, fields.clone(), &mut provenance)
             }
@@ -225,6 +245,19 @@ where
     ) -> EventFields {
         let mut fields = access.fields.clone();
         let cache = self.state.processes();
+        // A user the sensor measured at the access beats the one the process
+        // started with.
+        let measured_user = fields.source_user.is_some();
+        #[cfg(unix)]
+        if let Some(name) = fields
+            .source_user
+            .as_deref()
+            .and_then(|user| user.parse::<u32>().ok())
+            .and_then(|uid| self.state.users().resolve_uid(uid))
+        {
+            fields.source_user = Some(name);
+            provenance.mark_derived("SourceUser");
+        }
         if let Some((image, user)) = event
             .process_start_key
             .and_then(|key| cache.access_identity(key))
@@ -233,7 +266,7 @@ where
                 fields.source_image = Some(image);
                 provenance.mark_derived("SourceImage");
             }
-            if user.is_some() {
+            if user.is_some() && !measured_user {
                 fields.source_user = user;
                 provenance.mark_derived("SourceUser");
             }
@@ -605,6 +638,14 @@ where
     ) -> Option<EventFields> {
         self.resolve_actor_user(event.platform, &mut fields.user, None, provenance);
         self.enrich_image(event, &mut fields.image, provenance);
+        #[cfg(target_os = "linux")]
+        if let Some(module) = fields.kernel_module.as_deref_mut() {
+            module.container = container_context(self.state.resolve_container(
+                event.pid.unwrap_or(0),
+                None,
+                module.cgroup_id,
+            ));
+        }
         Some(EventFields::ImageLoad(fields))
     }
 
@@ -807,15 +848,19 @@ where
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn apply_container_resolution(fields: &mut ProcessCreationFields, resolution: ContainerResolution) {
+    *fields.container = container_context(resolution);
+}
+
+fn container_context(resolution: ContainerResolution) -> LinuxContainerContext {
     let container = resolution.container;
-    *fields.container = LinuxContainerContext {
+    LinuxContainerContext {
         cgroup_path: resolution.cgroup_path,
         container_runtime: container
             .as_ref()
             .and_then(|c| c.runtime)
             .map(str::to_string),
         container_id: container.map(|c| c.id),
-    };
+    }
 }
 
 fn parse_optional_u32(value: Option<&str>) -> Option<u32> {
@@ -927,6 +972,7 @@ mod tests {
                 signature: None,
                 signature_status: None,
                 user: Some("Fake User".into()),
+                kernel_module: None,
             }),
         };
         let host = Arc::new(HostState::default());
@@ -1547,6 +1593,8 @@ mod tests {
             }),
             parent_process_start_key: None,
             payload: RawPayload::File(FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: None,
                 target_filename: Some("/tmp/sample.txt".to_string()),
                 process_id: Some(pid.to_string()),
@@ -1759,6 +1807,8 @@ mod tests {
             process_start_key: None,
             parent_process_start_key: None,
             payload: RawPayload::File(FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: None,
                 target_filename: Some("/tmp/test".to_string()),
                 process_id: Some("9".to_string()),
@@ -1816,6 +1866,8 @@ mod tests {
             process_start_key: None,
             parent_process_start_key: None,
             payload: RawPayload::File(FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: None,
                 target_filename: Some("/tmp/test".to_string()),
                 process_id: Some("9".to_string()),
@@ -1984,6 +2036,7 @@ mod tests {
                 signature: None,
                 signature_status: None,
                 user: None,
+                kernel_module: None,
             }),
             RawPayload::Scripting(PowerShellScriptFields {
                 script_block_text: Some("Get-Process".into()),

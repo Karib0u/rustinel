@@ -16,7 +16,10 @@ mod tracepoint_format;
 pub use ebpf::EbpfSensor;
 pub use journal::JournalAuthSensor;
 pub(crate) use paths::LinuxHostExtension;
-pub use rustinel_ebpf_common::{exec_file_abi, file_identity_abi, socket_tuple_abi};
+pub use rustinel_ebpf_common::{
+    exec_file_abi, file_identity_abi, module_load_abi, namespace_abi, process_access_abi,
+    self_injection_abi, socket_tuple_abi,
+};
 
 /// Environment variable that overrides the embedded eBPF object at runtime.
 /// Set this to an absolute path to a compiled `.o` file during development to

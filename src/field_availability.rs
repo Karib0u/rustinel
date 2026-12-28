@@ -2144,6 +2144,16 @@ const LINUX_FILE: &[FieldContract] = &[
         "the action is rename and the old path can be resolved",
     ),
     conditional(
+        "LinkType",
+        Some(UNRELEASED),
+        "the created file is a link (`hard` or `symbolic`), or the renamed file is a symbolic link",
+    ),
+    conditional(
+        "LinkTarget",
+        Some(UNRELEASED),
+        "the created file is a link whose path is complete and could be resolved, or the renamed file is a symbolic link Rustinel saw being created",
+    ),
+    conditional(
         "Image",
         SINCE_BASELINE,
         "the process identity is still present in the process cache",
@@ -2164,6 +2174,154 @@ const LINUX_FILE: &[FieldContract] = &[
         "the eBPF file probes do not read file timestamps",
     ),
 ];
+
+const LINUX_MODULE_SOURCE: &str =
+    "module/module_load, with the file from security_kernel_read_file";
+const MODULE_NOT_RESOLVED: &str =
+    "the module file is not opened after the load, so nothing is computed from it";
+const LINUX_DRIVER_LOAD: &[FieldContract] = &[
+    always("ModuleName", Some(UNRELEASED)),
+    always("ProcessId", Some(UNRELEASED)),
+    conditional(
+        "ImageLoaded",
+        Some(UNRELEASED),
+        "the module was loaded from a file (`finit_module`) and runtime BTF resolved its complete path in the loader's mount namespace",
+    ),
+    conditional(
+        "ModuleSource",
+        Some(UNRELEASED),
+        "`memory` for `init_module`, which names no file; `memfd` for a memfd, with its name in `ImageLoaded`; `file` when `ImageLoaded` is a path",
+    ),
+    conditional(
+        "ModuleTaints",
+        Some(UNRELEASED),
+        "the module sets a kernel taint flag; the letters are those of `/proc/modules`, such as `OE` for an out-of-tree module without a valid signature",
+    ),
+    conditional(
+        "Image",
+        Some(UNRELEASED),
+        "the process identity is still present in the process cache",
+    ),
+    conditional(
+        "User",
+        Some(UNRELEASED),
+        "runtime BTF resolves effective credentials and the kernel read succeeds",
+    ),
+    conditional(
+        "CgroupPath",
+        Some(UNRELEASED),
+        "the host mounts cgroup2 and the cgroup still exists when the event is enriched",
+    ),
+    conditional(
+        "ContainerId",
+        Some(UNRELEASED),
+        "the cgroup path names a recognized container layout",
+    ),
+    conditional(
+        "ContainerRuntime",
+        Some(UNRELEASED),
+        "ContainerId is present and its cgroup layout names the runtime",
+    ),
+    never("Hashes", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("Imphash", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("Signed", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("Signature", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("SignatureStatus", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+];
+
+const LINUX_ACCESS_SOURCE: &str =
+    "__ptrace_may_access and security_ptrace_access_check in attach mode, and security_ptrace_traceme";
+const ACCESS_CACHED: &str = "the process identity is still present in the process cache";
+const LINUX_PROCESS_ACCESS: &[FieldContract] = &[
+    always("SourceProcessId", Some(UNRELEASED)),
+    always("TargetProcessId", Some(UNRELEASED)),
+    always("ReturnCode", Some(UNRELEASED)),
+    always("AccessOutcome", Some(UNRELEASED)),
+    conditional(
+        "DesiredAccess",
+        Some(UNRELEASED),
+        "the operation has a hook of its own; a 32-bit system call on x86-64 has none",
+    ),
+    conditional("SourceImage", Some(UNRELEASED), ACCESS_CACHED),
+    conditional("TargetImage", Some(UNRELEASED), ACCESS_CACHED),
+    conditional(
+        "SourceUser",
+        Some(UNRELEASED),
+        "runtime BTF resolves effective credentials, or the process cache has a user",
+    ),
+    conditional(
+        "TargetUser",
+        Some(UNRELEASED),
+        "the process cache has a user for the target; it is the one the target started with",
+    ),
+    never(
+        "GrantedAccess",
+        Some(UNRELEASED),
+        "Linux has no access mask; `DesiredAccess` names the operation",
+    ),
+    never(
+        "CallTrace",
+        Some(UNRELEASED),
+        "the hook does not collect a call stack",
+    ),
+];
+
+const LINUX_PROCESS_TAMPERING: &[FieldContract] = &[
+    always("ProcessId", Some(UNRELEASED)),
+    always("MemoryType", Some(UNRELEASED)),
+    always("MemoryProtection", Some(UNRELEASED)),
+    always("Operation", Some(UNRELEASED)),
+    conditional("Image", Some(UNRELEASED), ACCESS_CACHED),
+    conditional(
+        "User",
+        Some(UNRELEASED),
+        "runtime BTF resolves effective credentials and the kernel read succeeds",
+    ),
+    never(
+        "Type",
+        Some(UNRELEASED),
+        "Sysmon's kinds of tampering do not exist on Linux; `MemoryType` says what was changed",
+    ),
+];
+
+const NAMESPACE_SOURCE: &str =
+    "setns and unshare at entry and exit, and sched_process_fork for clone with namespace flags";
+const LINUX_NAMESPACE_CHANGE: &[FieldContract] = &[
+    always("ProcessId", Some(UNRELEASED)),
+    always("Operation", Some(UNRELEASED)),
+    always("AccessOutcome", Some(UNRELEASED)),
+    always("ReturnCode", Some(UNRELEASED)),
+    conditional(
+        "NamespaceTypes",
+        Some(UNRELEASED),
+        "always on success; a refused `setns` does not have to name the types it was for, and a call blocked by seccomp never does",
+    ),
+    conditional(
+        "HostNamespaces",
+        Some(UNRELEASED),
+        "`setns` led to a namespace that is known to be the host's",
+    ),
+    conditional("Image", Some(UNRELEASED), ACCESS_CACHED),
+    conditional("User", Some(UNRELEASED), NAMESPACE_USER),
+    conditional("EffectiveUserId", Some(UNRELEASED), NAMESPACE_USER),
+    conditional(
+        "CgroupPath",
+        Some(UNRELEASED),
+        "the cgroup of the process can be resolved to a cgroup v2 path",
+    ),
+    conditional(
+        "ContainerId",
+        Some(UNRELEASED),
+        "the cgroup path names a recognized container layout",
+    ),
+    conditional(
+        "ContainerRuntime",
+        Some(UNRELEASED),
+        "ContainerId is present and its cgroup layout names the runtime",
+    ),
+];
+const NAMESPACE_USER: &str =
+    "runtime BTF resolves effective credentials and the kernel read succeeds";
 
 const AUTH_PROGRAM: &str = "journald recorded `SYSLOG_IDENTIFIER` or `_COMM`";
 const AUTH_IMAGE: &str =
@@ -2773,6 +2931,32 @@ const AUDITD_PROCESS: &[FieldContract] = &[
     never("key", SINCE_AUDITD_VIEW, AUDIT_NO_KEY),
     never("unit", SINCE_AUDITD_VIEW, AUDIT_NO_UNIT),
 ];
+
+const AUDIT_NO_ARGUMENTS: &str = "raw syscall arguments are not captured for namespace changes";
+const AUDITD_NAMESPACE: &[FieldContract] = &[
+    always_values("type", Some(UNRELEASED), &["SYSCALL"]),
+    always_values("SYSCALL", Some(UNRELEASED), &["setns", "unshare"]),
+    never("a0", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a1", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a2", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a3", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a4", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a5", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a6", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a7", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    conditional(
+        "comm",
+        Some(UNRELEASED),
+        "the kernel supplied a non-empty task name",
+    ),
+    conditional("euid", Some(UNRELEASED), NAMESPACE_USER),
+    conditional("exe", Some(UNRELEASED), ACCESS_CACHED),
+    never("name", Some(UNRELEASED), AUDIT_NO_PATH),
+    never("nametype", Some(UNRELEASED), AUDIT_NO_PATH),
+    never("key", Some(UNRELEASED), AUDIT_NO_KEY),
+    never("unit", Some(UNRELEASED), AUDIT_NO_UNIT),
+];
+const AUDIT_NO_PATH: &str = "these system calls name no file, so there is no `PATH` record";
 
 macro_rules! auditd_file_fields {
     ($name:ident, $nametype:expr) => {
@@ -3950,6 +4134,42 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         "DNS socket syscall hooks (the tested IA32 DNS exchange produced no DNS event)",
         LINUX_DNS
     ),
+    contract!(
+        Linux,
+        "driver_load",
+        Some(6),
+        Load,
+        "ebpf",
+        LINUX_MODULE_SOURCE,
+        LINUX_DRIVER_LOAD
+    ),
+    contract!(
+        Linux,
+        "process_access",
+        Some(10),
+        Access,
+        "ebpf",
+        LINUX_ACCESS_SOURCE,
+        LINUX_PROCESS_ACCESS
+    ),
+    contract!(
+        Linux,
+        "process_tampering",
+        Some(25),
+        Access,
+        "ebpf",
+        "security_file_mprotect and security_mmap_file, for memory that becomes executable",
+        LINUX_PROCESS_TAMPERING
+    ),
+    contract!(
+        Linux,
+        "namespace_change",
+        None,
+        Access,
+        "ebpf",
+        NAMESPACE_SOURCE,
+        LINUX_NAMESPACE_CHANGE
+    ),
     auth_contract!(Other, Other, AUTH_OTHER),
     auth_contract!(Other, Sshd, AUTH_OTHER),
     auth_contract!(Other, Sudo, AUTH_OTHER),
@@ -3980,6 +4200,13 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         Start,
         "execve tracepoints (IA32 CommandLine observed on x86-64)",
         AUDITD_PROCESS
+    ),
+    auditd_contract!(
+        "namespace_change",
+        None,
+        Access,
+        "setns and unshare at entry and exit",
+        AUDITD_NAMESPACE
     ),
     auditd_contract!(
         "file_event",
@@ -4079,6 +4306,8 @@ pub const fn category_name(category: EventCategory) -> &'static str {
     match category {
         EventCategory::Process => "process_creation",
         EventCategory::ProcessAccess => "process_access",
+        EventCategory::ProcessTampering => "process_tampering",
+        EventCategory::NamespaceChange => "namespace_change",
         EventCategory::Network => "network_connection",
         EventCategory::File => "file_event",
         EventCategory::Registry => "registry_event",

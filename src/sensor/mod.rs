@@ -41,10 +41,10 @@ use tokio::sync::mpsc::Sender;
 
 use crate::models::{
     ApplicationEventFields, AuthLogFields, DnsQueryFields, EventCategory, EventFields,
-    FileEventFields, ImageLoadFields, NetworkConnectionFields, PowerShellClassicStartFields,
-    PowerShellModuleFields, PowerShellScriptFields, ProcessAccessFields, RegistryEventFields,
-    RemoteThreadFields, SecurityAuditFields, ServiceCreationFields, TaskCreationFields,
-    WmiEventFields,
+    FileEventFields, ImageLoadFields, NamespaceChangeFields, NetworkConnectionFields,
+    PowerShellClassicStartFields, PowerShellModuleFields, PowerShellScriptFields,
+    ProcessAccessFields, ProcessTamperingFields, RegistryEventFields, RemoteThreadFields,
+    SecurityAuditFields, ServiceCreationFields, TaskCreationFields, WmiEventFields,
 };
 
 /// Cross-platform sensor interface.
@@ -136,6 +136,8 @@ impl Default for SensorEventRouter {
 pub enum RawPayload {
     Process(RawProcessEvent),
     ProcessAccess(RawProcessAccess),
+    ProcessTampering(ProcessTamperingFields),
+    NamespaceChange(NamespaceChangeFields),
     Network(NetworkConnectionFields),
     File(FileEventFields),
     Dns(DnsQueryFields),
@@ -169,6 +171,8 @@ impl RawPayload {
         match self {
             Self::Process(_) => EventCategory::Process,
             Self::ProcessAccess(_) => EventCategory::ProcessAccess,
+            Self::ProcessTampering(_) => EventCategory::ProcessTampering,
+            Self::NamespaceChange(_) => EventCategory::NamespaceChange,
             Self::Network(_) => EventCategory::Network,
             Self::File(_) => EventCategory::File,
             Self::Dns(_) => EventCategory::Dns,
@@ -195,6 +199,8 @@ impl RawPayload {
         match self {
             Self::Process(fields) => EventFields::ProcessCreation(fields.compatibility_fields()),
             Self::ProcessAccess(access) => EventFields::ProcessAccess(access.fields),
+            Self::ProcessTampering(fields) => EventFields::ProcessTampering(fields),
+            Self::NamespaceChange(fields) => EventFields::NamespaceChange(fields),
             Self::Network(fields) => EventFields::NetworkConnection(fields),
             Self::File(fields) => EventFields::FileEvent(fields),
             Self::Dns(fields) => EventFields::DnsQuery(fields),
@@ -224,6 +230,8 @@ impl TryFrom<EventFields> for RawPayload {
                 fields,
                 target_start_key: None,
             })),
+            EventFields::ProcessTampering(fields) => Ok(Self::ProcessTampering(fields)),
+            EventFields::NamespaceChange(fields) => Ok(Self::NamespaceChange(fields)),
             EventFields::NetworkConnection(fields) => Ok(Self::Network(fields)),
             EventFields::FileEvent(fields) => Ok(Self::File(fields)),
             EventFields::DnsQuery(fields) => Ok(Self::Dns(fields)),
@@ -334,6 +342,8 @@ mod tests {
     #[test]
     fn payload_round_trips_through_event_fields() {
         let payload = RawPayload::File(FileEventFields {
+            link_type: None,
+            link_target: None,
             source_filename: None,
             target_filename: Some("/tmp/example".to_string()),
             process_id: Some("77".to_string()),

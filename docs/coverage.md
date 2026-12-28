@@ -9,7 +9,8 @@ description: Compare endpoint telemetry and Sigma field coverage across Windows 
 | Telemetry | Windows | Linux | macOS |
 | --- | :---: | :---: | :---: |
 | Process start and exit | ✓ | ✓ | ✓ |
-| Process access attempts | Opt-in ⁶ | | |
+| Process access attempts | Opt-in ⁶ | ✓ | |
+| Process making its own memory executable | | ✓ | |
 | Cross-process thread starts | ✓ | | |
 | Network connections | ✓ | ✓ | ✓ ¹ |
 | File create, modify, rename, delete | ✓ | ✓ | ✓ |
@@ -24,7 +25,8 @@ description: Compare endpoint telemetry and Sigma field coverage across Windows 
 | Microsoft Defender Operational events | ✓ | | |
 | Application channel events | ✓ | | |
 | Authentication: sshd, sudo, su, PAM | ✓ ³ | ✓ ⁵ | |
-| Driver loads | ✓ | | |
+| Driver loads (Linux: kernel modules) | ✓ | ✓ | |
+| Namespace changes: `setns`, `unshare`, `clone` | | ✓ | |
 
 1. Captured from the network and matched to a process on a best-effort basis.
 2. Plain DNS on port 53 only.
@@ -86,6 +88,8 @@ The Windows total includes 29 `process_access` rules.
 With `windows.etw_process_access` enabled, `sigma doctor` rated four degraded because their viable branches depend on cached process identities.
 It rated the other 25 unsatisfiable under the available field contract.
 
+The one `process_tampering` rule is for Windows, where it loads but cannot fire: only Linux has a collector for that category.
+
 ### Windows cross-process thread rules
 
 All 15 pinned `create_remote_thread` rules load.
@@ -138,9 +142,9 @@ These count fields, not rules: a rule that references a `Never` field inside an 
 | View | Platform | Always | Conditional | Never |
 | --- | --- | ---: | ---: | ---: |
 | `sysmon` | windows | 225 | 1172 | 70 |
-| `sysmon` | linux | 142 | 165 | 59 |
+| `sysmon` | linux | 156 | 196 | 67 |
 | `sysmon` | macos | 27 | 31 | 28 |
-| `auditd` | linux | 15 | 23 | 47 |
+| `auditd` | linux | 17 | 26 | 59 |
 
 The complete machine-readable baseline is [`compatibility/field-availability.json`](https://github.com/Karib0u/rustinel/blob/main/compatibility/field-availability.json).
 <!-- END GENERATED FIELD AVAILABILITY -->

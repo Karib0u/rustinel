@@ -591,6 +591,14 @@ fn extract_process_info(alert: &Alert) -> (Option<u32>, Option<String>) {
                 f.source_image.clone(),
             );
         }
+        EventFields::ProcessTampering(f) => {
+            pid = parse_pid(f.process_id.as_deref());
+            image = f.image.clone();
+        }
+        EventFields::NamespaceChange(f) => {
+            pid = parse_pid(f.process_id.as_deref());
+            image = f.image.clone();
+        }
         EventFields::FileEvent(f) => {
             pid = parse_pid(f.process_id.as_deref());
             image = f.image.clone();
