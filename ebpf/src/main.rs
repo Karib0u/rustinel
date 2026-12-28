@@ -41,7 +41,7 @@
 //! | `handle_dns_read`     | `fexit/ksys_read`            | emit DNS response |
 //! | `handle_bpf_request`  | `kprobe/security_bpf`        | agent access   |
 //! | `handle_ptrace_access`| `kprobe/security_ptrace_access_check` | process access, emit Event 10 |
-//! | `handle_ptrace_request`, `handle_process_vm_*`, `handle_pidfd_getfd`, `handle_proc_mem_open` | see `process_access.rs` | name the access |
+//! | `handle_ptrace_request`, `handle_process_vm_*`, `handle_pidfd_getfd`, `handle_mem_open`, `handle_proc_mem_open` | see `process_access.rs` | name the access |
 //! | `handle_module_*`     | `module/module_load`, kprobes | emit Event 6 |
 //!
 //! Requirements: Linux 5.8+; runtime BTF enables task identity fields.

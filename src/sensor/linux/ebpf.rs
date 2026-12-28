@@ -1941,6 +1941,7 @@ fn features_for_program(program: &str) -> &'static [&'static str] {
         | "handle_pidfd_getfd"
         | "handle_ptrace_traceme"
         | "handle_ptrace_traceme_exit"
+        | "handle_mem_open"
         | "handle_proc_mem_open"
         | "handle_proc_mem_open_exit" => &["process_access"],
         "handle_exec"
