@@ -23,6 +23,7 @@ jobs:
       skip_atomics: true
     permissions:
       contents: read
+      pull-requests: read
 
   build-linux-x86_64:
     name: Build Linux x86_64

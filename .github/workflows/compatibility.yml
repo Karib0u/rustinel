@@ -8,8 +8,7 @@ on:
     - cron: "0 4 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: compatibility-nightly
@@ -19,6 +18,9 @@ jobs:
   main-engine-x-main-rules:
     name: Main Engine x Main Rules
     uses: $/.github/workflows/ci.yml
+    permissions:
+      contents: read
+      pull-requests: read
     with:
       skip_atomics: false
       rules_ref: main
