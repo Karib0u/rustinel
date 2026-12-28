@@ -324,6 +324,7 @@ mod tests {
             signature: None,
             signature_status: None,
             user: Some("Fake User".to_string()),
+            kernel_module: None,
         });
         event
     }

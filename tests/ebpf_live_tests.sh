@@ -21,7 +21,7 @@ done < <(
   cargo test --locked --no-run --message-format=json \
     --test linux_task_identity --test linux_socket_tuple \
     --test linux_file_paths --test linux_container_context \
-    --test linux_ebpf_hardening |
+    --test linux_ebpf_hardening --test linux_module_load |
     jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["test"] and .executable != null) | "\(.target.name) \(.executable)"'
 )
 
@@ -43,6 +43,7 @@ run linux_file_paths chrooted_unshare_file_events_report_host_paths
 run linux_container_context live_container_context_reaches_sigma
 run linux_ebpf_hardening live_maps_are_frozen_and_offset_tables_read_only
 run linux_ebpf_hardening live_access_to_the_agent_raises_alerts
+run linux_module_load live_module_loads_name_their_source
 
 # A tmpfs over /sys/kernel/btf in a private mount namespace hides kernel BTF
 # from the test only; the host and later steps keep seeing it.

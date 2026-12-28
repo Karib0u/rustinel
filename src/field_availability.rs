@@ -2165,6 +2165,60 @@ const LINUX_FILE: &[FieldContract] = &[
     ),
 ];
 
+const LINUX_MODULE_SOURCE: &str =
+    "module/module_load, with the file from security_kernel_read_file";
+const MODULE_NOT_RESOLVED: &str =
+    "the module file is not opened after the load, so nothing is computed from it";
+const LINUX_DRIVER_LOAD: &[FieldContract] = &[
+    always("ModuleName", Some(UNRELEASED)),
+    always("ProcessId", Some(UNRELEASED)),
+    conditional(
+        "ImageLoaded",
+        Some(UNRELEASED),
+        "the module was loaded from a file (`finit_module`) and runtime BTF resolved its complete path in the loader's mount namespace",
+    ),
+    conditional(
+        "ModuleSource",
+        Some(UNRELEASED),
+        "`memory` for `init_module`, which names no file; `memfd` for a memfd, with its name in `ImageLoaded`; `file` when `ImageLoaded` is a path",
+    ),
+    conditional(
+        "ModuleTaints",
+        Some(UNRELEASED),
+        "the module sets a kernel taint flag; the letters are those of `/proc/modules`, such as `OE` for an out-of-tree module without a valid signature",
+    ),
+    conditional(
+        "Image",
+        Some(UNRELEASED),
+        "the process identity is still present in the process cache",
+    ),
+    conditional(
+        "User",
+        Some(UNRELEASED),
+        "runtime BTF resolves effective credentials and the kernel read succeeds",
+    ),
+    conditional(
+        "CgroupPath",
+        Some(UNRELEASED),
+        "the host mounts cgroup2 and the cgroup still exists when the event is enriched",
+    ),
+    conditional(
+        "ContainerId",
+        Some(UNRELEASED),
+        "the cgroup path names a recognized container layout",
+    ),
+    conditional(
+        "ContainerRuntime",
+        Some(UNRELEASED),
+        "ContainerId is present and its cgroup layout names the runtime",
+    ),
+    never("Hashes", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("Imphash", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("Signed", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("Signature", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("SignatureStatus", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+];
+
 const AUTH_PROGRAM: &str = "journald recorded `SYSLOG_IDENTIFIER` or `_COMM`";
 const AUTH_IMAGE: &str =
     "journald read `/proc/<pid>/exe` before the sender exited; it does so on receipt";
@@ -3949,6 +4003,15 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         "ebpf",
         "DNS socket syscall hooks (the tested IA32 DNS exchange produced no DNS event)",
         LINUX_DNS
+    ),
+    contract!(
+        Linux,
+        "driver_load",
+        Some(6),
+        Load,
+        "ebpf",
+        LINUX_MODULE_SOURCE,
+        LINUX_DRIVER_LOAD
     ),
     auth_contract!(Other, Other, AUTH_OTHER),
     auth_contract!(Other, Sshd, AUTH_OTHER),

@@ -168,6 +168,11 @@ impl ArtifactTarget {
                     .and_then(|exec| exec.file_identity.clone())
                     .map(ExpectedIdentity::Exact),
             ),
+            // A Linux module path is relative to the loader's mount namespace,
+            // and the kernel measured no identity to check a file against.
+            EventFields::ImageLoad(_) if event.normalized().platform == Platform::Linux => {
+                return None
+            }
             EventFields::ImageLoad(fields) => {
                 (ArtifactKind::LoadedImage, fields.image_loaded.clone(), None)
             }

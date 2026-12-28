@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{bail, Context, Result};
+use rustinel_ebpf_common::module_load_abi::ModuleTracepointOffsets;
 
 const TRACEFS_ROOTS: [&str; 2] = [
     "/sys/kernel/tracing/events",
@@ -135,6 +136,7 @@ pub(super) struct TracepointLayouts {
     pub network: NetworkTracepointOffsets,
     pub dns: DnsTracepointOffsets,
     pub file: FileTracepointOffsets,
+    pub module: ModuleTracepointOffsets,
     unavailable: HashMap<&'static str, String>,
 }
 
@@ -146,6 +148,7 @@ impl TracepointLayouts {
             layouts.probe_network();
             layouts.probe_dns();
             layouts.probe_file();
+            layouts.probe_module();
             layouts
         })
     }
@@ -388,6 +391,20 @@ impl TracepointLayouts {
             &[FieldSpec::one("ret", 8)],
         ) {
             self.dns.recvmmsg_ret = v[0];
+        }
+    }
+
+    fn probe_module(&mut self) {
+        if let Some(v) = self.fields(
+            "handle_module_load",
+            "module",
+            "module_load",
+            &[FieldSpec::one("taints", 4), FieldSpec::one("name", 4)],
+        ) {
+            self.module = ModuleTracepointOffsets {
+                taints: v[0],
+                name: v[1],
+            };
         }
     }
 

@@ -487,6 +487,7 @@ impl From<&Alert> for EcsAlert {
             edr_wmi_namespace: None,
             edr_wmi_event_type: None,
             edr_process_target_image: None,
+            edr_kernel_module: None,
             edr_process_access: None,
             edr_security: None,
             edr_auth_log: None,
@@ -670,6 +671,11 @@ impl From<&Alert> for EcsAlert {
                 ecs.dll_pe_imphash = f.imphash.clone().or(digests.imphash);
                 ecs.process_executable = f.image.clone();
                 ecs.process_pid = parse_u64(&f.process_id);
+                if let Some(module) = &f.kernel_module {
+                    ecs.container_id = module.container.container_id.clone();
+                    ecs.container_runtime = module.container.container_runtime.clone();
+                    ecs.edr_kernel_module = Some(module.clone());
+                }
                 apply_user_fields(&mut ecs, f.user.as_deref());
             }
             EventFields::PowerShellScript(f) => {

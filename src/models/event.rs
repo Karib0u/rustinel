@@ -790,6 +790,23 @@ impl NormalizedEvent {
                 Field::SignatureStatus => f.signature_status.as_deref().map(Value::String),
                 Field::ProcessId => f.process_id.as_deref().map(Value::String),
                 Field::User => f.user.as_deref().map(Value::String),
+                Field::ModuleName
+                | Field::ModuleSource
+                | Field::ModuleTaints
+                | Field::CgroupPath
+                | Field::ContainerId
+                | Field::ContainerRuntime => {
+                    let module = f.kernel_module.as_deref()?;
+                    match key {
+                        Field::ModuleName => Some(module.name.as_str()),
+                        Field::ModuleSource => module.source.as_deref(),
+                        Field::ModuleTaints => module.taints.as_deref(),
+                        Field::CgroupPath => module.container.cgroup_path.as_deref(),
+                        Field::ContainerId => module.container.container_id.as_deref(),
+                        _ => module.container.container_runtime.as_deref(),
+                    }
+                    .map(Value::String)
+                }
                 _ => None,
             },
             EventFields::PowerShellScript(f) => match key {

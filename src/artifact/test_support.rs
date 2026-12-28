@@ -122,6 +122,7 @@ pub(crate) fn image_event(path: &Path) -> CanonicalEvent {
             signature: None,
             signature_status: None,
             user: None,
+            kernel_module: None,
         }),
         process_name: None,
         provenance: Default::default(),

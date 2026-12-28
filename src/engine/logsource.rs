@@ -298,6 +298,7 @@ impl Engine {
                 LogSourceKey::from_parts(Some("linux"), Some(SYSMON_VIEW), Some("file_delete")),
                 LogSourceKey::from_parts(Some("linux"), Some(SYSMON_VIEW), Some("file_rename")),
                 LogSourceKey::from_parts(Some("linux"), Some(SYSMON_VIEW), Some("dns_query")),
+                LogSourceKey::from_parts(Some("linux"), Some(SYSMON_VIEW), Some("driver_load")),
                 LogSourceKey::from_parts(Some("linux"), Some("auth"), None),
                 LogSourceKey::from_parts(Some("linux"), Some("sshd"), None),
                 LogSourceKey::from_parts(Some("linux"), Some("sudo"), None),

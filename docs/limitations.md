@@ -105,7 +105,7 @@ Fields each platform never fills are listed in [Field availability](field-availa
 
 - **Kernel 5.8 or later.**
   Many restricted containers cannot load eBPF.
-- **No telemetry** for library loads, kernel module loads, ptrace, or file timestamp changes (`file_change`).
+- **No telemetry** for library loads, ptrace, or file timestamp changes (`file_change`).
   Sensitive file reads are planned, see [Platform coverage](coverage.md#telemetry-that-is-missing).
 
 ### Processes and artifacts
@@ -128,6 +128,14 @@ Fields each platform never fills are listed in [Field availability](field-availa
 
 ### Files and kernel hooks
 
+- **Kernel module loads are reported when the module's code is about to run.**
+  A load the kernel refuses, such as one with a rejected signature, produces no event, and a module whose own init function then fails is still reported.
+  Unloads and modules loaded before Rustinel started are not reported.
+- **A module loaded from memory has no path.**
+  `init_module` passes the module as bytes, so `ImageLoaded` is absent and `ModuleSource` is `memory`; match `ModuleName`.
+  This is not suspicious by itself: `modprobe` also loads compressed modules this way when it has to decompress them itself.
+  A module loaded from a memfd has `ModuleSource` `memfd` and the memfd's name, such as `memfd:x`, in `ImageLoaded`.
+- **`ImageLoaded` is the path in the loader's mount namespace**, and the module file is not hashed or scanned at load.
 - **Silent: `io_uring` file operations have no file event.**
   File-based Sigma rules, file IOC path matching, and written-file YARA scanning miss them.
   When the submission tracepoint is available, eBPF telemetry counts submissions by process (all opcodes, no path or result); socket hooks still capture `io_uring` network connections.

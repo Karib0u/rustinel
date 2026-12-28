@@ -605,6 +605,14 @@ where
     ) -> Option<EventFields> {
         self.resolve_actor_user(event.platform, &mut fields.user, None, provenance);
         self.enrich_image(event, &mut fields.image, provenance);
+        #[cfg(target_os = "linux")]
+        if let Some(module) = fields.kernel_module.as_deref_mut() {
+            module.container = container_context(self.state.resolve_container(
+                event.pid.unwrap_or(0),
+                None,
+                module.cgroup_id,
+            ));
+        }
         Some(EventFields::ImageLoad(fields))
     }
 
@@ -807,15 +815,19 @@ where
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn apply_container_resolution(fields: &mut ProcessCreationFields, resolution: ContainerResolution) {
+    *fields.container = container_context(resolution);
+}
+
+fn container_context(resolution: ContainerResolution) -> LinuxContainerContext {
     let container = resolution.container;
-    *fields.container = LinuxContainerContext {
+    LinuxContainerContext {
         cgroup_path: resolution.cgroup_path,
         container_runtime: container
             .as_ref()
             .and_then(|c| c.runtime)
             .map(str::to_string),
         container_id: container.map(|c| c.id),
-    };
+    }
 }
 
 fn parse_optional_u32(value: Option<&str>) -> Option<u32> {
@@ -927,6 +939,7 @@ mod tests {
                 signature: None,
                 signature_status: None,
                 user: Some("Fake User".into()),
+                kernel_module: None,
             }),
         };
         let host = Arc::new(HostState::default());
@@ -1984,6 +1997,7 @@ mod tests {
                 signature: None,
                 signature_status: None,
                 user: None,
+                kernel_module: None,
             }),
             RawPayload::Scripting(PowerShellScriptFields {
                 script_block_text: Some("Get-Process".into()),
