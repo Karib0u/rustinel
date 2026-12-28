@@ -434,6 +434,8 @@ impl From<&Alert> for EcsAlert {
             network_protocol: None,
             network_direction: None,
             file_path: None,
+            file_target_path: None,
+            edr_file_link_type: None,
             file_name: None,
             file_extension: None,
             file_created: None,
@@ -599,6 +601,8 @@ impl From<&Alert> for EcsAlert {
                 ecs.file_created = f.creation_utc_time.clone();
                 ecs.edr_file_previous_created = f.previous_creation_utc_time.clone();
                 ecs.edr_file_path_truncated = f.path_truncated.clone();
+                ecs.file_target_path = f.link_target.clone();
+                ecs.edr_file_link_type = f.link_type.clone();
                 ecs.process_executable = f.image.clone();
                 ecs.process_pid = parse_u64(&f.process_id);
                 apply_user_fields(&mut ecs, f.user.as_deref());
@@ -1543,6 +1547,8 @@ mod tests {
                 event_id_string: "11".to_string(),
                 opcode: 64,
                 fields: EventFields::FileEvent(FileEventFields {
+                    link_type: None,
+                    link_target: None,
                     source_filename: None,
                     target_filename: Some(r"C:\Users\alice\evil.ps1".to_string()),
                     process_id: Some("777".to_string()),

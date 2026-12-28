@@ -724,6 +724,8 @@ fn file_event_fields(
 ) -> Option<FileEventFields> {
     let mappings = field_maps::file_event_mappings();
     Some(FileEventFields {
+        link_type: None,
+        link_target: None,
         source_filename: None,
         target_filename: Some(convert_nt_to_dos(raw_path)),
         process_id: actor_process_id(

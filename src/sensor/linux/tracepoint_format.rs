@@ -115,6 +115,21 @@ pub(super) struct FileTracepointOffsets {
     pub dup2_new_fd: u32,
     pub dup3_old_fd: u32,
     pub dup3_new_fd: u32,
+    pub linkat_old_dfd: u32,
+    pub linkat_old_path: u32,
+    pub linkat_new_dfd: u32,
+    pub linkat_new_path: u32,
+    pub linkat_ret: u32,
+    pub link_old_path: u32,
+    pub link_new_path: u32,
+    pub link_ret: u32,
+    pub symlinkat_target: u32,
+    pub symlinkat_dfd: u32,
+    pub symlinkat_path: u32,
+    pub symlinkat_ret: u32,
+    pub symlink_target: u32,
+    pub symlink_path: u32,
+    pub symlink_ret: u32,
 }
 
 // SAFETY: `ProcessTracepointOffsets` is repr(C) and made only of fixed-width integers with no padding, so
@@ -569,6 +584,78 @@ impl TracepointLayouts {
             [FieldSpec::one("ret", 8)]
         ) {
             self.file.rename_ret = v[0];
+        }
+        if let Some(v) = fields!(
+            "handle_linkat",
+            "sys_enter_linkat",
+            [
+                FieldSpec::one("olddfd", 8),
+                FieldSpec::one("oldname", 8),
+                FieldSpec::one("newdfd", 8),
+                FieldSpec::one("newname", 8)
+            ]
+        ) {
+            self.file.linkat_old_dfd = v[0];
+            self.file.linkat_old_path = v[1];
+            self.file.linkat_new_dfd = v[2];
+            self.file.linkat_new_path = v[3];
+        }
+        if let Some(v) = fields!(
+            "handle_linkat_exit",
+            "sys_exit_linkat",
+            [FieldSpec::one("ret", 8)]
+        ) {
+            self.file.linkat_ret = v[0];
+        }
+        if let Some(v) = fields!(
+            "handle_link",
+            "sys_enter_link",
+            [FieldSpec::one("oldname", 8), FieldSpec::one("newname", 8)]
+        ) {
+            self.file.link_old_path = v[0];
+            self.file.link_new_path = v[1];
+        }
+        if let Some(v) = fields!(
+            "handle_link_exit",
+            "sys_exit_link",
+            [FieldSpec::one("ret", 8)]
+        ) {
+            self.file.link_ret = v[0];
+        }
+        if let Some(v) = fields!(
+            "handle_symlinkat",
+            "sys_enter_symlinkat",
+            [
+                FieldSpec::one("oldname", 8),
+                FieldSpec::one("newdfd", 8),
+                FieldSpec::one("newname", 8)
+            ]
+        ) {
+            self.file.symlinkat_target = v[0];
+            self.file.symlinkat_dfd = v[1];
+            self.file.symlinkat_path = v[2];
+        }
+        if let Some(v) = fields!(
+            "handle_symlinkat_exit",
+            "sys_exit_symlinkat",
+            [FieldSpec::one("ret", 8)]
+        ) {
+            self.file.symlinkat_ret = v[0];
+        }
+        if let Some(v) = fields!(
+            "handle_symlink",
+            "sys_enter_symlink",
+            [FieldSpec::one("oldname", 8), FieldSpec::one("newname", 8)]
+        ) {
+            self.file.symlink_target = v[0];
+            self.file.symlink_path = v[1];
+        }
+        if let Some(v) = fields!(
+            "handle_symlink_exit",
+            "sys_exit_symlink",
+            [FieldSpec::one("ret", 8)]
+        ) {
+            self.file.symlink_ret = v[0];
         }
         if let Some(v) = fields!(
             "handle_mkdir",

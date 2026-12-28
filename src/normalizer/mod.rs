@@ -1560,6 +1560,8 @@ mod tests {
             }),
             parent_process_start_key: None,
             payload: RawPayload::File(FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: None,
                 target_filename: Some("/tmp/sample.txt".to_string()),
                 process_id: Some(pid.to_string()),
@@ -1772,6 +1774,8 @@ mod tests {
             process_start_key: None,
             parent_process_start_key: None,
             payload: RawPayload::File(FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: None,
                 target_filename: Some("/tmp/test".to_string()),
                 process_id: Some("9".to_string()),
@@ -1829,6 +1833,8 @@ mod tests {
             process_start_key: None,
             parent_process_start_key: None,
             payload: RawPayload::File(FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: None,
                 target_filename: Some("/tmp/test".to_string()),
                 process_id: Some("9".to_string()),

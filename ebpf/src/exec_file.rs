@@ -76,6 +76,8 @@ static FILE_PATH_WALK: PerCpuArray<PathWalk> = PerCpuArray::with_max_entries(1, 
 /// Offset of the terminating NUL, where a walk begins.
 const PATH_END: u64 = PROCESS_IMAGE_CAPACITY as u64 - 1;
 
+const S_IFMT: u16 = 0o170000;
+const S_IFLNK: u16 = 0o120000;
 const S_ISUID: u16 = 0o4000;
 const S_ISGID: u16 = 0o2000;
 
@@ -143,6 +145,26 @@ unsafe fn try_capture(event: *mut ProcessEvent) -> Option<()> {
     Some(())
 }
 
+/// Hard links to an inode, or `None` when BTF offsets are unavailable.
+#[inline(always)]
+pub unsafe fn inode_links(inode: u64) -> Option<u32> {
+    let offsets = EXEC_FILE_OFFSETS.get(0)?;
+    if offsets.enabled == 0 {
+        return None;
+    }
+    read::<u32>(inode, offsets.inode_nlink)
+}
+
+/// Whether an inode is a symbolic link; `false` when BTF offsets are unavailable.
+#[inline(always)]
+pub unsafe fn inode_is_symlink(inode: u64) -> bool {
+    let Some(offsets) = EXEC_FILE_OFFSETS.get(0) else {
+        return false;
+    };
+    offsets.enabled != 0
+        && matches!(read::<u16>(inode, offsets.inode_mode), Some(mode) if mode & S_IFMT == S_IFLNK)
+}
+
 /// Resolve an opened `struct file`'s `f_path` to the mount-namespace root.
 ///
 /// Writes the complete NUL-terminated path into `dst` and returns `true`, or
@@ -183,6 +205,43 @@ unsafe fn try_resolve_file_path(
     let path = (addr_of!((*walk).bytes) as *const u8).add(mask_start(start));
     let _ = bpf_probe_read_kernel_str_bytes(path, dst);
     Some(outcome)
+}
+
+/// Resolve `dentry`, on the mount of `parent` (a `struct path *`), to the
+/// mount-namespace root. Behaves like [`resolve_file_path`].
+#[inline(always)]
+pub unsafe fn resolve_dentry_path(
+    parent: u64,
+    dentry: u64,
+    dst: &mut [u8; FILE_PATH_LEN],
+) -> bool {
+    try_resolve_dentry_path(parent, dentry, dst).is_some()
+}
+
+#[inline(always)]
+unsafe fn try_resolve_dentry_path(
+    parent: u64,
+    dentry: u64,
+    dst: &mut [u8; FILE_PATH_LEN],
+) -> Option<()> {
+    let offsets = EXEC_FILE_OFFSETS.get(0)?;
+    if offsets.enabled == 0 {
+        return None;
+    }
+    // `struct path` holds two pointers, `mnt` and `dentry`. Their order inside
+    // `file.f_path` gives the offset of `mnt`.
+    let mnt_offset = if offsets.file_mnt < offsets.file_dentry {
+        0
+    } else {
+        8
+    };
+    let mnt = read::<u64>(parent, mnt_offset)?;
+    let walk = FILE_PATH_WALK.get_ptr_mut(0)?;
+    walk_path(walk, offsets, dentry, mnt, false, false)?;
+    let start = read_volatile(addr_of!((*walk).start));
+    let path = (addr_of!((*walk).bytes) as *const u8).add(mask_start(start));
+    let _ = bpf_probe_read_kernel_str_bytes(path, dst);
+    Some(())
 }
 
 /// Capture the current task's `fs->root` into `dst` when it differs from the

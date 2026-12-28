@@ -195,7 +195,7 @@ impl CanonicalEventHandler for ArtifactEventHandler {
         let Some(mut target) =
             ArtifactTarget::select_event(event, self.runtime.written_files.as_ref())
         else {
-            if matches!(event.normalized().fields, EventFields::FileEvent(_))
+            if matches!(&event.normalized().fields, EventFields::FileEvent(fields) if fields.link_type.is_none())
                 && matches!(
                     event.action,
                     SensorAction::Create | SensorAction::Modify | SensorAction::Rename

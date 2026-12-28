@@ -684,6 +684,8 @@ impl NormalizedEvent {
             },
             EventFields::FileEvent(f) => match key {
                 Field::SourceFilename => f.source_filename.as_deref().map(Value::String),
+                Field::LinkType => f.link_type.as_deref().map(Value::String),
+                Field::LinkTarget => f.link_target.as_deref().map(Value::String),
                 Field::TargetFilename => f.target_filename.as_deref().map(Value::String),
                 Field::ProcessImage => f.image.as_deref().map(Value::String),
                 Field::ProcessId => f.process_id.as_deref().map(Value::String),
@@ -966,6 +968,8 @@ mod round_trip_tests {
             event_id_string: "11".to_string(),
             opcode: 64,
             fields: EventFields::FileEvent(FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: None,
                 target_filename: Some(r"C:\Temp\rustinel.txt".to_string()),
                 process_id: Some("6120".to_string()),
