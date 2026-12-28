@@ -8,7 +8,8 @@
 //! | `handle_process_vm_readv`  | `syscalls/sys_enter_process_vm_readv` |
 //! | `handle_process_vm_writev` | `syscalls/sys_enter_process_vm_writev`|
 //! | `handle_pidfd_getfd`       | `syscalls/sys_enter_pidfd_getfd`      |
-//! | `handle_proc_mem_open`     | `kprobe/proc_mem_open`                |
+//! | `handle_mem_open`          | `kprobe/mem_open`                     |
+//! | `handle_proc_mem_open`     | `kprobe/proc_mem_open`, as a fallback |
 //!
 //! Every operation has to pass `security_ptrace_access_check`, which knows the
 //! target process but not which operation asked. So the hooks on the operations
@@ -20,7 +21,11 @@
 //! `handle_ptrace_traceme_exit` on its return: a loader can fork a child that
 //! offers itself and then rewrite the child without ever attaching.
 //!
-//! `handle_proc_mem_open_exit` is a return probe on the same function. It drops
+//! `mem_open` opens `/proc/<pid>/mem` and nothing else. It calls
+//! `proc_mem_open`, which some compilers build into it, so a probe there may
+//! never run. That one is used only where `mem_open` cannot be probed.
+//!
+//! `handle_proc_mem_open_exit` is a return probe on whichever is used. It drops
 //! the note of an open that failed before the check, which a later read of
 //! `/proc/<pid>/stack` by the same thread would otherwise pick up.
 //!
@@ -191,18 +196,29 @@ pub fn handle_pidfd_getfd(_ctx: TracePointContext) -> u32 {
     0
 }
 
+#[kprobe]
+pub fn handle_mem_open(_ctx: ProbeContext) -> u32 {
+    note_mem_open();
+    0
+}
+
 /// `maps`, `smaps` and `environ` open through the same function in read mode.
 #[kprobe]
 pub fn handle_proc_mem_open(ctx: ProbeContext) -> u32 {
     let mode: u32 = ctx.arg(1).unwrap_or(0);
     if mode & PTRACE_MODE_ATTACH != 0 {
-        note(Note::of(if crate::file::opening_for_write() {
-            METHOD_PROC_MEM_WRITE
-        } else {
-            METHOD_PROC_MEM_READ
-        }));
+        note_mem_open();
     }
     0
+}
+
+#[inline(always)]
+fn note_mem_open() {
+    note(Note::of(if crate::file::opening_for_write() {
+        METHOD_PROC_MEM_WRITE
+    } else {
+        METHOD_PROC_MEM_READ
+    }));
 }
 
 #[kretprobe]

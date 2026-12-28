@@ -5,6 +5,7 @@
 //! `src/sensor/linux/agent_access.rs`.
 
 use anyhow::Result;
+use tracing::debug;
 
 use super::super::events::{bytes_to_string, parse_event, BootTimeConverter};
 use super::super::process_access_abi::{
@@ -14,7 +15,7 @@ use super::super::process_access_abi::{
 };
 use super::{
     attach_answered_kprobe, attach_kprobe, attach_optional_tracepoint, linux_user_id,
-    process_start_key, LoadedEbpf,
+    process_start_key, try_attach_kprobe, LoadedEbpf,
 };
 use crate::models::{ProcessAccessFields, ProcessAccessOutcome};
 use crate::sensor::{
@@ -33,8 +34,7 @@ pub(super) fn attach(bpf: &mut LoadedEbpf) -> Result<()> {
     ] {
         attach_optional_tracepoint(bpf, program, "syscalls", &format!("sys_enter_{syscall}"))?;
     }
-    attach_kprobe(bpf, "handle_proc_mem_open_exit", "proc_mem_open")?;
-    attach_kprobe(bpf, "handle_proc_mem_open", "proc_mem_open")?;
+    attach_mem_open(bpf)?;
     for (program, function) in [
         ("handle_ptrace_access", "security_ptrace_access_check"),
         ("handle_ptrace_traceme", "security_ptrace_traceme"),
@@ -42,6 +42,24 @@ pub(super) fn attach(bpf: &mut LoadedEbpf) -> Result<()> {
         attach_answered_kprobe(bpf, program, function, function);
     }
     Ok(())
+}
+
+/// Watch opens of `/proc/<pid>/mem`. `mem_open` may be missing under that name;
+/// `proc_mem_open` is always there, but may be built into its caller.
+fn attach_mem_open(bpf: &mut LoadedEbpf) -> Result<()> {
+    let function = match try_attach_kprobe(bpf, "handle_mem_open", "mem_open") {
+        Ok(()) => {
+            bpf.counters()
+                .record_hook("process_access", "handle_mem_open", true, None);
+            "mem_open"
+        }
+        Err(error) => {
+            debug!(reason = %format!("{error:#}"), "mem_open not hooked, using proc_mem_open");
+            attach_kprobe(bpf, "handle_proc_mem_open", "proc_mem_open")?;
+            "proc_mem_open"
+        }
+    };
+    attach_kprobe(bpf, "handle_proc_mem_open_exit", function)
 }
 
 /// The process ring carries more than one record type; the length names it.
