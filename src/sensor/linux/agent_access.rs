@@ -3,9 +3,13 @@
 //! A process with `CAP_SYS_ADMIN` can open any of the agent's maps, programs
 //! or links by ID: to read or rewrite a map, or to detach a link and blind a
 //! hook. A process with ptrace rights over the agent can copy its descriptors
-//! with `pidfd_getfd` or rewrite its memory. The probes in
-//! `ebpf/src/agent_access.rs` report both, and this module turns their events
-//! into `agent::tamper::*` alerts that go straight to the alert sink.
+//! with `pidfd_getfd` or rewrite its memory. This module turns both into
+//! `agent::tamper::*` alerts that go straight to the alert sink.
+//!
+//! The first comes from probes of its own, in `ebpf/src/agent_access.rs`. The
+//! second is a process access like any other, from `ebpf/src/process_access.rs`,
+//! whose target is the agent. The alert is raised where the event is read from
+//! the kernel, so it depends neither on a Sigma rule nor on the event queue.
 //!
 //! The agent's own requests are not reported. Neither are attempts the kernel
 //! turns down before it looks the object up or reaches the LSM hook, such as a
@@ -26,12 +30,13 @@ use super::events::BootTimeConverter;
 use crate::models::ecs::{AccessActor, AgentAccess, EcsAlert};
 use crate::vocab::Platform;
 use rustinel_ebpf_common::agent_access_abi::{
-    object_key, AgentAccessEvent, ACCESS_BPF_LINK, ACCESS_BPF_MAP, ACCESS_BPF_PROG, ACCESS_PTRACE,
+    object_key, AgentAccessEvent, ACCESS_BPF_LINK, ACCESS_BPF_MAP, ACCESS_BPF_PROG,
 };
+use rustinel_ebpf_common::process_access_abi::ProcessAccessEvent;
 
 /// How long attempts by one process are grouped before the alert goes out.
 const GROUP_FOR: Duration = Duration::from_secs(1);
-/// Objects named in one alert; the rest are counted.
+/// Objects or operations named in one alert; the rest are counted.
 const MAX_TARGETS: usize = 16;
 /// Processes grouped at once. Past this, a new process flushes them all.
 const MAX_PENDING: usize = 256;
@@ -123,14 +128,24 @@ impl AgentObjects {
     }
 }
 
+/// The thread behind an attempt.
+struct Caller {
+    pid: u32,
+    tid: u32,
+    uid: u32,
+    /// Sensor-minted identity of the process; zero when unknown.
+    process_start_time: u64,
+    comm: [u8; 16],
+}
+
 struct Pending {
     since: Instant,
     timestamp: String,
     attempts: u64,
     allowed: u64,
-    targets: BTreeSet<String>,
-    targets_omitted: u64,
-    modes: BTreeSet<u32>,
+    /// The objects asked for, or the operations tried on the agent's process.
+    details: BTreeSet<String>,
+    details_omitted: u64,
     actor: AccessActor,
 }
 
@@ -138,6 +153,7 @@ struct Pending {
 pub(super) struct AgentAccessReporter {
     objects: AgentObjects,
     host: Arc<crate::state::HostState>,
+    agent_pid: u32,
     pending: HashMap<(u32, &'static str), Pending>,
 }
 
@@ -146,51 +162,83 @@ impl AgentAccessReporter {
         Self {
             objects,
             host,
+            agent_pid: std::process::id(),
             pending: HashMap::new(),
         }
     }
 
-    pub(super) fn record(
+    pub(super) fn record_object(
         &mut self,
         event: &AgentAccessEvent,
         clock: BootTimeConverter,
         now: Instant,
     ) {
-        let kind = if event.kind == ACCESS_PTRACE {
-            PTRACE_ACCESS
-        } else {
-            BPF_OBJECT_ACCESS
+        let target = self.objects.name(event.kind, event.target_id);
+        let caller = Caller {
+            pid: event.pid,
+            tid: event.tid,
+            uid: event.uid,
+            process_start_time: event.process_start_time,
+            comm: event.comm,
         };
-        let key = (event.pid, kind);
+        let time = clock.system_time(event.event_time_ns);
+        self.record(BPF_OBJECT_ACCESS, &caller, event.ret, target, time, now);
+    }
+
+    /// Record a process access when its target is the agent.
+    pub(super) fn record_process_access(
+        &mut self,
+        event: &ProcessAccessEvent,
+        clock: BootTimeConverter,
+        now: Instant,
+    ) {
+        if event.target_pid != self.agent_pid {
+            return;
+        }
+        let operation = super::ebpf::access_method_name(event.method).unwrap_or("other");
+        let caller = Caller {
+            pid: event.pid,
+            tid: event.tid,
+            uid: event.uid,
+            process_start_time: event.process_start_time,
+            comm: event.comm,
+        };
+        let time = clock.system_time(event.event_time_ns);
+        let operation = operation.to_string();
+        self.record(PTRACE_ACCESS, &caller, event.ret, operation, time, now);
+    }
+
+    fn record(
+        &mut self,
+        kind: &'static str,
+        caller: &Caller,
+        ret: i32,
+        detail: String,
+        time: std::time::SystemTime,
+        now: Instant,
+    ) {
+        let key = (caller.pid, kind);
         if !self.pending.contains_key(&key) && self.pending.len() >= MAX_PENDING {
             self.flush_all();
         }
         let pending = self.pending.entry(key).or_insert_with(|| Pending {
             since: now,
-            timestamp: chrono::DateTime::<chrono::Utc>::from(
-                clock.system_time(event.event_time_ns),
-            )
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            timestamp: chrono::DateTime::<chrono::Utc>::from(time)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             attempts: 0,
             allowed: 0,
-            targets: BTreeSet::new(),
-            targets_omitted: 0,
-            modes: BTreeSet::new(),
-            actor: actor(&self.host, event),
+            details: BTreeSet::new(),
+            details_omitted: 0,
+            actor: actor(&self.host, caller),
         });
         pending.attempts += 1;
-        if event.ret >= 0 {
+        if ret >= 0 {
             pending.allowed += 1;
         }
-        if kind == BPF_OBJECT_ACCESS {
-            let target = self.objects.name(event.kind, event.target_id);
-            if pending.targets.len() < MAX_TARGETS {
-                pending.targets.insert(target);
-            } else if !pending.targets.contains(&target) {
-                pending.targets_omitted += 1;
-            }
-        } else {
-            pending.modes.insert(event.mode);
+        if pending.details.len() < MAX_TARGETS {
+            pending.details.insert(detail);
+        } else if !pending.details.contains(&detail) {
+            pending.details_omitted += 1;
         }
     }
 
@@ -216,6 +264,12 @@ impl AgentAccessReporter {
     }
 
     fn write(&self, kind: &'static str, pending: Pending) {
+        let details = pending.details.into_iter().collect();
+        let (targets, operations) = if kind == PTRACE_ACCESS {
+            (Vec::new(), details)
+        } else {
+            (details, Vec::new())
+        };
         let alert = EcsAlert::agent_access(
             Platform::Linux,
             pending.timestamp,
@@ -223,20 +277,20 @@ impl AgentAccessReporter {
                 kind,
                 attempts: pending.attempts,
                 allowed: pending.allowed,
-                targets: pending.targets.into_iter().collect(),
-                targets_omitted: pending.targets_omitted,
-                ptrace_modes: pending.modes.into_iter().map(ptrace_mode).collect(),
+                targets,
+                targets_omitted: pending.details_omitted,
+                operations,
                 actor: pending.actor,
             },
         );
         warn!(
             rule = %alert.rule_name,
             description = alert.rule_description.as_deref().unwrap_or_default(),
-            "agent tamper attempt"
+            "Agent tamper attempt"
         );
         match self.host.agent_alert_writer() {
             Some(write) => write(&alert),
-            None => warn!("no alert sink for agent alerts; the attempt is only logged"),
+            None => warn!("No alert sink for agent alerts; the attempt is only logged"),
         }
     }
 }
@@ -246,20 +300,20 @@ const MAX_ANCESTORS: usize = 8;
 
 /// The accessing process: from the agent's process cache when it knows the
 /// process, which also covers one that has exited, and from `/proc` otherwise.
-fn actor(host: &crate::state::HostState, event: &AgentAccessEvent) -> AccessActor {
-    let end = event.comm.iter().position(|&b| b == 0).unwrap_or(16);
+fn actor(host: &crate::state::HostState, caller: &Caller) -> AccessActor {
+    let end = caller.comm.iter().position(|&b| b == 0).unwrap_or(16);
     let mut actor = AccessActor {
-        pid: event.pid,
-        tid: event.tid,
-        uid: event.uid,
-        thread_name: String::from_utf8_lossy(&event.comm[..end]).into_owned(),
-        user: crate::utils::lookup_username_by_uid(event.uid),
+        pid: caller.pid,
+        tid: caller.tid,
+        uid: caller.uid,
+        thread_name: String::from_utf8_lossy(&caller.comm[..end]).into_owned(),
+        user: crate::utils::lookup_username_by_uid(caller.uid),
         ..AccessActor::default()
     };
-    let cached = (event.process_start_time != 0)
+    let cached = (caller.process_start_time != 0)
         .then(|| {
             host.processes
-                .get_metadata_by_key(event.pid, event.process_start_time)
+                .get_metadata_by_key(caller.pid, caller.process_start_time)
         })
         .flatten();
     // A fork the cache knows without an executable still has its parent.
@@ -273,7 +327,7 @@ fn actor(host: &crate::state::HostState, event: &AgentAccessEvent) -> AccessActo
         actor.logon_id = meta.logon_id;
     }
     if actor.executable.is_none() {
-        if let Some(details) = crate::utils::query_process_details(event.pid) {
+        if let Some(details) = crate::utils::query_process_details(caller.pid) {
             actor.executable = details.image;
             actor.command_line = details.command_line;
             actor.working_directory = details.current_directory;
@@ -318,22 +372,12 @@ fn proc_ancestors(mut pid: Option<u32>) -> Vec<String> {
     ancestors
 }
 
-/// The credential bits of a `PTRACE_MODE_ATTACH` check as a name, such as
-/// `attach_realcreds`. The probe reports attach mode only.
-fn ptrace_mode(mode: u32) -> String {
-    let mut name = String::from("attach");
-    if mode & 0x08 != 0 {
-        name.push_str("_fscreds");
-    }
-    if mode & 0x10 != 0 {
-        name.push_str("_realcreds");
-    }
-    name
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustinel_ebpf_common::process_access_abi::{
+        METHOD_PROC_MEM_READ, METHOD_PTRACE_ATTACH, METHOD_PTRACE_SEIZE, METHOD_UNKNOWN,
+    };
     use std::sync::Mutex;
 
     /// Above the kernel's highest PID, so `/proc` never has it. A small number
@@ -362,6 +406,37 @@ mod tests {
         }
     }
 
+    fn caller(pid: u32, process_start_time: u64, comm: &[u8; 16]) -> Caller {
+        Caller {
+            pid,
+            tid: pid,
+            uid: 0,
+            process_start_time,
+            comm: *comm,
+        }
+    }
+
+    fn accessed(pid: u32, method: u32, ret: i32) -> ProcessAccessEvent {
+        let mut comm = [0u8; 16];
+        comm[..3].copy_from_slice(b"gdb");
+        ProcessAccessEvent {
+            event_time_ns: 1_000_000_000,
+            source_seq: 1,
+            process_start_time: 0,
+            target_start_time: 0,
+            pid,
+            target_pid: std::process::id(),
+            uid: 0,
+            method,
+            ret,
+            vectors: 0,
+            range: Default::default(),
+            tid: pid,
+            repeated: 0,
+            comm,
+        }
+    }
+
     fn reporter() -> (AgentAccessReporter, Arc<Mutex<Vec<serde_json::Value>>>) {
         let host = Arc::new(crate::state::HostState::default());
         let alerts = Arc::new(Mutex::new(Vec::new()));
@@ -385,9 +460,9 @@ mod tests {
         let clock = BootTimeConverter::capture();
         let start = Instant::now();
         for _ in 0..3 {
-            reporter.record(&event(ACCESS_BPF_MAP, NO_SUCH_PID, 12, 0), clock, start);
+            reporter.record_object(&event(ACCESS_BPF_MAP, NO_SUCH_PID, 12, 0), clock, start);
         }
-        reporter.record(&event(ACCESS_BPF_PROG, NO_SUCH_PID, 99, 0), clock, start);
+        reporter.record_object(&event(ACCESS_BPF_PROG, NO_SUCH_PID, 99, 0), clock, start);
         reporter.flush(start + Duration::from_millis(500));
         assert!(alerts.lock().unwrap().is_empty(), "still grouping");
 
@@ -411,8 +486,8 @@ mod tests {
         let (mut reporter, alerts) = reporter();
         let clock = BootTimeConverter::capture();
         let now = Instant::now();
-        reporter.record(&event(ACCESS_PTRACE, 7, 1, 0x02 | 0x10), clock, now);
-        reporter.record(&event(ACCESS_BPF_MAP, 7, 12, 0), clock, now);
+        reporter.record_process_access(&accessed(7, METHOD_PTRACE_SEIZE, 0), clock, now);
+        reporter.record_object(&event(ACCESS_BPF_MAP, 7, 12, 0), clock, now);
         reporter.flush_all();
         let alerts = alerts.lock().unwrap();
         let ptrace = alerts
@@ -420,8 +495,8 @@ mod tests {
             .find(|alert| alert["rule.name"] == "agent::tamper::ptrace_access")
             .expect("ptrace alert");
         assert_eq!(
-            ptrace["edr.agent.access.ptrace_modes"],
-            serde_json::json!(["attach_realcreds"])
+            ptrace["edr.agent.access.operations"],
+            serde_json::json!(["ptrace_seize"])
         );
         assert!(ptrace.get("edr.agent.access.targets").is_none());
         assert_eq!(alerts.len(), 2);
@@ -433,7 +508,7 @@ mod tests {
         let clock = BootTimeConverter::capture();
         let now = Instant::now();
         for id in 0..(MAX_TARGETS as u32 + 5) {
-            reporter.record(&event(ACCESS_BPF_PROG, 1, id, 0), clock, now);
+            reporter.record_object(&event(ACCESS_BPF_PROG, 1, id, 0), clock, now);
         }
         reporter.flush_all();
         let alerts = alerts.lock().unwrap();
@@ -448,21 +523,38 @@ mod tests {
     }
 
     #[test]
-    fn distinct_ptrace_checks_are_listed_separately() {
+    fn repeated_attempts_count_and_each_operation_is_listed_once() {
         let (mut reporter, alerts) = reporter();
         let clock = BootTimeConverter::capture();
         let now = Instant::now();
-        // gdb: the attach itself, then reads of /proc/<pid>/mem.
-        for mode in [0x02 | 0x10, 0x02 | 0x08, 0x02 | 0x08] {
-            reporter.record(&event(ACCESS_PTRACE, 9, 1, mode), clock, now);
+        // gdb: the attach, then reads of /proc/<pid>/mem, then its `stack`.
+        for (method, repeated) in [
+            (METHOD_PTRACE_ATTACH, 0),
+            (METHOD_PROC_MEM_READ, 0),
+            (METHOD_PROC_MEM_READ, 1),
+            (METHOD_UNKNOWN, 0),
+        ] {
+            let mut event = accessed(9, method, 0);
+            event.repeated = repeated;
+            reporter.record_process_access(&event, clock, now);
         }
         reporter.flush_all();
         let alerts = alerts.lock().unwrap();
-        assert_eq!(alerts[0]["edr.agent.access.attempts"], 3);
+        assert_eq!(alerts[0]["edr.agent.access.attempts"], 4);
         assert_eq!(
-            alerts[0]["edr.agent.access.ptrace_modes"],
-            serde_json::json!(["attach_fscreds", "attach_realcreds"])
+            alerts[0]["edr.agent.access.operations"],
+            serde_json::json!(["other", "proc_mem_read", "ptrace_attach"])
         );
+    }
+
+    #[test]
+    fn access_to_another_process_is_not_tampering() {
+        let (mut reporter, alerts) = reporter();
+        let mut event = accessed(9, METHOD_PTRACE_ATTACH, 0);
+        event.target_pid = NO_SUCH_PID;
+        reporter.record_process_access(&event, BootTimeConverter::capture(), Instant::now());
+        reporter.flush_all();
+        assert!(alerts.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -471,11 +563,11 @@ mod tests {
         let clock = BootTimeConverter::capture();
         let now = Instant::now();
         // Refused by the capability check, then allowed once.
-        reporter.record(&answered(ACCESS_BPF_MAP, 3, 12, 0, -1), clock, now);
-        reporter.record(&answered(ACCESS_PTRACE, 3, 1, 0x12, -1), clock, now);
+        reporter.record_object(&answered(ACCESS_BPF_MAP, 3, 12, 0, -1), clock, now);
+        reporter.record_process_access(&accessed(3, METHOD_PTRACE_ATTACH, -1), clock, now);
         reporter.flush_all();
-        reporter.record(&answered(ACCESS_BPF_MAP, 3, 12, 0, -1), clock, now);
-        reporter.record(&answered(ACCESS_BPF_MAP, 3, 12, 0, 7), clock, now);
+        reporter.record_object(&answered(ACCESS_BPF_MAP, 3, 12, 0, -1), clock, now);
+        reporter.record_object(&answered(ACCESS_BPF_MAP, 3, 12, 0, 7), clock, now);
         reporter.flush_all();
         let alerts = alerts.lock().unwrap();
         for refused in &alerts[..2] {
@@ -515,9 +607,7 @@ mod tests {
             Some("/root".into()),
             None,
         );
-        let mut access = event(ACCESS_BPF_PROG, 4242, 1, 0);
-        access.process_start_time = 77;
-        access.comm = *b"tokio-worker\0\0\0\0";
+        let access = caller(4242, 77, b"tokio-worker\0\0\0\0");
         let actor = actor(&host, &access);
         assert_eq!(actor.executable.as_deref(), Some("/usr/sbin/bpftool"));
         assert_eq!(actor.command_line.as_deref(), Some("bpftool prog show"));
@@ -548,8 +638,7 @@ mod tests {
             None,
             None,
         );
-        let mut access = event(ACCESS_PTRACE, NO_SUCH_PID, 1, 0x12);
-        access.process_start_time = 77;
+        let access = caller(NO_SUCH_PID, 77, &[0; 16]);
         let actor = actor(&host, &access);
         assert_eq!(actor.executable, None);
         assert_eq!(actor.parent_pid, Some(parent));
@@ -584,7 +673,7 @@ mod tests {
                 allowed: 1,
                 targets: vec!["program (id 1)".into()],
                 targets_omitted: 0,
-                ptrace_modes: Vec::new(),
+                operations: Vec::new(),
                 actor,
             },
         ))
@@ -613,18 +702,12 @@ mod tests {
     #[test]
     fn an_unknown_process_is_read_from_proc() {
         let host = crate::state::HostState::default();
-        let own = event(ACCESS_PTRACE, std::process::id(), 1, 0x12);
+        let own = caller(std::process::id(), 0, &[0; 16]);
         let actor = actor(&host, &own);
         assert_eq!(
             actor.executable.as_deref(),
             std::env::current_exe().unwrap().to_str()
         );
         assert!(!actor.ancestors.is_empty(), "{actor:#?}");
-    }
-
-    #[test]
-    fn ptrace_modes_are_named() {
-        assert_eq!(ptrace_mode(0x02 | 0x08), "attach_fscreds");
-        assert_eq!(ptrace_mode(0x02), "attach");
     }
 }

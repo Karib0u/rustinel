@@ -9,7 +9,7 @@ description: Compare endpoint telemetry and Sigma field coverage across Windows 
 | Telemetry | Windows | Linux | macOS |
 | --- | :---: | :---: | :---: |
 | Process start and exit | ✓ | ✓ | ✓ |
-| Process access attempts | Opt-in ⁶ | | |
+| Process access attempts | Opt-in ⁶ | ✓ | |
 | Cross-process thread starts | ✓ | | |
 | Network connections | ✓ | ✓ | ✓ ¹ |
 | File create, modify, rename, delete | ✓ | ✓ | ✓ |
@@ -138,7 +138,7 @@ These count fields, not rules: a rule that references a `Never` field inside an 
 | View | Platform | Always | Conditional | Never |
 | --- | --- | ---: | ---: | ---: |
 | `sysmon` | windows | 225 | 1172 | 70 |
-| `sysmon` | linux | 144 | 181 | 64 |
+| `sysmon` | linux | 148 | 186 | 66 |
 | `sysmon` | macos | 27 | 31 | 28 |
 | `auditd` | linux | 15 | 23 | 47 |
 

@@ -225,6 +225,19 @@ where
     ) -> EventFields {
         let mut fields = access.fields.clone();
         let cache = self.state.processes();
+        // A user the sensor measured at the access beats the one the process
+        // started with.
+        let measured_user = fields.source_user.is_some();
+        #[cfg(unix)]
+        if let Some(name) = fields
+            .source_user
+            .as_deref()
+            .and_then(|user| user.parse::<u32>().ok())
+            .and_then(|uid| self.state.users().resolve_uid(uid))
+        {
+            fields.source_user = Some(name);
+            provenance.mark_derived("SourceUser");
+        }
         if let Some((image, user)) = event
             .process_start_key
             .and_then(|key| cache.access_identity(key))
@@ -233,7 +246,7 @@ where
                 fields.source_image = Some(image);
                 provenance.mark_derived("SourceImage");
             }
-            if user.is_some() {
+            if user.is_some() && !measured_user {
                 fields.source_user = user;
                 provenance.mark_derived("SourceUser");
             }

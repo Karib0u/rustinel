@@ -21,7 +21,8 @@ done < <(
   cargo test --locked --no-run --message-format=json \
     --test linux_task_identity --test linux_socket_tuple \
     --test linux_file_paths --test linux_container_context \
-    --test linux_ebpf_hardening --test linux_module_load --test linux_links |
+    --test linux_ebpf_hardening --test linux_module_load --test linux_links \
+    --test linux_process_access |
     jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["test"] and .executable != null) | "\(.target.name) \(.executable)"'
 )
 
@@ -47,6 +48,7 @@ run linux_module_load live_module_loads_name_their_source
 run linux_links live_links_name_their_target_and_unnamed_files_are_creates
 run linux_links live_links_report_the_paths_the_kernel_found
 run linux_links live_renamed_symbolic_links_keep_their_target
+run linux_process_access live_process_access_names_the_operation_once
 
 # A tmpfs over /sys/kernel/btf in a private mount namespace hides kernel BTF
 # from the test only; the host and later steps keep seeing it.

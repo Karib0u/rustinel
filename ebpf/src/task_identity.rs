@@ -97,12 +97,22 @@ pub unsafe fn capture(identity: *mut TaskIdentity) {
 
 #[inline(always)]
 pub unsafe fn start_boottime() -> Option<u64> {
+    start_boottime_of(bpf_get_current_task())
+}
+
+#[inline(always)]
+pub unsafe fn start_boottime_of(task: u64) -> Option<u64> {
     let plan = TASK_IDENTITY_OFFSETS.get(START_BOOTTIME as u32)?;
-    read_pair(bpf_get_current_task(), plan, true)
+    read_pair(task, plan, true)
 }
 
 #[inline(always)]
 pub unsafe fn effective_uid() -> Option<u32> {
+    effective_uid_of(bpf_get_current_task())
+}
+
+#[inline(always)]
+pub unsafe fn effective_uid_of(task: u64) -> Option<u32> {
     let plan = TASK_IDENTITY_OFFSETS.get(EUID as u32)?;
-    read_pair(bpf_get_current_task(), plan, false).map(|value| value as u32)
+    read_pair(task, plan, false).map(|value| value as u32)
 }

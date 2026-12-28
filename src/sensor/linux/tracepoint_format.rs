@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use anyhow::{bail, Context, Result};
 use rustinel_ebpf_common::module_load_abi::ModuleTracepointOffsets;
+use rustinel_ebpf_common::process_access_abi::ProcessAccessOffsets;
 
 const TRACEFS_ROOTS: [&str; 2] = [
     "/sys/kernel/tracing/events",
@@ -152,6 +153,7 @@ pub(super) struct TracepointLayouts {
     pub dns: DnsTracepointOffsets,
     pub file: FileTracepointOffsets,
     pub module: ModuleTracepointOffsets,
+    pub access: ProcessAccessOffsets,
     unavailable: HashMap<&'static str, String>,
 }
 
@@ -164,6 +166,7 @@ impl TracepointLayouts {
             layouts.probe_dns();
             layouts.probe_file();
             layouts.probe_module();
+            layouts.probe_access();
             layouts
         })
     }
@@ -420,6 +423,36 @@ impl TracepointLayouts {
                 taints: v[0],
                 name: v[1],
             };
+        }
+    }
+
+    fn probe_access(&mut self) {
+        if let Some(v) = self.fields(
+            "handle_ptrace_request",
+            "syscalls",
+            "sys_enter_ptrace",
+            &[FieldSpec::one("request", 8)],
+        ) {
+            self.access.ptrace_request = v[0];
+        }
+        let vectors = [FieldSpec::one("rvec", 8), FieldSpec::one("riovcnt", 8)];
+        if let Some(v) = self.fields(
+            "handle_process_vm_readv",
+            "syscalls",
+            "sys_enter_process_vm_readv",
+            &vectors,
+        ) {
+            self.access.readv_vectors = v[0];
+            self.access.readv_count = v[1];
+        }
+        if let Some(v) = self.fields(
+            "handle_process_vm_writev",
+            "syscalls",
+            "sys_enter_process_vm_writev",
+            &vectors,
+        ) {
+            self.access.writev_vectors = v[0];
+            self.access.writev_count = v[1];
         }
     }
 

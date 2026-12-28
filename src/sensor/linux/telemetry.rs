@@ -318,7 +318,7 @@ fn linux_feature_is_active(feature: &LinuxEbpfFeatureSnapshot) -> bool {
         ]
         .into_iter()
         .all(attached),
-        "agent_ptrace_access" => {
+        "agent_ptrace_access" | "process_access" => {
             attached("handle_ptrace_access") && attached("handle_ptrace_access_exit")
         }
         "network_listen" => attached("handle_listen"),
@@ -395,6 +395,20 @@ mod tests {
             "file",
             &["handle_unlinkat", "handle_unlinkat_exit"]
         )));
+    }
+
+    #[test]
+    fn process_access_is_active_with_both_access_check_probes() {
+        for feature in ["agent_ptrace_access", "process_access"] {
+            assert!(linux_feature_is_active(&linux_feature(
+                feature,
+                &["handle_ptrace_access_exit", "handle_ptrace_access"],
+            )));
+            assert!(!linux_feature_is_active(&linux_feature(
+                feature,
+                &["handle_ptrace_access"],
+            )));
+        }
     }
 
     #[test]

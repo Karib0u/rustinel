@@ -167,7 +167,13 @@ impl DedupKey {
                 wmi_namespace: ecs.edr_wmi_namespace.clone(),
                 wmi_event_type: ecs.edr_wmi_event_type.clone(),
                 process_target_image: ecs.edr_process_target_image.clone(),
-                process_access: ecs.edr_process_access.clone().map(Box::new),
+                process_access: ecs.edr_process_access.clone().map(|mut access| {
+                    // Addresses differ on every run and would split repeats.
+                    access.target_address = None;
+                    access.requested_bytes = None;
+                    access.region_count = None;
+                    Box::new(access)
+                }),
             },
         }
     }
@@ -489,11 +495,20 @@ mod tests {
         alert.event.fields = EventFields::ProcessAccess(ProcessAccessFields {
             return_code: Some("3221225506".to_string()),
             access_outcome: ProcessAccessOutcome::Failure,
-            ..fields
+            ..fields.clone()
         });
         let ecs = EcsAlert::from(&alert);
         assert!(dedup.record(&ecs, &alert));
         assert!(!dedup.record(&ecs, &alert));
+
+        // The address alone does not make it another alert.
+        alert.event.fields = EventFields::ProcessAccess(ProcessAccessFields {
+            target_address: Some("0x7f0000001000".to_string()),
+            requested_bytes: Some(64),
+            region_count: Some(1),
+            ..fields
+        });
+        assert!(!dedup.record(&EcsAlert::from(&alert), &alert));
     }
 
     #[test]

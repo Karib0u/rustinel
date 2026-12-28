@@ -48,6 +48,8 @@ use super::tracepoint_format::{tracepoint_exists, TracepointLayouts};
 
 mod activity;
 mod module_load;
+mod process_access;
+pub(super) use process_access::method_name as access_method_name;
 
 /// Sysmon-compatible event IDs emitted for Linux events.
 const EVENT_ID_PROCESS_CREATE: u16 = 1;
@@ -150,17 +152,19 @@ impl EbpfSensor {
 
 impl EbpfSensor {
     /// What the agent access probes compare against. Without the `task_struct`
-    /// offset only the ptrace probe stays quiet.
+    /// offset the process access probes stay quiet.
     fn agent_access_config(&self) -> AgentAccessConfig {
         let task_tgid = match super::task_btf::task_tgid_offset() {
             Ok(offset) => offset,
             Err(error) => {
                 let reason = format!("{error:#}");
-                self.host
-                    .extension::<super::LinuxHostExtension>()
-                    .ebpf
-                    .record_hook("agent_ptrace_access", "runtime_btf", false, Some(&reason));
-                warn!(%reason, "ptrace access to the agent will not be reported");
+                for feature in ["agent_ptrace_access", "process_access"] {
+                    self.host
+                        .extension::<super::LinuxHostExtension>()
+                        .ebpf
+                        .record_hook(feature, "runtime_btf", false, Some(&reason));
+                }
+                warn!(%reason, "Process access, including to the agent, will not be reported");
                 0
             }
         };
@@ -230,6 +234,7 @@ impl Sensor for EbpfSensor {
             .override_global("FILE_TRACEPOINT_OFFSETS", &layouts.file, true)
             .override_global("DNS_TRACEPOINT_OFFSETS", &layouts.dns, true)
             .override_global("MODULE_TRACEPOINT_OFFSETS", &layouts.module, true)
+            .override_global("PROCESS_ACCESS_OFFSETS", &layouts.access, true)
             .override_global("ACTIVITY_OFFSETS", &activity_offsets, true);
         let mut bpf = LoadedEbpf {
             bpf: loader
@@ -497,6 +502,9 @@ impl Sensor for EbpfSensor {
         }
 
         module_load::attach(&mut bpf)?;
+        if access_config.task_tgid != 0 {
+            process_access::attach(&mut bpf)?;
+        }
 
         for (program, error) in bpf.syscall_cpus.cover_pending() {
             // The hook stays attached; on an affected kernel it only misses
@@ -535,7 +543,7 @@ impl Sensor for EbpfSensor {
             io_uring.map(|(name, _)| name),
             ia32.map(|_| ()),
         );
-        let agent_objects = attach_agent_access(&mut bpf, access_config.task_tgid != 0);
+        let agent_objects = attach_agent_access(&mut bpf);
 
         // Every map the agent writes is written by now; see `map_freeze`.
         // A failed freeze leaves that map writable but the sensor working, so
@@ -822,7 +830,7 @@ fn drain_process_ring(
         // that write it do not count it either.
         if bytes.len() == std::mem::size_of::<AgentAccessEvent>() {
             if let Some(event) = parse_event::<AgentAccessEvent>(bytes) {
-                agent_access.record(&event, time_converter, std::time::Instant::now());
+                agent_access.record_object(&event, time_converter, std::time::Instant::now());
             }
             continue;
         }
@@ -831,6 +839,18 @@ fn drain_process_ring(
             telemetry.record_decoded(LinuxEbpfFamily::Process);
             telemetry.record_emitted(LinuxEbpfFamily::Process);
             try_send(tx, module_load::build_event(&ev, time_converter));
+            continue;
+        }
+        if let Some(ev) = process_access::parse(bytes) {
+            telemetry.record_decoded(LinuxEbpfFamily::Process);
+            // First, so a full queue cannot hold up an alert about tampering.
+            agent_access.record_process_access(&ev, time_converter, std::time::Instant::now());
+            if ev.repeated != 0 {
+                telemetry.record_internal(LinuxEbpfFamily::Process);
+                continue;
+            }
+            telemetry.record_emitted(LinuxEbpfFamily::Process);
+            try_send(tx, process_access::build_event(&ev, time_converter));
             continue;
         }
         let Some(ev) = parse_event::<ProcessEvent>(bytes) else {
@@ -1809,33 +1829,32 @@ fn attach_loaded_kprobe(bpf: &mut LoadedEbpf, program: &str, function: &str) -> 
     Ok(())
 }
 
+/// Attach `program` to `function`, and `<program>_exit` to the return of
+/// `answered_by`, which gives the kernel's answer.
+fn attach_answered_kprobe(bpf: &mut LoadedEbpf, program: &str, function: &str, answered_by: &str) {
+    // The return probe sends what the entry probe notes, so it goes first;
+    // without it the entry probe would only fill the pending map.
+    let exit = format!("{program}_exit");
+    if let Err(err) = try_attach_kprobe(bpf, &exit, answered_by) {
+        let reason = format!("{err:#}");
+        record_unavailable_hook(bpf.counters(), &exit, &reason);
+        warn!(program = %exit, function = answered_by, %reason, "eBPF hook failed to attach");
+        return;
+    }
+    for feature in features_for_program(&exit) {
+        bpf.counters().record_hook(feature, &exit, true, None);
+    }
+    let _ = attach_kprobe(bpf, program, function);
+}
+
 /// Attach the agent access probes, then store the IDs of every object the
 /// agent loaded, theirs included. Runs after the last other program loads and
 /// before the freeze.
-fn attach_agent_access(bpf: &mut LoadedEbpf, ptrace: bool) -> super::agent_access::AgentObjects {
+fn attach_agent_access(bpf: &mut LoadedEbpf) -> super::agent_access::AgentObjects {
     use rustinel_ebpf_common::agent_access_abi::{
         ACCESS_BPF_LINK, ACCESS_BPF_MAP, ACCESS_BPF_PROG,
     };
-    let mut hooks = vec![("handle_bpf_request", "security_bpf", SYS_BPF)];
-    if ptrace {
-        let function = "security_ptrace_access_check";
-        hooks.push(("handle_ptrace_access", function, function));
-    }
-    for (program, function, answered_by) in hooks {
-        // The return probe sends what the entry probe notes, so it goes first;
-        // without it the entry probe would only fill the pending map.
-        let exit = format!("{program}_exit");
-        if let Err(err) = try_attach_kprobe(bpf, &exit, answered_by) {
-            let reason = format!("{err:#}");
-            record_unavailable_hook(bpf.counters(), &exit, &reason);
-            warn!(program = %exit, function = answered_by, %reason, "eBPF hook failed to attach");
-            continue;
-        }
-        for feature in features_for_program(&exit) {
-            bpf.counters().record_hook(feature, &exit, true, None);
-        }
-        let _ = attach_kprobe(bpf, program, function);
-    }
+    attach_answered_kprobe(bpf, "handle_bpf_request", "security_bpf", SYS_BPF);
     // 32-bit x86 programs enter `bpf` through a function of their own, which
     // kernels without 32-bit support do not have.
     #[cfg(target_arch = "x86_64")]
@@ -1851,14 +1870,14 @@ fn attach_agent_access(bpf: &mut LoadedEbpf, ptrace: bool) -> super::agent_acces
                 maps = objects.count(ACCESS_BPF_MAP),
                 programs = objects.count(ACCESS_BPF_PROG),
                 links = objects.count(ACCESS_BPF_LINK),
-                "agent eBPF objects registered for access alerts"
+                "Agent eBPF objects registered for access alerts"
             );
         }
         Err(error) => {
             let reason = format!("{error:#}");
             bpf.counters()
                 .record_hook("agent_bpf_access", "object_ids", false, Some(&reason));
-            warn!(%reason, "access to the agent's eBPF objects will not be reported");
+            warn!(%reason, "Access to the agent's eBPF objects will not be reported");
         }
     }
     objects
@@ -1913,7 +1932,18 @@ fn record_unavailable_hook(counters: &LinuxEbpfCounters, program: &str, reason: 
 fn features_for_program(program: &str) -> &'static [&'static str] {
     match program {
         "handle_bpf_request" | "handle_bpf_request_exit" => &["agent_bpf_access"],
-        "handle_ptrace_access" | "handle_ptrace_access_exit" => &["agent_ptrace_access"],
+        "handle_ptrace_access" | "handle_ptrace_access_exit" => {
+            &["agent_ptrace_access", "process_access"]
+        }
+        "handle_ptrace_request"
+        | "handle_process_vm_readv"
+        | "handle_process_vm_writev"
+        | "handle_pidfd_getfd"
+        | "handle_ptrace_traceme"
+        | "handle_ptrace_traceme_exit"
+        | "handle_mem_open"
+        | "handle_proc_mem_open"
+        | "handle_proc_mem_open_exit" => &["process_access"],
         "handle_exec"
         | "handle_fork"
         | "handle_exit"

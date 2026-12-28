@@ -105,7 +105,7 @@ Fields each platform never fills are listed in [Field availability](field-availa
 
 - **Kernel 5.8 or later.**
   Many restricted containers cannot load eBPF.
-- **No telemetry** for library loads, ptrace, or file timestamp changes (`file_change`).
+- **No telemetry** for library loads or file timestamp changes (`file_change`).
   Sensitive file reads are planned, see [Platform coverage](coverage.md#telemetry-that-is-missing).
 
 ### Processes and artifacts
@@ -136,6 +136,16 @@ Fields each platform never fills are listed in [Field availability](field-availa
   This is not suspicious by itself: `modprobe` also loads compressed modules this way when it has to decompress them itself.
   A module loaded from a memfd has `ModuleSource` `memfd` and the memfd's name, such as `memfd:x`, in `ImageLoaded`.
 - **`ImageLoaded` is the path in the loader's mount namespace**, and the module file is not hashed or scanned at load.
+- **Process access is normal for debuggers.**
+  `gdb`, `strace`, crash handlers and profilers do what an injector does, so rules need to exclude them by `SourceImage`.
+  Repeats of the same access are reported once a minute, because `strace` reads its target's memory on nearly every system call.
+- **Some process access is not reported.**
+  The kernel refuses a caller without the right user or capabilities before the hook runs, so those attempts leave no event.
+  Read-level access, such as `/proc/<pid>/maps`, is not reported either.
+  What a tracer does after it attached, such as writing registers, is not reported separately.
+  The agent's own accesses are left out.
+  Access to the agent is reported like any other, and also raises an `agent::tamper::ptrace_access` alert.
+  Without BTF there are no process access events.
 - **Silent: `io_uring` file operations have no file event.**
   File-based Sigma rules, file IOC path matching, and written-file YARA scanning miss them.
   When the submission tracepoint is available, eBPF telemetry counts submissions by process (all opcodes, no path or result); socket hooks still capture `io_uring` network connections.

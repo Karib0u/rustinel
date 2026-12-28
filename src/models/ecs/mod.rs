@@ -205,9 +205,9 @@ impl EcsAlert {
         }
         let description = if access.kind == "ptrace_access" {
             format!(
-                "{who} asked for ptrace access to the agent ({}): it can read and \
-                 write the agent's memory and copy its eBPF descriptors",
-                access.ptrace_modes.join(", ")
+                "{who} asked for access to the agent's process ({}), which lets a \
+                 process read and write the agent's memory or copy its eBPF descriptors",
+                access.operations.join(", ")
             )
         } else {
             let mut targets = access.targets.join(", ");
