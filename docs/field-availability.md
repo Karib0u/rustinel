@@ -89,6 +89,47 @@ Sigma rules cannot select on them.
 The same process, memory type, protection and operation are reported once a minute.
 See [Limitations](limitations.md) for what is not reported.
 
+### Linux namespace changes
+
+The Linux collector reports a process that enters or creates namespaces to Sigma `product: linux`, `category: namespace_change`.
+A process that breaks out of a container usually enters the host's namespaces, and many kernel exploits first create a user namespace to get the rights they need.
+Sysmon has no such event, so the category is Rustinel's own and the event has no `EventID`.
+
+| Field | Meaning |
+| --- | --- |
+| `Operation` | `setns` when it entered existing namespaces, `unshare` when it moved itself into new ones, `clone` when it started a child in new ones. |
+| `NamespaceTypes` | The types that changed: `mnt`, `pid`, `net`, `ipc`, `uts`, `user`, `cgroup`, `time`. For a refused call, the types it asked for. |
+| `HostNamespaces` | Those of them where the process is now in the host's namespace. Absent if there are none, or if Rustinel cannot tell. |
+| `AccessOutcome`, `ReturnCode` | `success` and `0`, or `failure` and the error number: `1` for `EPERM`, `13` for `EACCES`. |
+| `Image`, `ProcessId`, `User` | The process that made the call, with its effective user at that time. |
+| `ContainerId`, `ContainerRuntime`, `CgroupPath` | The container the process belongs to. Entering another namespace does not change it. |
+
+The types come from comparing the namespaces before and after the call, not from its arguments, so a call that changes nothing gives no event.
+For `pid` and `time`, the change applies to children the process starts later.
+
+This selection finds a container process that entered the host's mount namespace:
+
+```yaml
+logsource:
+  product: linux
+  category: namespace_change
+detection:
+  selection:
+    Operation: setns
+    HostNamespaces: mnt
+    AccessOutcome: success
+    ContainerId|exists: true
+  condition: selection
+```
+
+It is a strong sign, not proof: some node agents, such as `protokube` from kOps, do this on purpose.
+
+Alerts also carry the namespace IDs before and after the call under `edr.process.namespace`, but not for `clone`.
+Sigma rules cannot select on them, because they differ from host to host.
+The same change by the same process is reported once a minute.
+For `setns` the target counts as part of the change, so entering a container does not hide a later entry into the host.
+See [Limitations](limitations.md) for what is not reported.
+
 ## Linux socket actions
 
 Linux eBPF reports three additional actions under `product: linux`, `category: network_connection` (Event ID 3).
@@ -117,6 +158,18 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `auditd` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `a7` | raw syscall arguments are not captured for file events |
 | `auditd` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `key` | an audit key is a label an operator configures on an audit rule; it is not a fact about the event, so the view never manufactures one |
 | `auditd` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `unit` | no Rustinel sensor produces service start or stop records, which carry `unit` |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `a0` | raw syscall arguments are not captured for namespace changes |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `a1` | raw syscall arguments are not captured for namespace changes |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `a2` | raw syscall arguments are not captured for namespace changes |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `a3` | raw syscall arguments are not captured for namespace changes |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `a4` | raw syscall arguments are not captured for namespace changes |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `a5` | raw syscall arguments are not captured for namespace changes |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `a6` | raw syscall arguments are not captured for namespace changes |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `a7` | raw syscall arguments are not captured for namespace changes |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `key` | an audit key is a label an operator configures on an audit rule; it is not a fact about the event, so the view never manufactures one |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `name` | these system calls name no file, so there is no `PATH` record |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `nametype` | these system calls name no file, so there is no `PATH` record |
+| `auditd` | linux | `namespace_change` | `access` | `setns and unshare at entry and exit` | `unit` | no Rustinel sensor produces service start or stop records, which carry `unit` |
 | `auditd` | linux | `process_creation` | `1 / start` | `execve tracepoints (IA32 CommandLine observed on x86-64)` | `key` | an audit key is a label an operator configures on an audit rule; it is not a fact about the event, so the view never manufactures one |
 | `auditd` | linux | `process_creation` | `1 / start` | `execve tracepoints (IA32 CommandLine observed on x86-64)` | `nametype` | exec telemetry does not model per-path name types |
 | `auditd` | linux | `process_creation` | `1 / start` | `execve tracepoints (IA32 CommandLine observed on x86-64)` | `unit` | no Rustinel sensor produces service start or stop records, which carry `unit` |

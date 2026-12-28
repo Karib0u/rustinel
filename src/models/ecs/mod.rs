@@ -492,6 +492,7 @@ impl From<&Alert> for EcsAlert {
             edr_kernel_module: None,
             edr_process_access: None,
             edr_process_memory: None,
+            edr_process_namespace: None,
             edr_security: None,
             edr_auth_log: None,
             related_ip: None,
@@ -519,6 +520,17 @@ impl From<&Alert> for EcsAlert {
                 ecs.process_pid = parse_u64(&f.process_id);
                 apply_user_fields(&mut ecs, f.user.as_deref());
                 ecs.edr_process_memory = Some(Box::new(f.memory.clone()));
+            }
+            EventFields::NamespaceChange(f) => {
+                ecs.process_executable = f.image.clone();
+                ecs.process_pid = parse_u64(&f.process_id);
+                apply_user_fields(&mut ecs, f.user.as_deref());
+                ecs.edr_process_effective_user_id = f.effective_user_id.clone();
+                ecs.edr_process_cgroup_path = f.container.cgroup_path.clone();
+                ecs.container_id = f.container.container_id.clone();
+                ecs.container_runtime = f.container.container_runtime.clone();
+                ecs.event_outcome = Some(f.change.access_outcome.as_str().to_string());
+                ecs.edr_process_namespace = Some(f.change.clone());
             }
             EventFields::ProcessCreation(f) => {
                 ecs.windows_process_metadata = f.windows.clone();

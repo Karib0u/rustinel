@@ -22,7 +22,8 @@ done < <(
     --test linux_task_identity --test linux_socket_tuple \
     --test linux_file_paths --test linux_container_context \
     --test linux_ebpf_hardening --test linux_module_load --test linux_links \
-    --test linux_process_access --test linux_self_injection |
+    --test linux_process_access --test linux_self_injection \
+    --test linux_namespaces |
     jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["test"] and .executable != null) | "\(.target.name) \(.executable)"'
 )
 
@@ -52,6 +53,12 @@ run linux_process_access live_process_access_names_the_operation_once
 run linux_process_access live_refused_process_access_is_reported_once
 run linux_ebpf_hardening live_refused_access_to_the_agent_raises_an_alert
 run linux_self_injection live_memory_made_executable_is_reported_once_per_kind
+run linux_namespaces live_setns_names_the_host_and_repeats_are_dropped
+run linux_namespaces live_new_namespaces_are_reported_for_clone_and_unshare
+run linux_namespaces live_escape_from_a_container_is_reported_with_its_id
+if [[ $(uname -m) == x86_64 ]]; then
+  run linux_namespaces live_32_bit_calls_are_reported
+fi
 
 # A tmpfs over /sys/kernel/btf in a private mount namespace hides kernel BTF
 # from the test only; the host and later steps keep seeing it.

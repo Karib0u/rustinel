@@ -225,6 +225,9 @@ pub(super) fn decode_routed(
         EventCategory::ProcessTampering => {
             unreachable!("no Windows provider reports process tampering")
         }
+        EventCategory::NamespaceChange => {
+            unreachable!("only Linux has namespaces")
+        }
         EventCategory::RemoteThread => {
             let target = parser.get_u32("ProcessID");
             match ThreadStart::classify(record.process_id(), target) {

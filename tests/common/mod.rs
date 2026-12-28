@@ -782,6 +782,7 @@ pub fn event_fields_from_payload(event: RawEvent) -> EventFields {
     match event.payload {
         RawPayload::ProcessAccess(access) => EventFields::ProcessAccess(access.fields),
         RawPayload::ProcessTampering(fields) => EventFields::ProcessTampering(fields),
+        RawPayload::NamespaceChange(fields) => EventFields::NamespaceChange(fields),
         RawPayload::Process(fields) => EventFields::ProcessCreation(fields.compatibility_fields()),
         RawPayload::Network(fields) => EventFields::NetworkConnection(fields),
         RawPayload::File(fields) => EventFields::FileEvent(fields),

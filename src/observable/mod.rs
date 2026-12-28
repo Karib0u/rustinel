@@ -156,6 +156,7 @@ pub fn extract(event: &NormalizedEvent) -> Observables<'_> {
         }
         EventFields::RemoteThread(_)
         | EventFields::ProcessTampering(_)
+        | EventFields::NamespaceChange(_)
         | EventFields::PowerShellModule(_)
         | EventFields::TaskCreation(_)
         | EventFields::SecurityAudit(_)

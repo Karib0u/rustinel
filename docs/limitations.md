@@ -155,6 +155,20 @@ Fields each platform never fills are listed in [Field availability](field-availa
   A program that runs from a memfd is in `process_creation`, with `ExecMemfd`.
   Memory that was executable before Rustinel started, and the agent's own, is not reported either.
   Without BTF there are no process tampering events.
+- **Namespace changes are normal for containers and browsers.**
+  Container runtimes, network plugins, `snap`, Flatpak and browser sandboxes create and enter namespaces all the time.
+  Rules need `HostNamespaces`, `ContainerId` or the path of the program to be useful.
+- **Some container escapes change no namespace.**
+  Starting a privileged container with the host's disk mounted is one, and so is a kernel exploit that needs no namespace.
+- **Some namespace changes are not reported.**
+  This is the case for a `clone` that fails, for calls that a seccomp filter blocks, and for calls that fail with an error other than `EPERM` or `EACCES`.
+  32-bit programs are covered only for `setns` and `unshare`, and only on x86-64.
+  A refused `setns` has no `NamespaceTypes` when the caller did not name any.
+  `setns` and `unshare` can change a single thread, but the event names only the process.
+  The agent's own changes are left out.
+  Without BTF there are no events for `setns` and `unshare`.
+- **`HostNamespaces` can lack `mnt` and `net` when Rustinel runs in a container.**
+  It learns the host's namespaces from process 1, which it sees only in the host's PID namespace.
 - **Silent: `io_uring` file operations have no file event.**
   File-based Sigma rules, file IOC path matching, and written-file YARA scanning miss them.
   When the submission tracepoint is available, eBPF telemetry counts submissions by process (all opcodes, no path or result); socket hooks still capture `io_uring` network connections.

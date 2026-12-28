@@ -48,6 +48,7 @@ use crate::events::{
     event_metadata, ProcessEvent, ARGV_ARG_MAX, ARGV_CAPACITY, ARGV_SCRATCH_CAPACITY,
     EXEC_PATH_CAPACITY, EXEC_SYSCALL_EXECVE, EXEC_SYSCALL_EXECVEAT, PROCESS_IMAGE_CAPACITY,
 };
+use crate::namespace_abi::{CLONE_SIGNAL_MASK, NAMESPACE_FLAGS};
 use crate::telemetry::{record_map_full, record_ring_full, record_submitted, PROCESS_FAMILY};
 
 /// Loader-populated offsets for the process tracepoints used below.
@@ -414,6 +415,9 @@ unsafe fn try_handle_fork(ctx: &TracePointContext) -> Result<u32, i64> {
 
     let flags = CREATION_FLAGS.get(&creator_tid).copied().unwrap_or(0);
     let _ = CREATION_FLAGS.remove(&creator_tid);
+    if flags & NAMESPACE_FLAGS as u64 != 0 {
+        let _ = crate::namespace::report_clone(flags);
+    }
 
     if flags & CLONE_THREAD != 0 {
         // A new task in the same thread group is not a process parent edge.
@@ -495,7 +499,7 @@ unsafe fn try_capture_clone_flags(ctx: &TracePointContext) -> Result<u32, i64> {
     let flags = ctx.read_at::<u64>(tracepoint_offset(core::ptr::addr_of!(
         PROCESS_TRACEPOINT_OFFSETS.clone_flags
     )))?;
-    stage_creation_flags(flags);
+    stage_creation_flags(flags & !CLONE_SIGNAL_MASK);
     Ok(0)
 }
 

@@ -424,6 +424,7 @@ impl EtwRouting {
             EventCategory::Process
             | EventCategory::ProcessAccess
             | EventCategory::ProcessTampering
+            | EventCategory::NamespaceChange
             | EventCategory::ImageLoad
             | EventCategory::DriverLoad
             | EventCategory::RemoteThread

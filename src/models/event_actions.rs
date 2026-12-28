@@ -87,6 +87,9 @@ const FILE: EventCategory = EventCategory::File;
 const REGISTRY: EventCategory = EventCategory::Registry;
 const NETWORK: EventCategory = EventCategory::Network;
 
+/// A `clone` that creates namespaces, as opposed to `setns` and `unshare`.
+pub const NAMESPACE_CLONE_CODE: u8 = 1;
+
 pub const NETWORK_LISTEN_CODE: u8 = 90;
 pub const NETWORK_UDP_SEND_CODE: u8 = 91;
 pub const NETWORK_RAW_SOCKET_CODE: u8 = 92;

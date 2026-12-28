@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use anyhow::{bail, Context, Result};
 use rustinel_ebpf_common::module_load_abi::ModuleTracepointOffsets;
+use rustinel_ebpf_common::namespace_abi::NamespaceTracepointOffsets;
 use rustinel_ebpf_common::process_access_abi::ProcessAccessOffsets;
 
 const TRACEFS_ROOTS: [&str; 2] = [
@@ -154,6 +155,7 @@ pub(super) struct TracepointLayouts {
     pub file: FileTracepointOffsets,
     pub module: ModuleTracepointOffsets,
     pub access: ProcessAccessOffsets,
+    pub namespace: NamespaceTracepointOffsets,
     unavailable: HashMap<&'static str, String>,
 }
 
@@ -167,6 +169,7 @@ impl TracepointLayouts {
             layouts.probe_file();
             layouts.probe_module();
             layouts.probe_access();
+            layouts.probe_namespace();
             layouts
         })
     }
@@ -453,6 +456,32 @@ impl TracepointLayouts {
         ) {
             self.access.writev_vectors = v[0];
             self.access.writev_count = v[1];
+        }
+    }
+
+    fn probe_namespace(&mut self) {
+        let ret = [FieldSpec::one("ret", 8)];
+        if let Some(v) = self.fields(
+            "handle_setns",
+            "syscalls",
+            "sys_enter_setns",
+            &[FieldSpec::either(&["flags", "nstype"], 8)],
+        ) {
+            self.namespace.setns_flags = v[0];
+        }
+        if let Some(v) = self.fields("handle_setns_exit", "syscalls", "sys_exit_setns", &ret) {
+            self.namespace.setns_ret = v[0];
+        }
+        if let Some(v) = self.fields(
+            "handle_unshare",
+            "syscalls",
+            "sys_enter_unshare",
+            &[FieldSpec::one("unshare_flags", 8)],
+        ) {
+            self.namespace.unshare_flags = v[0];
+        }
+        if let Some(v) = self.fields("handle_unshare_exit", "syscalls", "sys_exit_unshare", &ret) {
+            self.namespace.unshare_ret = v[0];
         }
     }
 

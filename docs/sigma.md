@@ -106,6 +106,7 @@ Stable reason codes in schema version 1 are:
 | `image_load`, `create_remote_thread` | ✓ | | |
 | `process_access` (Windows: opt-in) | ✓ | ✓ | |
 | `process_tampering` (Linux: memory made executable) | | ✓ | |
+| `namespace_change` (Rustinel's own category) | | ✓ | |
 | `driver_load` (Linux: kernel modules) | ✓ | ✓ | |
 | `ps_script`, `ps_module` | ✓ | | |
 | `ps_classic_start` (also `service: powershell-classic`) | ✓ | | |
@@ -143,16 +144,17 @@ Missing fields are omitted.
 ### Linux auditd rules
 
 Rustinel does not read auditd.
-It renders its own eBPF exec and file telemetry through an `auditd` field view, so `service: auditd` rules need no audit daemon, no audit rules, and no extra privileges.
+It renders its own eBPF exec, file and namespace telemetry through an `auditd` field view, so `service: auditd` rules need no audit daemon, no audit rules, and no extra privileges.
 The view is a projection of what the sensor measured, not an audit log.
 
 An exec stands for the `SYSCALL`, `EXECVE`, and `PATH` records auditd would write.
 A file create, modify, delete, or rename stands for `SYSCALL` and `PATH`.
+A namespace change by `setns` or `unshare` stands for `SYSCALL`; one by `clone` is not in this view.
 
 | Field | Source |
 | --- | --- |
 | `type` | The record types of the event. A rule value matches when it equals any of them. |
-| `SYSCALL` | `execve` or `execveat` on an exec, taken from the argv snapshot at syscall entry. |
+| `SYSCALL` | `execve` or `execveat` on an exec, taken from the argv snapshot at syscall entry. `setns` or `unshare` on a namespace change. |
 | `a0` to `a7` | The captured argv entries of an `EXECVE` record, with their boundaries kept. |
 | `exe` | The file the kernel executed, as in `Image`. |
 | `comm` | The short task name. |
@@ -164,7 +166,7 @@ A file create, modify, delete, or rename stands for `SYSCALL` and `PATH`.
 
 `key` and `unit` are not mapped.
 An audit key is a label an operator configures on an audit rule, so the view never invents one.
-A rule that selects on `key`, on `unit`, or on a syscall other than `execve` and `execveat` loads, and `rustinel sigma doctor` reports it as `can_never_fire` instead of leaving it silently inert.
+A rule that selects on `key`, on `unit`, or on a syscall other than `execve`, `execveat`, `setns` and `unshare` loads, and `rustinel sigma doctor` reports it as `can_never_fire` instead of leaving it silently inert.
 
 File telemetry sees successful create, delete, rename, and write-intent operations.
 It does not see read-only opens, so `PATH` rules for read access can miss.
@@ -184,6 +186,7 @@ Rustinel maps those names to canonical event accessors after collection, so sens
 | Process, macOS only | `PreExecImage`, `Script`, `Signed`, `SignatureStatus`, `SigningId`, `TeamId`, `CdHash`, `CodeSigningFlags`, `IsPlatformBinary` |
 | Process access | `SourceImage`, `SourceProcessId`, `SourceUser`, `TargetImage`, `TargetProcessId`, `TargetUser`, `DesiredAccess`, `AccessOutcome`, `ReturnCode`, see [Process access](field-availability.md#process-access) |
 | Process tampering | `MemoryType`, `MemoryProtection`, `Operation`, `Image`, `ProcessId`, `User`, see [Linux process tampering](field-availability.md#linux-process-tampering) |
+| Namespace change | `Operation`, `NamespaceTypes`, `HostNamespaces`, `AccessOutcome`, `ReturnCode`, `Image`, `ProcessId`, `User`, `EffectiveUserId`, `CgroupPath`, `ContainerId`, `ContainerRuntime`, see [Linux namespace changes](field-availability.md#linux-namespace-changes) |
 | Network | `DestinationIp`, `DestinationPort`, `DestinationHostname`, `SourceIp`, `SourcePort`, `Protocol`, `Initiated` |
 | File | `TargetFilename`, `SourceFilename` (rename), `LinkType` and `LinkTarget` (Linux links), `Image`, `ProcessId`, `User`, `PathTruncated` |
 | DNS | `QueryName`, `QueryResults`, `RecordType`, or the aliases `query`, `answer`, `record_type`; derived: `QueryRegisteredDomain`, `QueryLabelCount`, `QueryLongestLabel`, `QueryNameLength` |

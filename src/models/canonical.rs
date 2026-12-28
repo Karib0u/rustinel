@@ -122,6 +122,7 @@ fn action_from_view(event: &NormalizedEvent) -> SensorAction {
         EventCategory::Security
         | EventCategory::ProcessAccess
         | EventCategory::ProcessTampering
+        | EventCategory::NamespaceChange
         | EventCategory::Defender
         | EventCategory::Application
         | EventCategory::AuthLog => SensorAction::Access,

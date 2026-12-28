@@ -26,6 +26,7 @@ description: Compare endpoint telemetry and Sigma field coverage across Windows 
 | Application channel events | ✓ | | |
 | Authentication: sshd, sudo, su, PAM | ✓ ³ | ✓ ⁵ | |
 | Driver loads (Linux: kernel modules) | ✓ | ✓ | |
+| Namespace changes: `setns`, `unshare`, `clone` | | ✓ | |
 
 1. Captured from the network and matched to a process on a best-effort basis.
 2. Plain DNS on port 53 only.
@@ -141,9 +142,9 @@ These count fields, not rules: a rule that references a `Never` field inside an 
 | View | Platform | Always | Conditional | Never |
 | --- | --- | ---: | ---: | ---: |
 | `sysmon` | windows | 225 | 1172 | 70 |
-| `sysmon` | linux | 152 | 188 | 67 |
+| `sysmon` | linux | 156 | 196 | 67 |
 | `sysmon` | macos | 27 | 31 | 28 |
-| `auditd` | linux | 15 | 23 | 47 |
+| `auditd` | linux | 17 | 26 | 59 |
 
 The complete machine-readable baseline is [`compatibility/field-availability.json`](https://github.com/Karib0u/rustinel/blob/main/compatibility/field-availability.json).
 <!-- END GENERATED FIELD AVAILABILITY -->

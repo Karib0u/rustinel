@@ -2284,6 +2284,45 @@ const LINUX_PROCESS_TAMPERING: &[FieldContract] = &[
     ),
 ];
 
+const NAMESPACE_SOURCE: &str =
+    "setns and unshare at entry and exit, and sched_process_fork for clone with namespace flags";
+const LINUX_NAMESPACE_CHANGE: &[FieldContract] = &[
+    always("ProcessId", Some(UNRELEASED)),
+    always("Operation", Some(UNRELEASED)),
+    always("AccessOutcome", Some(UNRELEASED)),
+    always("ReturnCode", Some(UNRELEASED)),
+    conditional(
+        "NamespaceTypes",
+        Some(UNRELEASED),
+        "always on success; a refused `setns` does not have to name the types it was for",
+    ),
+    conditional(
+        "HostNamespaces",
+        Some(UNRELEASED),
+        "`setns` led to a namespace that is known to be the host's",
+    ),
+    conditional("Image", Some(UNRELEASED), ACCESS_CACHED),
+    conditional("User", Some(UNRELEASED), NAMESPACE_USER),
+    conditional("EffectiveUserId", Some(UNRELEASED), NAMESPACE_USER),
+    conditional(
+        "CgroupPath",
+        Some(UNRELEASED),
+        "the cgroup of the process can be resolved to a cgroup v2 path",
+    ),
+    conditional(
+        "ContainerId",
+        Some(UNRELEASED),
+        "the cgroup path names a recognized container layout",
+    ),
+    conditional(
+        "ContainerRuntime",
+        Some(UNRELEASED),
+        "ContainerId is present and its cgroup layout names the runtime",
+    ),
+];
+const NAMESPACE_USER: &str =
+    "runtime BTF resolves effective credentials and the kernel read succeeds";
+
 const AUTH_PROGRAM: &str = "journald recorded `SYSLOG_IDENTIFIER` or `_COMM`";
 const AUTH_IMAGE: &str =
     "journald read `/proc/<pid>/exe` before the sender exited; it does so on receipt";
@@ -2892,6 +2931,32 @@ const AUDITD_PROCESS: &[FieldContract] = &[
     never("key", SINCE_AUDITD_VIEW, AUDIT_NO_KEY),
     never("unit", SINCE_AUDITD_VIEW, AUDIT_NO_UNIT),
 ];
+
+const AUDIT_NO_ARGUMENTS: &str = "raw syscall arguments are not captured for namespace changes";
+const AUDITD_NAMESPACE: &[FieldContract] = &[
+    always_values("type", Some(UNRELEASED), &["SYSCALL"]),
+    always_values("SYSCALL", Some(UNRELEASED), &["setns", "unshare"]),
+    never("a0", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a1", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a2", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a3", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a4", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a5", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a6", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    never("a7", Some(UNRELEASED), AUDIT_NO_ARGUMENTS),
+    conditional(
+        "comm",
+        Some(UNRELEASED),
+        "the kernel supplied a non-empty task name",
+    ),
+    conditional("euid", Some(UNRELEASED), NAMESPACE_USER),
+    conditional("exe", Some(UNRELEASED), ACCESS_CACHED),
+    never("name", Some(UNRELEASED), AUDIT_NO_PATH),
+    never("nametype", Some(UNRELEASED), AUDIT_NO_PATH),
+    never("key", Some(UNRELEASED), AUDIT_NO_KEY),
+    never("unit", Some(UNRELEASED), AUDIT_NO_UNIT),
+];
+const AUDIT_NO_PATH: &str = "these system calls name no file, so there is no `PATH` record";
 
 macro_rules! auditd_file_fields {
     ($name:ident, $nametype:expr) => {
@@ -4096,6 +4161,15 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         "security_file_mprotect and security_mmap_file, for memory that becomes executable",
         LINUX_PROCESS_TAMPERING
     ),
+    contract!(
+        Linux,
+        "namespace_change",
+        None,
+        Access,
+        "ebpf",
+        NAMESPACE_SOURCE,
+        LINUX_NAMESPACE_CHANGE
+    ),
     auth_contract!(Other, Other, AUTH_OTHER),
     auth_contract!(Other, Sshd, AUTH_OTHER),
     auth_contract!(Other, Sudo, AUTH_OTHER),
@@ -4126,6 +4200,13 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         Start,
         "execve tracepoints (IA32 CommandLine observed on x86-64)",
         AUDITD_PROCESS
+    ),
+    auditd_contract!(
+        "namespace_change",
+        None,
+        Access,
+        "setns and unshare at entry and exit",
+        AUDITD_NAMESPACE
     ),
     auditd_contract!(
         "file_event",
@@ -4226,6 +4307,7 @@ pub const fn category_name(category: EventCategory) -> &'static str {
         EventCategory::Process => "process_creation",
         EventCategory::ProcessAccess => "process_access",
         EventCategory::ProcessTampering => "process_tampering",
+        EventCategory::NamespaceChange => "namespace_change",
         EventCategory::Network => "network_connection",
         EventCategory::File => "file_event",
         EventCategory::Registry => "registry_event",

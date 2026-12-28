@@ -322,6 +322,12 @@ fn linux_feature_is_active(feature: &LinuxEbpfFeatureSnapshot) -> bool {
             attached("handle_ptrace_access") && attached("handle_ptrace_access_exit")
         }
         "process_tampering" => attached("handle_exec_change") || attached("handle_exec_map"),
+        "namespace_change" => [
+            ("handle_setns", "handle_setns_exit"),
+            ("handle_unshare", "handle_unshare_exit"),
+        ]
+        .into_iter()
+        .any(|(entry, exit)| attached(entry) && attached(exit)),
         "network_listen" => attached("handle_listen"),
         "network_udp_send" => attached("handle_udp4_send") || attached("handle_udp6_send"),
         "network_raw_socket" => attached("handle_raw_socket") && attached("handle_raw_socket_exit"),

@@ -137,6 +137,20 @@ where
                 self.enrich_image(event, &mut fields.image, &mut provenance);
                 Some(EventFields::ProcessTampering(fields))
             }
+            RawPayload::NamespaceChange(fields) => {
+                let mut fields = fields.clone();
+                self.resolve_actor_user(event.platform, &mut fields.user, None, &mut provenance);
+                self.enrich_image(event, &mut fields.image, &mut provenance);
+                #[cfg(target_os = "linux")]
+                {
+                    *fields.container = container_context(self.state.resolve_container(
+                        event.pid.unwrap_or(0),
+                        None,
+                        fields.cgroup_id,
+                    ));
+                }
+                Some(EventFields::NamespaceChange(fields))
+            }
             RawPayload::Network(fields) => {
                 self.normalize_network(event, fields.clone(), &mut provenance)
             }

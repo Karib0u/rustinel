@@ -361,7 +361,8 @@ impl SensorEventCategoryCounters {
 
 /// Static for the same reason as [`CHANNELS`]: `try_send_sensor_event` is
 /// called from sensor callbacks that hold no pipeline handle.
-static SENSOR_EVENT_CATEGORIES: [SensorEventCategoryCounters; 20] = [
+static SENSOR_EVENT_CATEGORIES: [SensorEventCategoryCounters; 21] = [
+    SensorEventCategoryCounters::new(),
     SensorEventCategoryCounters::new(),
     SensorEventCategoryCounters::new(),
     SensorEventCategoryCounters::new(),
@@ -406,10 +407,11 @@ fn sensor_event_category(category: EventCategory) -> (usize, &'static str) {
         EventCategory::RemoteThread => (17, "create_remote_thread"),
         EventCategory::ProcessAccess => (18, "process_access"),
         EventCategory::ProcessTampering => (19, "process_tampering"),
+        EventCategory::NamespaceChange => (20, "namespace_change"),
     }
 }
 
-const ALL_EVENT_CATEGORIES: [EventCategory; 20] = [
+const ALL_EVENT_CATEGORIES: [EventCategory; 21] = [
     EventCategory::Process,
     EventCategory::Network,
     EventCategory::File,
@@ -430,6 +432,7 @@ const ALL_EVENT_CATEGORIES: [EventCategory; 20] = [
     EventCategory::RemoteThread,
     EventCategory::ProcessAccess,
     EventCategory::ProcessTampering,
+    EventCategory::NamespaceChange,
 ];
 
 fn sensor_event_category_snapshots() -> Vec<SensorEventCategorySnapshot> {

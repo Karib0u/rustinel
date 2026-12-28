@@ -502,6 +502,12 @@ impl NormalizedEvent {
                 Field::AuditEuid => f.user.as_deref().map(Value::String),
                 _ => None,
             },
+            EventFields::NamespaceChange(f) => match key {
+                Field::AuditType => Some(Value::Strs(&["SYSCALL"])),
+                Field::AuditSyscall => Some(Value::String(&f.change.operation)),
+                Field::AuditEuid => f.effective_user_id.as_deref().map(Value::String),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -550,6 +556,23 @@ impl NormalizedEvent {
                 Field::MemoryType => f.memory.memory_type.as_deref().map(Value::String),
                 Field::MemoryProtection => f.memory.memory_protection.as_deref().map(Value::String),
                 Field::Operation => f.memory.operation.as_deref().map(Value::String),
+                _ => None,
+            },
+            EventFields::NamespaceChange(f) => match key {
+                Field::ProcessId => f.process_id.as_deref().map(Value::String),
+                Field::ProcessImage => f.image.as_deref().map(Value::String),
+                Field::User => f.user.as_deref().map(Value::String),
+                Field::EffectiveUserId => f.effective_user_id.as_deref().map(Value::String),
+                Field::Operation => Some(Value::String(&f.change.operation)),
+                Field::NamespaceTypes => string_list(&f.change.namespace_types),
+                Field::HostNamespaces => string_list(&f.change.host_namespaces),
+                Field::AccessOutcome => Some(Value::String(f.change.access_outcome.as_str())),
+                Field::ReturnCode => Some(Value::String(&f.change.return_code)),
+                Field::CgroupPath => f.container.cgroup_path.as_deref().map(Value::String),
+                Field::ContainerId => f.container.container_id.as_deref().map(Value::String),
+                Field::ContainerRuntime => {
+                    f.container.container_runtime.as_deref().map(Value::String)
+                }
                 _ => None,
             },
             EventFields::ProcessCreation(f) => match key {
@@ -895,6 +918,11 @@ impl NormalizedEvent {
     }
 }
 
+/// A list value, or none when it is empty.
+fn string_list(values: &[String]) -> Option<CanonicalValue<'_>> {
+    (!values.is_empty()).then_some(CanonicalValue::StringList(values))
+}
+
 /// Event categories matching ETW providers
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventCategory {
@@ -904,6 +932,11 @@ pub enum EventCategory {
     ///
     /// [`ProcessTamperingFields`]: super::ProcessTamperingFields
     ProcessTampering,
+    /// A process changing its Linux namespaces. Carries
+    /// [`NamespaceChangeFields`].
+    ///
+    /// [`NamespaceChangeFields`]: super::NamespaceChangeFields
+    NamespaceChange,
     Network,
     File,
     Registry,
@@ -929,7 +962,7 @@ pub enum EventCategory {
 
 impl EventCategory {
     /// Every category, for tables that must cover each one.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Process,
         Self::Network,
         Self::File,
@@ -950,6 +983,7 @@ impl EventCategory {
         Self::AuthLog,
         Self::ProcessAccess,
         Self::ProcessTampering,
+        Self::NamespaceChange,
     ];
 }
 

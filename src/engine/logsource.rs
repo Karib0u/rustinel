@@ -231,6 +231,7 @@ impl Engine {
             "process_creation"
                 | "process_access"
                 | "process_tampering"
+                | "namespace_change"
                 | "network_connection"
                 | "file_event"
                 | "file_create"
@@ -302,6 +303,7 @@ impl Engine {
                 LogSourceKey::from_parts(Some("linux"), Some(SYSMON_VIEW), Some("driver_load")),
                 LogSourceKey::from_parts(Some("linux"), None, Some("process_access")),
                 LogSourceKey::from_parts(Some("linux"), None, Some("process_tampering")),
+                LogSourceKey::from_parts(Some("linux"), None, Some("namespace_change")),
                 LogSourceKey::from_parts(Some("linux"), Some("auth"), None),
                 LogSourceKey::from_parts(Some("linux"), Some("sshd"), None),
                 LogSourceKey::from_parts(Some("linux"), Some("sudo"), None),
@@ -430,7 +432,7 @@ impl Engine {
             .into_iter()
             .map(LogSourceRoute::sysmon)
             .collect();
-        // Linux exec and file telemetry also stands for the audit records
+        // Linux exec, file and namespace telemetry also stands for the audit records
         // auditd would have written, rendered through the auditd view.
         if self.platform == Platform::Linux {
             routes.push(LogSourceRoute::auditd());
@@ -621,6 +623,13 @@ impl Engine {
                     Some(platform_product(platform)),
                     None,
                     Some("process_tampering"),
+                ));
+            }
+            EventCategory::NamespaceChange => {
+                aliases.push(LogSourceKey::from_parts(
+                    Some(platform_product(platform)),
+                    None,
+                    Some("namespace_change"),
                 ));
             }
             EventCategory::Process => {
@@ -854,10 +863,14 @@ impl Engine {
                 .collect();
         // An exec writes `SYSCALL`, `EXECVE` and `PATH` records and a file
         // operation `SYSCALL` and `PATH`. A process exit (action code 2)
-        // carries neither.
+        // carries neither. A namespace change writes `SYSCALL` alone.
         let audit_record = match category {
             EventCategory::Process => opcode != 2,
             EventCategory::File => true,
+            // Of a `clone` the sensor does not know which system call it was.
+            EventCategory::NamespaceChange => {
+                opcode != crate::models::event_actions::NAMESPACE_CLONE_CODE
+            }
             _ => false,
         };
         if platform == Platform::Linux && audit_record {

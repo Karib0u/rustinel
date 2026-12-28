@@ -50,6 +50,7 @@ mod activity;
 mod module_load;
 mod process_access;
 pub(super) use process_access::method_name as access_method_name;
+mod namespace;
 mod self_injection;
 
 /// Sysmon-compatible event IDs emitted for Linux events.
@@ -236,6 +237,7 @@ impl Sensor for EbpfSensor {
             .override_global("DNS_TRACEPOINT_OFFSETS", &layouts.dns, true)
             .override_global("MODULE_TRACEPOINT_OFFSETS", &layouts.module, true)
             .override_global("PROCESS_ACCESS_OFFSETS", &layouts.access, true)
+            .override_global("NAMESPACE_TRACEPOINT_OFFSETS", &layouts.namespace, true)
             .override_global("ACTIVITY_OFFSETS", &activity_offsets, true);
         let mut bpf = LoadedEbpf {
             bpf: loader
@@ -507,6 +509,7 @@ impl Sensor for EbpfSensor {
             process_access::attach(&mut bpf)?;
         }
         self_injection::attach(&mut bpf, &task_plans.self_injection)?;
+        namespace::attach(&mut bpf, &task_plans.namespaces)?;
 
         for (program, error) in bpf.syscall_cpus.cover_pending() {
             // The hook stays attached; on an affected kernel it only misses
@@ -859,6 +862,13 @@ fn drain_process_ring(
             telemetry.record_decoded(LinuxEbpfFamily::Process);
             telemetry.record_emitted(LinuxEbpfFamily::Process);
             try_send(tx, self_injection::build_event(&ev, time_converter));
+            continue;
+        }
+        if let Some(ev) = namespace::parse(bytes) {
+            telemetry.record_decoded(LinuxEbpfFamily::Process);
+            telemetry.record_emitted(LinuxEbpfFamily::Process);
+            let host = namespace::HostIds::of_this_host();
+            try_send(tx, namespace::build_event(&ev, host, time_converter));
             continue;
         }
         let Some(ev) = parse_event::<ProcessEvent>(bytes) else {
@@ -1982,6 +1992,14 @@ fn features_for_program(program: &str) -> &'static [&'static str] {
         | "handle_proc_mem_open"
         | "handle_proc_mem_open_exit" => &["process_access"],
         "handle_exec_change" | "handle_exec_map" => &["process_tampering"],
+        "handle_setns"
+        | "handle_setns_exit"
+        | "handle_unshare"
+        | "handle_unshare_exit"
+        | "handle_ia32_setns"
+        | "handle_ia32_setns_exit"
+        | "handle_ia32_unshare"
+        | "handle_ia32_unshare_exit" => &["namespace_change"],
         "handle_exec"
         | "handle_fork"
         | "handle_exit"

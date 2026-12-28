@@ -17,6 +17,7 @@ pub enum EventFields {
     ProcessCreation(ProcessCreationFields),
     ProcessAccess(ProcessAccessFields),
     ProcessTampering(ProcessTamperingFields),
+    NamespaceChange(NamespaceChangeFields),
     FileEvent(FileEventFields),
     RegistryEvent(RegistryEventFields),
     NetworkConnection(NetworkConnectionFields),
@@ -59,6 +60,9 @@ impl EventFields {
             }
             EventCategory::ProcessTampering => {
                 serde_json::from_value(payload).map(Self::ProcessTampering)
+            }
+            EventCategory::NamespaceChange => {
+                serde_json::from_value(payload).map(Self::NamespaceChange)
             }
             EventCategory::Network => serde_json::from_value(payload).map(Self::NetworkConnection),
             EventCategory::File => serde_json::from_value(payload).map(Self::FileEvent),
@@ -292,6 +296,54 @@ pub struct ProcessMemoryFields {
     pub memory_address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_size: Option<u64>,
+}
+
+/// A process that changed its Linux namespaces, or was refused to (Sigma:
+/// namespace_change).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct NamespaceChangeFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Numeric effective user before the call, which `User` is resolved from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_user_id: Option<String>,
+    #[serde(flatten)]
+    pub container: Box<LinuxContainerContext>,
+    /// Cgroup of the process, resolved into `container`.
+    #[serde(skip)]
+    pub cgroup_id: Option<u64>,
+    #[serde(flatten)]
+    pub change: Box<NamespaceChange>,
+}
+
+/// What a [`NamespaceChangeFields`] event changed. The types are `mnt`, `pid`,
+/// `net`, `ipc`, `uts`, `user`, `cgroup` and `time`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct NamespaceChange {
+    /// `setns`, `unshare` or `clone`.
+    pub operation: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub namespace_types: Vec<String>,
+    /// The types whose new namespace is the host's. Empty when none is, or when
+    /// the host's are not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_namespaces: Vec<String>,
+    #[serde(default)]
+    pub access_outcome: ProcessAccessOutcome,
+    /// `0`, or the error number.
+    pub return_code: String,
+    /// Namespace IDs by type, before and after. Alert context, not Sigma
+    /// fields: they differ on every host.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub old_ids: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub new_ids: BTreeMap<String, u32>,
 }
 
 /// Process creation event fields (Sigma: process_creation).

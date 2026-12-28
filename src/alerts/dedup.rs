@@ -106,6 +106,7 @@ struct SubjectIdentity {
     process_target_image: Option<String>,
     process_access: Option<Box<crate::models::ProcessAccessFields>>,
     process_memory: Option<Box<crate::models::ProcessMemoryFields>>,
+    process_namespace: Option<Box<crate::models::NamespaceChange>>,
 }
 
 impl DedupKey {
@@ -179,6 +180,12 @@ impl DedupKey {
                     memory.memory_address = None;
                     memory.memory_size = None;
                     memory
+                }),
+                process_namespace: ecs.edr_process_namespace.clone().map(|mut change| {
+                    // Every new namespace has a new ID.
+                    change.old_ids.clear();
+                    change.new_ids.clear();
+                    change
                 }),
             },
         }
@@ -543,6 +550,35 @@ mod tests {
         assert!(record("heap", "0x1000"));
         assert!(!record("heap", "0x2000"));
         assert!(record("stack", "0x1000"));
+    }
+
+    #[test]
+    fn namespace_types_are_distinct_alerts_and_ids_are_not() {
+        use crate::models::{NamespaceChange, NamespaceChangeFields};
+
+        let mut alert = make_alert("Namespace", "/usr/bin/tool");
+        alert.event.category = EventCategory::NamespaceChange;
+        let mut set = |host: &str, id: u32| {
+            alert.event.fields = EventFields::NamespaceChange(NamespaceChangeFields {
+                process_id: Some("42".to_string()),
+                change: Box::new(NamespaceChange {
+                    operation: "setns".to_string(),
+                    host_namespaces: vec![host.to_string()],
+                    new_ids: [(host.to_string(), id)].into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            alert.clone()
+        };
+        let dedup = Deduplicator::new(60, 1000);
+        let mut record = |host, id| {
+            let alert = set(host, id);
+            dedup.record(&EcsAlert::from(&alert), &alert)
+        };
+        assert!(record("mnt", 1));
+        assert!(!record("mnt", 2));
+        assert!(record("pid", 1));
     }
 
     #[test]
