@@ -543,6 +543,15 @@ impl NormalizedEvent {
                 Field::AccessOutcome => Some(Value::String(f.access_outcome.as_str())),
                 _ => None,
             },
+            EventFields::ProcessTampering(f) => match key {
+                Field::ProcessId => f.process_id.as_deref().map(Value::String),
+                Field::ProcessImage => f.image.as_deref().map(Value::String),
+                Field::User => f.user.as_deref().map(Value::String),
+                Field::MemoryType => f.memory.memory_type.as_deref().map(Value::String),
+                Field::MemoryProtection => f.memory.memory_protection.as_deref().map(Value::String),
+                Field::Operation => f.memory.operation.as_deref().map(Value::String),
+                _ => None,
+            },
             EventFields::ProcessCreation(f) => match key {
                 Field::Signed => f
                     .exec
@@ -684,6 +693,8 @@ impl NormalizedEvent {
             },
             EventFields::FileEvent(f) => match key {
                 Field::SourceFilename => f.source_filename.as_deref().map(Value::String),
+                Field::LinkType => f.link_type.as_deref().map(Value::String),
+                Field::LinkTarget => f.link_target.as_deref().map(Value::String),
                 Field::TargetFilename => f.target_filename.as_deref().map(Value::String),
                 Field::ProcessImage => f.image.as_deref().map(Value::String),
                 Field::ProcessId => f.process_id.as_deref().map(Value::String),
@@ -790,6 +801,23 @@ impl NormalizedEvent {
                 Field::SignatureStatus => f.signature_status.as_deref().map(Value::String),
                 Field::ProcessId => f.process_id.as_deref().map(Value::String),
                 Field::User => f.user.as_deref().map(Value::String),
+                Field::ModuleName
+                | Field::ModuleSource
+                | Field::ModuleTaints
+                | Field::CgroupPath
+                | Field::ContainerId
+                | Field::ContainerRuntime => {
+                    let module = f.kernel_module.as_deref()?;
+                    match key {
+                        Field::ModuleName => Some(module.name.as_str()),
+                        Field::ModuleSource => module.source.as_deref(),
+                        Field::ModuleTaints => module.taints.as_deref(),
+                        Field::CgroupPath => module.container.cgroup_path.as_deref(),
+                        Field::ContainerId => module.container.container_id.as_deref(),
+                        _ => module.container.container_runtime.as_deref(),
+                    }
+                    .map(Value::String)
+                }
                 _ => None,
             },
             EventFields::PowerShellScript(f) => match key {
@@ -872,6 +900,10 @@ impl NormalizedEvent {
 pub enum EventCategory {
     Process,
     ProcessAccess,
+    /// A process changing its own memory. Carries [`ProcessTamperingFields`].
+    ///
+    /// [`ProcessTamperingFields`]: super::ProcessTamperingFields
+    ProcessTampering,
     Network,
     File,
     Registry,
@@ -897,7 +929,7 @@ pub enum EventCategory {
 
 impl EventCategory {
     /// Every category, for tables that must cover each one.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Process,
         Self::Network,
         Self::File,
@@ -917,6 +949,7 @@ impl EventCategory {
         Self::Application,
         Self::AuthLog,
         Self::ProcessAccess,
+        Self::ProcessTampering,
     ];
 }
 
@@ -949,6 +982,8 @@ mod round_trip_tests {
             event_id_string: "11".to_string(),
             opcode: 64,
             fields: EventFields::FileEvent(FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: None,
                 target_filename: Some(r"C:\Temp\rustinel.txt".to_string()),
                 process_id: Some("6120".to_string()),

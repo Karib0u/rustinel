@@ -16,6 +16,7 @@ use super::EventCategory;
 pub enum EventFields {
     ProcessCreation(ProcessCreationFields),
     ProcessAccess(ProcessAccessFields),
+    ProcessTampering(ProcessTamperingFields),
     FileEvent(FileEventFields),
     RegistryEvent(RegistryEventFields),
     NetworkConnection(NetworkConnectionFields),
@@ -55,6 +56,9 @@ impl EventFields {
             EventCategory::Process => serde_json::from_value(payload).map(Self::ProcessCreation),
             EventCategory::ProcessAccess => {
                 serde_json::from_value(payload).map(Self::ProcessAccess)
+            }
+            EventCategory::ProcessTampering => {
+                serde_json::from_value(payload).map(Self::ProcessTampering)
             }
             EventCategory::Network => serde_json::from_value(payload).map(Self::NetworkConnection),
             EventCategory::File => serde_json::from_value(payload).map(Self::FileEvent),
@@ -226,6 +230,15 @@ pub struct ProcessAccessFields {
     pub return_code: Option<String>,
     #[serde(default)]
     pub access_outcome: ProcessAccessOutcome,
+    /// Where in the target the caller asked to read or write, for the first
+    /// `process_vm_*` call of a kind on Linux. Alert context, not Sigma fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_address: Option<String>,
+    /// Bytes requested in all regions; absent when that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -245,6 +258,40 @@ impl ProcessAccessOutcome {
             Self::Unknown => "unknown",
         }
     }
+}
+
+/// A process that made memory of its own executable (Sigma: process_tampering).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ProcessTamperingFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(flatten)]
+    pub memory: ProcessMemoryFields,
+}
+
+/// The memory a [`ProcessTamperingFields`] event is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ProcessMemoryFields {
+    /// `anonymous`, `memfd`, `file`, `heap`, `stack` or `modified_file`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_type: Option<String>,
+    /// `rwx` when also writable, otherwise `r-x`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_protection: Option<String>,
+    /// `mprotect` or `mmap`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// The whole mapping; absent for `mmap`. Alert context, not Sigma fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_size: Option<u64>,
 }
 
 /// Process creation event fields (Sigma: process_creation).
@@ -379,6 +426,18 @@ pub struct FileObjectIdentity {
 pub struct FileEventFields {
     #[serde(rename = "SourceFilename", skip_serializing_if = "Option::is_none")]
     pub source_filename: Option<String>,
+
+    /// `hard` or `symbolic` when the created file is a link (Linux).
+    #[serde(rename = "LinkType", default, skip_serializing_if = "Option::is_none")]
+    pub link_type: Option<String>,
+
+    /// Absolute path the link leads to.
+    #[serde(
+        rename = "LinkTarget",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub link_target: Option<String>,
 
     #[serde(rename = "TargetFilename", skip_serializing_if = "Option::is_none")]
     pub target_filename: Option<String>,
@@ -626,6 +685,29 @@ pub struct ImageLoadFields {
 
     #[serde(rename = "User", skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+
+    /// Set for a Linux kernel module only.
+    #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+    pub kernel_module: Option<Box<KernelModuleFields>>,
+}
+
+/// What a Linux kernel module load carries beyond the shared image-load fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelModuleFields {
+    #[serde(rename = "ModuleName")]
+    pub name: String,
+    /// `file` or `memfd` for `finit_module(2)`, `memory` for `init_module(2)`.
+    #[serde(rename = "ModuleSource", skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The taint letters this module sets, as in `/proc/modules`: `OE` is an
+    /// out-of-tree module without a valid signature. Absent when it sets none.
+    #[serde(rename = "ModuleTaints", skip_serializing_if = "Option::is_none")]
+    pub taints: Option<String>,
+    #[serde(flatten)]
+    pub container: LinuxContainerContext,
+    /// Cgroup of the loading process, resolved into `container`.
+    #[serde(skip)]
+    pub cgroup_id: Option<u64>,
 }
 
 /// PowerShell script event fields (Sigma: ps_script)

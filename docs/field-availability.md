@@ -39,6 +39,56 @@ It counts missing images and invalid targets for records that reach normalizatio
 The per-category ingress counters report accepted records and queue drops.
 ETW reports kernel-buffer loss for the shared session and cannot attribute it to individual providers.
 
+### Linux process access
+
+The Linux collector routes attach-level access checks to Sigma `product: linux`, `category: process_access`, with `EventID` `10`.
+
+| Field | Meaning |
+| --- | --- |
+| `DesiredAccess` | The operation: `ptrace_attach`, `ptrace_seize`, `process_vm_readv`, `process_vm_writev`, `pidfd_getfd`, `ptrace_traceme`, or `proc_mem_read` and `proc_mem_write` for opening `/proc/<pid>/mem`. |
+| `AccessOutcome`, `ReturnCode` | The kernel's answer: `success` and `0`, or `failure` and the error number, such as `1` for `EPERM`. |
+| `SourceUser` | The effective user at the time of the access. |
+
+Alerts for `process_vm_readv` and `process_vm_writev` also carry `TargetAddress`, `RequestedBytes` and `RegionCount` under `edr.process.access`.
+They describe what the first call of each minute asked for, not what was copied, and Sigma rules cannot select on them.
+`RequestedBytes` is absent when a call names more than eight regions.
+
+For `ptrace_traceme` the target made the call: it offered itself to its parent, which is the source.
+A loader can rewrite its own child this way without ever attaching to it.
+The same source, target, operation and result are reported once a minute.
+See [Limitations](limitations.md) for what is not reported.
+
+### Linux process tampering
+
+The Linux collector reports a process that makes memory of its own executable to Sigma `product: linux`, `category: process_tampering`, with `EventID` `25`.
+Code that was loaded into memory without a file has to do this before it can run.
+The category and the ID are Sysmon's, but its `Type` field and the kinds of tampering it names exist only on Windows.
+
+| Field | Meaning |
+| --- | --- |
+| `MemoryType` | What the memory is, see below. |
+| `MemoryProtection` | `rwx` when it is writable as well, otherwise `r-x`. |
+| `Operation` | `mprotect` when existing memory became executable, `mmap` when new memory was from the start. |
+| `Image`, `ProcessId`, `User` | The process, with its effective user at that time. |
+
+| `MemoryType` | Meaning |
+| --- | --- |
+| `anonymous` | Plain memory, including the stacks of threads other than the main one. |
+| `memfd` | A file with no name on disk: a memfd, shared memory, or a deleted file. |
+| `file` | A file on disk that is mapped writable and executable, or becomes executable later. Not the program file itself, which the kernel maps at the start. |
+| `heap` | The heap that grows with `brk`. |
+| `stack` | The stack of the main thread. |
+| `modified_file` | A file on disk of which the process changed its copy in memory, such as patched library code. |
+
+**`anonymous` and `memfd` are normal for many programs.**
+Browsers, Java, Node.js, .NET, and tools with a regular expression compiler, such as `grep -P`, compile code while they run.
+`heap`, `stack` and `modified_file` are rare in normal use and make better rules.
+
+Alerts also carry `MemoryAddress` and `MemorySize` of the whole mapping under `edr.process.memory`, but not for `mmap`, where the kernel has not chosen the address yet.
+Sigma rules cannot select on them.
+The same process, memory type, protection and operation are reported once a minute.
+See [Limitations](limitations.md) for what is not reported.
+
 ## Linux socket actions
 
 Linux eBPF reports three additional actions under `product: linux`, `category: network_connection` (Event ID 3).
@@ -86,6 +136,11 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `auth_log` | `5, 6, 7, 8` | `sudo` | `SourceIp` | the line names no remote address |
 | `sysmon` | linux | `auth_log` | `6` | `sudo` | `TargetUserId` | pam_unix names only the user when a session closes |
 | `sysmon` | linux | `auth_log` | `0` | `sudo` | `TargetUserName` | no parser claimed the line; match its text through `Message` |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Hashes` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Imphash` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Signature` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `SignatureStatus` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Signed` | the module file is not opened after the load, so nothing is computed from it |
 | `sysmon` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `CreationUtcTime` | the eBPF file probes do not read file timestamps |
 | `sysmon` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `PreviousCreationUtcTime` | the eBPF file probes do not read file timestamps |
 | `sysmon` | linux | `network_connection` | `3 / listen` | `inet_listen fexit with runtime BTF` | `DestinationHostname` | this socket operation has no remote endpoint |
@@ -100,6 +155,8 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `network_connection` | `3 / rawsocket` | `socket syscall tracepoints` | `SourcePort` | socket creation does not bind the local endpoint |
 | `sysmon` | linux | `network_connection` | `3 / udpsend` | `udp_sendmsg or udpv6_sendmsg fexit with runtime BTF` | `SourceIp` | the UDP hook captures the remote tuple |
 | `sysmon` | linux | `network_connection` | `3 / udpsend` | `udp_sendmsg or udpv6_sendmsg fexit with runtime BTF` | `SourcePort` | the UDP hook captures the remote tuple |
+| `sysmon` | linux | `process_access` | `10 / access` | `__ptrace_may_access and security_ptrace_access_check in attach mode, and security_ptrace_traceme` | `CallTrace` | the hook does not collect a call stack |
+| `sysmon` | linux | `process_access` | `10 / access` | `__ptrace_may_access and security_ptrace_access_check in attach mode, and security_ptrace_traceme` | `GrantedAccess` | Linux has no access mask; `DesiredAccess` names the operation |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `Company` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `Description` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `FileVersion` | PE version resources are Windows-only |
@@ -107,6 +164,7 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `OriginalFileName` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `Product` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `TargetImage` | a process-creation event has no target process |
+| `sysmon` | linux | `process_tampering` | `25 / access` | `security_file_mprotect and security_mmap_file, for memory that becomes executable` | `Type` | Sysmon's kinds of tampering do not exist on Linux; `MemoryType` says what was changed |
 | `sysmon` | macos | `dns_query` | `22 / query` | `/dev/bpf` | `QueryResults` | the BPF DNS path emits queries, not responses |
 | `sysmon` | macos | `dns_query` | `22 / query` | `/dev/bpf` | `QueryStatus` | the BPF DNS path emits queries, not responses |
 | `sysmon` | macos | `dns_query` | `22 / query` | `/dev/bpf` | `QueryTruncated` | the BPF DNS path parses one packet and drops a question it cannot finish |

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{bail, Context, Result};
+use rustinel_ebpf_common::module_load_abi::ModuleTracepointOffsets;
+use rustinel_ebpf_common::process_access_abi::ProcessAccessOffsets;
 
 const TRACEFS_ROOTS: [&str; 2] = [
     "/sys/kernel/tracing/events",
@@ -114,6 +116,21 @@ pub(super) struct FileTracepointOffsets {
     pub dup2_new_fd: u32,
     pub dup3_old_fd: u32,
     pub dup3_new_fd: u32,
+    pub linkat_old_dfd: u32,
+    pub linkat_old_path: u32,
+    pub linkat_new_dfd: u32,
+    pub linkat_new_path: u32,
+    pub linkat_ret: u32,
+    pub link_old_path: u32,
+    pub link_new_path: u32,
+    pub link_ret: u32,
+    pub symlinkat_target: u32,
+    pub symlinkat_dfd: u32,
+    pub symlinkat_path: u32,
+    pub symlinkat_ret: u32,
+    pub symlink_target: u32,
+    pub symlink_path: u32,
+    pub symlink_ret: u32,
 }
 
 // SAFETY: `ProcessTracepointOffsets` is repr(C) and made only of fixed-width integers with no padding, so
@@ -135,6 +152,8 @@ pub(super) struct TracepointLayouts {
     pub network: NetworkTracepointOffsets,
     pub dns: DnsTracepointOffsets,
     pub file: FileTracepointOffsets,
+    pub module: ModuleTracepointOffsets,
+    pub access: ProcessAccessOffsets,
     unavailable: HashMap<&'static str, String>,
 }
 
@@ -146,6 +165,8 @@ impl TracepointLayouts {
             layouts.probe_network();
             layouts.probe_dns();
             layouts.probe_file();
+            layouts.probe_module();
+            layouts.probe_access();
             layouts
         })
     }
@@ -391,6 +412,50 @@ impl TracepointLayouts {
         }
     }
 
+    fn probe_module(&mut self) {
+        if let Some(v) = self.fields(
+            "handle_module_load",
+            "module",
+            "module_load",
+            &[FieldSpec::one("taints", 4), FieldSpec::one("name", 4)],
+        ) {
+            self.module = ModuleTracepointOffsets {
+                taints: v[0],
+                name: v[1],
+            };
+        }
+    }
+
+    fn probe_access(&mut self) {
+        if let Some(v) = self.fields(
+            "handle_ptrace_request",
+            "syscalls",
+            "sys_enter_ptrace",
+            &[FieldSpec::one("request", 8)],
+        ) {
+            self.access.ptrace_request = v[0];
+        }
+        let vectors = [FieldSpec::one("rvec", 8), FieldSpec::one("riovcnt", 8)];
+        if let Some(v) = self.fields(
+            "handle_process_vm_readv",
+            "syscalls",
+            "sys_enter_process_vm_readv",
+            &vectors,
+        ) {
+            self.access.readv_vectors = v[0];
+            self.access.readv_count = v[1];
+        }
+        if let Some(v) = self.fields(
+            "handle_process_vm_writev",
+            "syscalls",
+            "sys_enter_process_vm_writev",
+            &vectors,
+        ) {
+            self.access.writev_vectors = v[0];
+            self.access.writev_count = v[1];
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     fn probe_file(&mut self) {
         macro_rules! fields {
@@ -552,6 +617,78 @@ impl TracepointLayouts {
             [FieldSpec::one("ret", 8)]
         ) {
             self.file.rename_ret = v[0];
+        }
+        if let Some(v) = fields!(
+            "handle_linkat",
+            "sys_enter_linkat",
+            [
+                FieldSpec::one("olddfd", 8),
+                FieldSpec::one("oldname", 8),
+                FieldSpec::one("newdfd", 8),
+                FieldSpec::one("newname", 8)
+            ]
+        ) {
+            self.file.linkat_old_dfd = v[0];
+            self.file.linkat_old_path = v[1];
+            self.file.linkat_new_dfd = v[2];
+            self.file.linkat_new_path = v[3];
+        }
+        if let Some(v) = fields!(
+            "handle_linkat_exit",
+            "sys_exit_linkat",
+            [FieldSpec::one("ret", 8)]
+        ) {
+            self.file.linkat_ret = v[0];
+        }
+        if let Some(v) = fields!(
+            "handle_link",
+            "sys_enter_link",
+            [FieldSpec::one("oldname", 8), FieldSpec::one("newname", 8)]
+        ) {
+            self.file.link_old_path = v[0];
+            self.file.link_new_path = v[1];
+        }
+        if let Some(v) = fields!(
+            "handle_link_exit",
+            "sys_exit_link",
+            [FieldSpec::one("ret", 8)]
+        ) {
+            self.file.link_ret = v[0];
+        }
+        if let Some(v) = fields!(
+            "handle_symlinkat",
+            "sys_enter_symlinkat",
+            [
+                FieldSpec::one("oldname", 8),
+                FieldSpec::one("newdfd", 8),
+                FieldSpec::one("newname", 8)
+            ]
+        ) {
+            self.file.symlinkat_target = v[0];
+            self.file.symlinkat_dfd = v[1];
+            self.file.symlinkat_path = v[2];
+        }
+        if let Some(v) = fields!(
+            "handle_symlinkat_exit",
+            "sys_exit_symlinkat",
+            [FieldSpec::one("ret", 8)]
+        ) {
+            self.file.symlinkat_ret = v[0];
+        }
+        if let Some(v) = fields!(
+            "handle_symlink",
+            "sys_enter_symlink",
+            [FieldSpec::one("oldname", 8), FieldSpec::one("newname", 8)]
+        ) {
+            self.file.symlink_target = v[0];
+            self.file.symlink_path = v[1];
+        }
+        if let Some(v) = fields!(
+            "handle_symlink_exit",
+            "sys_exit_symlink",
+            [FieldSpec::one("ret", 8)]
+        ) {
+            self.file.symlink_ret = v[0];
         }
         if let Some(v) = fields!(
             "handle_mkdir",

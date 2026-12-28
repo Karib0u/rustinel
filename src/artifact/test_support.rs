@@ -122,6 +122,7 @@ pub(crate) fn image_event(path: &Path) -> CanonicalEvent {
             signature: None,
             signature_status: None,
             user: None,
+            kernel_module: None,
         }),
         process_name: None,
         provenance: Default::default(),
@@ -314,6 +315,8 @@ pub(super) fn windows_file_event(ingest_seq: u64) -> CanonicalEvent {
         event_id_string: "11".into(),
         opcode: 64,
         fields: EventFields::FileEvent(crate::models::FileEventFields {
+            link_type: None,
+            link_target: None,
             source_filename: None,
             target_filename: Some(r"C:\Temp\later.txt".into()),
             process_id: Some("43".into()),
@@ -350,6 +353,8 @@ pub(super) fn file_event(
     normalized.provider = "ebpf".into();
     normalized.opcode = opcode;
     normalized.fields = EventFields::FileEvent(crate::models::FileEventFields {
+        link_type: None,
+        link_target: None,
         source_filename: None,
         target_filename: Some(path.to_string_lossy().into_owned()),
         process_id: Some("43".into()),

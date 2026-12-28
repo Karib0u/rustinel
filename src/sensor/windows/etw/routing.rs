@@ -423,6 +423,7 @@ impl EtwRouting {
             }
             EventCategory::Process
             | EventCategory::ProcessAccess
+            | EventCategory::ProcessTampering
             | EventCategory::ImageLoad
             | EventCategory::DriverLoad
             | EventCategory::RemoteThread

@@ -453,6 +453,14 @@ pub struct EcsAlert {
     #[serde(rename = "file.path", skip_serializing_if = "Option::is_none")]
     pub file_path: Option<String>,
 
+    /// What a link leads to.
+    #[serde(rename = "file.target_path", skip_serializing_if = "Option::is_none")]
+    pub file_target_path: Option<String>,
+
+    /// `hard` or `symbolic`.
+    #[serde(rename = "edr.file.link_type", skip_serializing_if = "Option::is_none")]
+    pub edr_file_link_type: Option<String>,
+
     #[serde(rename = "file.name", skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
 
@@ -719,8 +727,14 @@ pub struct EcsAlert {
     )]
     pub edr_process_target_image: Option<String>,
 
+    #[serde(rename = "edr.kernel_module", skip_serializing_if = "Option::is_none")]
+    pub edr_kernel_module: Option<Box<crate::models::KernelModuleFields>>,
+
     #[serde(rename = "edr.process.access", skip_serializing_if = "Option::is_none")]
     pub edr_process_access: Option<crate::models::ProcessAccessFields>,
+
+    #[serde(rename = "edr.process.memory", skip_serializing_if = "Option::is_none")]
+    pub edr_process_memory: Option<Box<crate::models::ProcessMemoryFields>>,
 
     // ========================================================================
     // Windows Security Channel Fields
@@ -812,13 +826,13 @@ pub struct AgentAccess {
         skip_serializing_if = "is_zero"
     )]
     pub targets_omitted: u64,
-    /// The distinct ptrace access modes checked, such as `attach_realcreds`
-    /// for `ptrace` and `pidfd_getfd`, `attach_fscreds` for `/proc/<pid>/mem`.
+    /// For ptrace access, the distinct operations tried, named like
+    /// `DesiredAccess` of a process access event, or `other`.
     #[serde(
-        rename = "edr.agent.access.ptrace_modes",
+        rename = "edr.agent.access.operations",
         skip_serializing_if = "Vec::is_empty"
     )]
-    pub ptrace_modes: Vec<String>,
+    pub operations: Vec<String>,
     /// The process that made the attempts, lifted into `process.*` and
     /// `user.*`.
     #[serde(flatten)]

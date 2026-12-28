@@ -103,14 +103,13 @@ Stable reason codes in schema version 1 are:
 | `file_event`, `file_create`, `file_delete`, `file_rename` | ✓ | ✓ | ✓ |
 | `file_change` | ✓ | | |
 | `registry_event`, `registry_*` | ✓ | | |
-| `image_load` | ✓ | | |
-| `create_remote_thread` | ✓ | | |
-| `driver_load` | ✓ | | |
-| `ps_script` | ✓ | | |
-| `ps_module` | ✓ | | |
+| `image_load`, `create_remote_thread` | ✓ | | |
+| `process_access` (Windows: opt-in) | ✓ | ✓ | |
+| `process_tampering` (Linux: memory made executable) | | ✓ | |
+| `driver_load` (Linux: kernel modules) | ✓ | ✓ | |
+| `ps_script`, `ps_module` | ✓ | | |
 | `ps_classic_start` (also `service: powershell-classic`) | ✓ | | |
-| `wmi_event` | ✓ | | |
-| `service: wmi` | ✓ | | |
+| `wmi_event`, `service: wmi` | ✓ | | |
 | `service_creation` | ✓ | | |
 | `task_creation` | ✓ | | |
 | `service: security` | ✓ | | |
@@ -183,10 +182,11 @@ Rustinel maps those names to canonical event accessors after collection, so sens
 | Image load, Windows only | `ImageLoaded`, `Image`, `ProcessId`, `OriginalFileName`, `Product`, `Description`, `Company`, `FileVersion`, `Hashes`, `Imphash`, `Signed`, `Signature`, `SignatureStatus` |
 | Process, Linux only | `ExecPath`, `ParentExecPath`, `ExecMemfd`, `ExecUnlinked`, `ExecSuid`, `ExecSgid`, `ImageSource`, `ImageTruncated`, `CgroupId`, `CgroupPath`, `ContainerId`, `ContainerRuntime` |
 | Process, macOS only | `PreExecImage`, `Script`, `Signed`, `SignatureStatus`, `SigningId`, `TeamId`, `CdHash`, `CodeSigningFlags`, `IsPlatformBinary` |
+| Process access | `SourceImage`, `SourceProcessId`, `SourceUser`, `TargetImage`, `TargetProcessId`, `TargetUser`, `DesiredAccess`, `AccessOutcome`, `ReturnCode`, see [Process access](field-availability.md#process-access) |
+| Process tampering | `MemoryType`, `MemoryProtection`, `Operation`, `Image`, `ProcessId`, `User`, see [Linux process tampering](field-availability.md#linux-process-tampering) |
 | Network | `DestinationIp`, `DestinationPort`, `DestinationHostname`, `SourceIp`, `SourcePort`, `Protocol`, `Initiated` |
-| File | `TargetFilename`, `SourceFilename` (rename), `Image`, `ProcessId`, `User`, `PathTruncated` |
-| DNS | `QueryName`, `QueryResults`, `RecordType`, or the aliases `query`, `answer`, `record_type` |
-| DNS, derived | `QueryRegisteredDomain`, `QueryLabelCount`, `QueryLongestLabel`, `QueryNameLength` |
+| File | `TargetFilename`, `SourceFilename` (rename), `LinkType` and `LinkTarget` (Linux links), `Image`, `ProcessId`, `User`, `PathTruncated` |
+| DNS | `QueryName`, `QueryResults`, `RecordType`, or the aliases `query`, `answer`, `record_type`; derived: `QueryRegisteredDomain`, `QueryLabelCount`, `QueryLongestLabel`, `QueryNameLength` |
 | Service (7045) | `ServiceName`, `ImagePath` (also `ServiceFileName`), `ServiceType`, `StartType`, `AccountName`, `Provider_Name` |
 | Defender Operational | `Provider_Name` and the native fields for each event ID, including `Old Value`, `New Value`, `Feature Name`, `Threat Name`, and `Path`. Rule aliases such as `OldValue`, `NewValue`, `Feature_Name`, and `ThreatName` are also available. Detections (1116 and 1117) also carry `Signature` (the threat name) and `Filename` (the first `file:_` resource of `Path`, without the prefix), which is what SigmaHQ's `category: antivirus` rules select on. |
 | Application channel | `Provider_Name`, `Level`, `Data`; Application Error 1000 also has `AppName`, `AppVersion`, `ModuleName`, `ExceptionCode` when present |

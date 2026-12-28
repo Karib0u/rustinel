@@ -47,6 +47,10 @@ use super::paths::{
 use super::tracepoint_format::{tracepoint_exists, TracepointLayouts};
 
 mod activity;
+mod module_load;
+mod process_access;
+pub(super) use process_access::method_name as access_method_name;
+mod self_injection;
 
 /// Sysmon-compatible event IDs emitted for Linux events.
 const EVENT_ID_PROCESS_CREATE: u16 = 1;
@@ -68,6 +72,7 @@ const FILE_EVENT_CHANGE: u32 = 4;
 /// drain loop to name the `dfd` of later `*at` calls, never forwarded.
 const FILE_EVENT_DIR_OPEN: u32 = 5;
 const FILE_EVENT_INDEX_RESET: u32 = 6;
+use super::paths::{link_details, FILE_EVENT_LINK, FILE_EVENT_SYMLINK};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -148,17 +153,19 @@ impl EbpfSensor {
 
 impl EbpfSensor {
     /// What the agent access probes compare against. Without the `task_struct`
-    /// offset only the ptrace probe stays quiet.
+    /// offset the process access probes stay quiet.
     fn agent_access_config(&self) -> AgentAccessConfig {
         let task_tgid = match super::task_btf::task_tgid_offset() {
             Ok(offset) => offset,
             Err(error) => {
                 let reason = format!("{error:#}");
-                self.host
-                    .extension::<super::LinuxHostExtension>()
-                    .ebpf
-                    .record_hook("agent_ptrace_access", "runtime_btf", false, Some(&reason));
-                warn!(%reason, "ptrace access to the agent will not be reported");
+                for feature in ["agent_ptrace_access", "process_access"] {
+                    self.host
+                        .extension::<super::LinuxHostExtension>()
+                        .ebpf
+                        .record_hook(feature, "runtime_btf", false, Some(&reason));
+                }
+                warn!(%reason, "Process access, including to the agent, will not be reported");
                 0
             }
         };
@@ -227,6 +234,8 @@ impl Sensor for EbpfSensor {
             .override_global("NETWORK_TRACEPOINT_OFFSETS", &layouts.network, true)
             .override_global("FILE_TRACEPOINT_OFFSETS", &layouts.file, true)
             .override_global("DNS_TRACEPOINT_OFFSETS", &layouts.dns, true)
+            .override_global("MODULE_TRACEPOINT_OFFSETS", &layouts.module, true)
+            .override_global("PROCESS_ACCESS_OFFSETS", &layouts.access, true)
             .override_global("ACTIVITY_OFFSETS", &activity_offsets, true);
         let mut bpf = LoadedEbpf {
             bpf: loader
@@ -405,6 +414,36 @@ impl Sensor for EbpfSensor {
             "syscalls",
             "sys_exit_rename",
         )?;
+        for syscall in ["linkat", "symlinkat"] {
+            let program = format!("handle_{syscall}");
+            attach_tracepoint(
+                &mut bpf,
+                &program,
+                "syscalls",
+                &format!("sys_enter_{syscall}"),
+            )?;
+            attach_tracepoint(
+                &mut bpf,
+                &format!("{program}_exit"),
+                "syscalls",
+                &format!("sys_exit_{syscall}"),
+            )?;
+        }
+        for syscall in ["link", "symlink"] {
+            let program = format!("handle_{syscall}");
+            attach_optional_tracepoint(
+                &mut bpf,
+                &program,
+                "syscalls",
+                &format!("sys_enter_{syscall}"),
+            )?;
+            attach_optional_tracepoint(
+                &mut bpf,
+                &format!("{program}_exit"),
+                "syscalls",
+                &format!("sys_exit_{syscall}"),
+            )?;
+        }
         attach_optional_tracepoint(&mut bpf, "handle_mkdir", "syscalls", "sys_enter_mkdir")?;
         attach_optional_tracepoint(&mut bpf, "handle_mkdir_exit", "syscalls", "sys_exit_mkdir")?;
         attach_tracepoint(&mut bpf, "handle_mkdirat", "syscalls", "sys_enter_mkdirat")?;
@@ -463,6 +502,12 @@ impl Sensor for EbpfSensor {
             attach_tracepoint(&mut bpf, entry, "syscalls", &format!("sys_enter_{syscall}"))?;
         }
 
+        module_load::attach(&mut bpf)?;
+        if access_config.task_tgid != 0 {
+            process_access::attach(&mut bpf)?;
+        }
+        self_injection::attach(&mut bpf, &task_plans.self_injection)?;
+
         for (program, error) in bpf.syscall_cpus.cover_pending() {
             // The hook stays attached; on an affected kernel it only misses
             // syscalls made on the uncovered CPUs, so the feature is degraded.
@@ -500,7 +545,7 @@ impl Sensor for EbpfSensor {
             io_uring.map(|(name, _)| name),
             ia32.map(|_| ()),
         );
-        let agent_objects = attach_agent_access(&mut bpf, access_config.task_tgid != 0);
+        let agent_objects = attach_agent_access(&mut bpf);
 
         // Every map the agent writes is written by now; see `map_freeze`.
         // A failed freeze leaves that map writable but the sensor working, so
@@ -787,11 +832,35 @@ fn drain_process_ring(
         // that write it do not count it either.
         if bytes.len() == std::mem::size_of::<AgentAccessEvent>() {
             if let Some(event) = parse_event::<AgentAccessEvent>(bytes) {
-                agent_access.record(&event, time_converter, std::time::Instant::now());
+                agent_access.record_object(&event, time_converter, std::time::Instant::now());
             }
             continue;
         }
         telemetry.record_received(LinuxEbpfFamily::Process);
+        if let Some(ev) = module_load::parse(bytes) {
+            telemetry.record_decoded(LinuxEbpfFamily::Process);
+            telemetry.record_emitted(LinuxEbpfFamily::Process);
+            try_send(tx, module_load::build_event(&ev, time_converter));
+            continue;
+        }
+        if let Some(ev) = process_access::parse(bytes) {
+            telemetry.record_decoded(LinuxEbpfFamily::Process);
+            // First, so a full queue cannot hold up an alert about tampering.
+            agent_access.record_process_access(&ev, time_converter, std::time::Instant::now());
+            if ev.repeated != 0 {
+                telemetry.record_internal(LinuxEbpfFamily::Process);
+                continue;
+            }
+            telemetry.record_emitted(LinuxEbpfFamily::Process);
+            try_send(tx, process_access::build_event(&ev, time_converter));
+            continue;
+        }
+        if let Some(ev) = self_injection::parse(bytes) {
+            telemetry.record_decoded(LinuxEbpfFamily::Process);
+            telemetry.record_emitted(LinuxEbpfFamily::Process);
+            try_send(tx, self_injection::build_event(&ev, time_converter));
+            continue;
+        }
         let Some(ev) = parse_event::<ProcessEvent>(bytes) else {
             telemetry.record_short_read(LinuxEbpfFamily::Process);
             debug!("process ring: short read ({} bytes)", bytes.len());
@@ -880,6 +949,7 @@ fn drain_file_ring(
             telemetry.record_internal(LinuxEbpfFamily::File);
             continue;
         }
+        dir_fds.links.observe(&ev);
         let unresolved_before = *unresolved;
         if let Some(sensor_event) =
             build_file_event_with_clock(&ev, dir_fds, unresolved, time_converter)
@@ -1233,7 +1303,7 @@ fn build_file_event_with_clock(
     }
 
     let action = match ev.kind {
-        FILE_EVENT_CREATE => SensorAction::Create,
+        FILE_EVENT_CREATE | FILE_EVENT_LINK | FILE_EVENT_SYMLINK => SensorAction::Create,
         FILE_EVENT_DELETE => SensorAction::Delete,
         FILE_EVENT_RENAME => SensorAction::Rename,
         FILE_EVENT_CHANGE => SensorAction::Modify,
@@ -1285,6 +1355,7 @@ fn build_file_event_with_clock(
         .filter(|value| !value.is_empty())
         .and_then(|value| resolve_at_path(dir_fds, ev.pid, ev.aux_dfd, ev.aux_dfd_token, &value));
 
+    let link = link_details(ev, dir_fds, &target_filename);
     let user = linux_user_id(ev.uid);
     let path_truncated = truncation_marker(ev.flags, source_filename.is_some()).map(str::to_string);
 
@@ -1301,6 +1372,9 @@ fn build_file_event_with_clock(
             {
                 provenance.mark_derived("SourceFilename");
             }
+            if link.derived {
+                provenance.mark_derived("LinkTarget");
+            }
             provenance
         },
         platform: Platform::Linux,
@@ -1314,6 +1388,8 @@ fn build_file_event_with_clock(
         parent_process_start_key: None,
         payload: RawPayload::File(FileEventFields {
             source_filename,
+            link_type: link.kind.map(str::to_string),
+            link_target: link.target,
             target_filename: Some(target_filename),
             process_id: Some(ev.pid.to_string()),
             // `comm` is a short process name, not an executable path. Leave
@@ -1761,33 +1837,32 @@ fn attach_loaded_kprobe(bpf: &mut LoadedEbpf, program: &str, function: &str) -> 
     Ok(())
 }
 
+/// Attach `program` to `function`, and `<program>_exit` to the return of
+/// `answered_by`, which gives the kernel's answer.
+fn attach_answered_kprobe(bpf: &mut LoadedEbpf, program: &str, function: &str, answered_by: &str) {
+    // The return probe sends what the entry probe notes, so it goes first;
+    // without it the entry probe would only fill the pending map.
+    let exit = format!("{program}_exit");
+    if let Err(err) = try_attach_kprobe(bpf, &exit, answered_by) {
+        let reason = format!("{err:#}");
+        record_unavailable_hook(bpf.counters(), &exit, &reason);
+        warn!(program = %exit, function = answered_by, %reason, "eBPF hook failed to attach");
+        return;
+    }
+    for feature in features_for_program(&exit) {
+        bpf.counters().record_hook(feature, &exit, true, None);
+    }
+    let _ = attach_kprobe(bpf, program, function);
+}
+
 /// Attach the agent access probes, then store the IDs of every object the
 /// agent loaded, theirs included. Runs after the last other program loads and
 /// before the freeze.
-fn attach_agent_access(bpf: &mut LoadedEbpf, ptrace: bool) -> super::agent_access::AgentObjects {
+fn attach_agent_access(bpf: &mut LoadedEbpf) -> super::agent_access::AgentObjects {
     use rustinel_ebpf_common::agent_access_abi::{
         ACCESS_BPF_LINK, ACCESS_BPF_MAP, ACCESS_BPF_PROG,
     };
-    let mut hooks = vec![("handle_bpf_request", "security_bpf", SYS_BPF)];
-    if ptrace {
-        let function = "security_ptrace_access_check";
-        hooks.push(("handle_ptrace_access", function, function));
-    }
-    for (program, function, answered_by) in hooks {
-        // The return probe sends what the entry probe notes, so it goes first;
-        // without it the entry probe would only fill the pending map.
-        let exit = format!("{program}_exit");
-        if let Err(err) = try_attach_kprobe(bpf, &exit, answered_by) {
-            let reason = format!("{err:#}");
-            record_unavailable_hook(bpf.counters(), &exit, &reason);
-            warn!(program = %exit, function = answered_by, %reason, "eBPF hook failed to attach");
-            continue;
-        }
-        for feature in features_for_program(&exit) {
-            bpf.counters().record_hook(feature, &exit, true, None);
-        }
-        let _ = attach_kprobe(bpf, program, function);
-    }
+    attach_answered_kprobe(bpf, "handle_bpf_request", "security_bpf", SYS_BPF);
     // 32-bit x86 programs enter `bpf` through a function of their own, which
     // kernels without 32-bit support do not have.
     #[cfg(target_arch = "x86_64")]
@@ -1803,17 +1878,44 @@ fn attach_agent_access(bpf: &mut LoadedEbpf, ptrace: bool) -> super::agent_acces
                 maps = objects.count(ACCESS_BPF_MAP),
                 programs = objects.count(ACCESS_BPF_PROG),
                 links = objects.count(ACCESS_BPF_LINK),
-                "agent eBPF objects registered for access alerts"
+                "Agent eBPF objects registered for access alerts"
             );
         }
         Err(error) => {
             let reason = format!("{error:#}");
             bpf.counters()
                 .record_hook("agent_bpf_access", "object_ids", false, Some(&reason));
-            warn!(%reason, "access to the agent's eBPF objects will not be reported");
+            warn!(%reason, "Access to the agent's eBPF objects will not be reported");
         }
     }
     objects
+}
+
+/// Attach the probes that report access the kernel refuses before it calls the
+/// security hook; see `ebpf/src/refused_access.rs`.
+fn attach_refused_access(bpf: &mut LoadedEbpf) {
+    let (exit, function) = ("handle_ptrace_check_exit", "__ptrace_may_access");
+    let (exit, function) = match try_attach_kprobe(bpf, exit, function) {
+        Ok(()) => (exit, function),
+        Err(error) => {
+            // The function is `static`, so a kernel can lack its symbol.
+            let reason = format!("{error:#}; refused ptrace attaches are not reported");
+            record_unavailable_hook(bpf.counters(), exit, &reason);
+            warn!(program = exit, function, %reason, "eBPF hook failed to attach");
+            let (exit, function) = ("handle_ptrace_check_bool_exit", "ptrace_may_access");
+            if let Err(error) = try_attach_kprobe(bpf, exit, function) {
+                let reason = format!("{error:#}; refused access is not reported");
+                record_unavailable_hook(bpf.counters(), exit, &reason);
+                warn!(program = exit, function, %reason, "eBPF hook failed to attach");
+                return;
+            }
+            (exit, function)
+        }
+    };
+    for feature in features_for_program(exit) {
+        bpf.counters().record_hook(feature, exit, true, None);
+    }
+    let _ = attach_kprobe(bpf, "handle_ptrace_check", function);
 }
 
 fn attach_file_identity(
@@ -1826,6 +1928,12 @@ fn attach_file_identity(
         (layout.mkdir_program, "vfs_mkdir"),
         ("handle_vfs_mkdir_identity_exit", "vfs_mkdir"),
         ("handle_vfs_rename_identity", "vfs_rename"),
+        // Kernels built without CONFIG_SECURITY_PATH lack the security_path hooks.
+        ("handle_link_identity", "security_path_link"),
+        ("handle_link_target_path", "security_path_link"),
+        ("handle_link_path", "security_path_link"),
+        ("handle_symlink_path", "security_path_symlink"),
+        ("handle_symlink_identity_exit", "vfs_symlink"),
     ] {
         attach_kprobe(bpf, program, function)?;
     }
@@ -1859,7 +1967,21 @@ fn record_unavailable_hook(counters: &LinuxEbpfCounters, program: &str, reason: 
 fn features_for_program(program: &str) -> &'static [&'static str] {
     match program {
         "handle_bpf_request" | "handle_bpf_request_exit" => &["agent_bpf_access"],
-        "handle_ptrace_access" | "handle_ptrace_access_exit" => &["agent_ptrace_access"],
+        "handle_ptrace_access"
+        | "handle_ptrace_access_exit"
+        | "handle_ptrace_check"
+        | "handle_ptrace_check_exit"
+        | "handle_ptrace_check_bool_exit" => &["agent_ptrace_access", "process_access"],
+        "handle_ptrace_request"
+        | "handle_process_vm_readv"
+        | "handle_process_vm_writev"
+        | "handle_pidfd_getfd"
+        | "handle_ptrace_traceme"
+        | "handle_ptrace_traceme_exit"
+        | "handle_mem_open"
+        | "handle_proc_mem_open"
+        | "handle_proc_mem_open_exit" => &["process_access"],
+        "handle_exec_change" | "handle_exec_map" => &["process_tampering"],
         "handle_exec"
         | "handle_fork"
         | "handle_exit"
@@ -1890,7 +2012,10 @@ fn features_for_program(program: &str) -> &'static [&'static str] {
         | "handle_vfs_mkdir_identity1"
         | "handle_vfs_mkdir_identity2"
         | "handle_vfs_mkdir_identity_exit"
-        | "handle_vfs_rename_identity" => &["file_identity"],
+        | "handle_vfs_rename_identity"
+        | "handle_link_identity"
+        | "handle_symlink_identity_exit" => &["file_identity"],
+        "handle_module_load" | "handle_module_file" | "handle_module_memory" => &["module_load"],
         _ => &["file"],
     }
 }
@@ -3135,6 +3260,188 @@ detection:
                 assert_eq!(fields.target_filename.as_deref(), Some("/tmp/new.txt"));
             }
             other => panic!("unexpected payload: {:?}", other),
+        }
+    }
+
+    /// `(LinkType, LinkTarget)` of the event for a link to `target`.
+    fn link_fields(kind: u32, target: &str, flags: u32) -> (Option<String>, Option<String>) {
+        let mut raw = file_event(kind, 99, "/etc/systemd/system/a.wants/x.service", "ln");
+        raw.aux_path = fixed(target);
+        raw.flags = flags;
+        let event = build_file_event(&raw, &DirFdIndex::new(), &mut 0).expect("link event");
+        assert_eq!(event.action, SensorAction::Create);
+        let RawPayload::File(fields) = event.payload else {
+            panic!("expected a file payload");
+        };
+        assert_eq!(
+            fields.target_filename.as_deref(),
+            Some("/etc/systemd/system/a.wants/x.service")
+        );
+        assert_eq!(fields.source_filename, None);
+        assert_eq!(fields.path_truncated, None);
+        (fields.link_type, fields.link_target)
+    }
+
+    #[test]
+    fn a_link_is_a_create_that_names_where_it_leads() {
+        let some = |kind: &str, target: &str| (Some(kind.to_string()), Some(target.to_string()));
+        assert_eq!(
+            link_fields(FILE_EVENT_LINK, "/etc/shadow", 0),
+            some("hard", "/etc/shadow")
+        );
+        assert_eq!(
+            link_fields(FILE_EVENT_SYMLINK, "/tmp/x.service", 0),
+            some("symbolic", "/tmp/x.service")
+        );
+        // A relative symbolic link is followed from its own directory.
+        assert_eq!(
+            link_fields(FILE_EVENT_SYMLINK, "../x.service", 0),
+            some("symbolic", "/etc/systemd/system/x.service")
+        );
+        assert_eq!(
+            link_fields(FILE_EVENT_SYMLINK, "../../../../../../etc/shadow", 0),
+            some("symbolic", "/etc/shadow")
+        );
+    }
+
+    #[test]
+    fn a_link_target_that_is_not_known_is_left_out() {
+        let hard = (Some("hard".to_string()), None);
+        assert_eq!(link_fields(FILE_EVENT_LINK, "", 0), hard);
+        assert_eq!(
+            link_fields(
+                FILE_EVENT_LINK,
+                "/tmp/cut",
+                super::super::events::FILE_FLAG_AUX_PATH_TRUNCATED
+            ),
+            hard
+        );
+    }
+
+    #[test]
+    fn a_hard_link_through_an_open_file_never_names_the_descriptor() {
+        let hard = |target: Option<&str>| (Some("hard".to_string()), target.map(str::to_string));
+        for alias in ["/proc/self/fd/3", "/proc/self/cwd/x", "/dev/fd/3"] {
+            assert_eq!(link_fields(FILE_EVENT_LINK, alias, 0), hard(None));
+        }
+        // The kernel's own path is taken as it is, on any mount.
+        assert_eq!(
+            link_fields(
+                FILE_EVENT_LINK,
+                "/etc/shadow",
+                super::super::events::FILE_FLAG_AUX_PATH_RESOLVED
+            ),
+            hard(Some("/etc/shadow"))
+        );
+        // Text stored in a symbolic link is kept even when it points there.
+        assert_eq!(
+            link_fields(FILE_EVENT_SYMLINK, "/proc/self/fd/3", 0)
+                .1
+                .as_deref(),
+            Some("/proc/self/fd/3")
+        );
+    }
+
+    #[test]
+    fn a_renamed_symbolic_link_keeps_its_target() {
+        use super::super::events::FILE_FLAG_SYMLINK_SOURCE;
+
+        let observed = |inode: u64, kind: u32, target: &str| {
+            let mut raw = file_event(kind, 99, "/home/a/Cu5fbzbl", "ln");
+            raw.aux_path = fixed(target);
+            (raw.device, raw.inode) = (7, inode);
+            raw
+        };
+        let renamed = |index: &DirFdIndex, inode: u64, flags: u32| {
+            let mut raw = observed(inode, FILE_EVENT_RENAME, "/home/a/Cu5fbzbl");
+            raw.path = fixed("/home/a/sub/.bash_history");
+            raw.flags = flags;
+            let event = build_file_event(&raw, index, &mut 0).expect("rename event");
+            assert_eq!(event.action, SensorAction::Rename);
+            let RawPayload::File(fields) = event.payload else {
+                panic!("expected a file payload");
+            };
+            assert_eq!(fields.source_filename.as_deref(), Some("/home/a/Cu5fbzbl"));
+            (fields.link_type, fields.link_target)
+        };
+        let symbolic =
+            |target: Option<&str>| (Some("symbolic".to_string()), target.map(str::to_string));
+
+        let mut index = DirFdIndex::new();
+        index
+            .links
+            .observe(&observed(1, FILE_EVENT_SYMLINK, "/dev/null"));
+        index
+            .links
+            .observe(&observed(2, FILE_EVENT_SYMLINK, "../x"));
+        let mut cut = observed(3, FILE_EVENT_SYMLINK, "/cut");
+        cut.flags = super::super::events::FILE_FLAG_AUX_PATH_TRUNCATED;
+        index.links.observe(&cut);
+
+        let link = FILE_FLAG_SYMLINK_SOURCE;
+        assert_eq!(renamed(&index, 1, link), symbolic(Some("/dev/null")));
+        // Relative text is followed from where the link is now.
+        assert_eq!(renamed(&index, 2, link), symbolic(Some("/home/a/x")));
+        // Cut short, or made before the sensor started.
+        assert_eq!(renamed(&index, 3, link), symbolic(None));
+        assert_eq!(renamed(&index, 4, link), symbolic(None));
+        assert_eq!(renamed(&index, 0, link), symbolic(None));
+        // The inode now belongs to an ordinary file.
+        assert_eq!(renamed(&index, 1, 0), (None, None));
+
+        index.links.observe(&observed(1, FILE_EVENT_DELETE, ""));
+        assert_eq!(renamed(&index, 1, link), symbolic(None));
+    }
+
+    #[test]
+    fn naming_an_unnamed_file_is_an_ordinary_create() {
+        assert_eq!(
+            link_fields(
+                FILE_EVENT_LINK,
+                "/proc/self/fd/3",
+                super::super::events::FILE_FLAG_UNNAMED_SOURCE
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_rule_can_tell_links_apart_by_where_they_lead() {
+        let rule = r#"
+title: Unit linked from outside the packaged units
+id: 0f8b6a3e-2b0c-4a35-9d44-7f3a8d8c1f20
+logsource:
+  product: linux
+  category: file_event
+detection:
+  selection:
+    TargetFilename|startswith: '/etc/systemd/system/'
+    LinkType: 'symbolic'
+  filter:
+    LinkTarget|startswith: '/usr/lib/systemd/system/'
+  condition: selection and not filter
+level: medium
+"#;
+        let mut engine = crate::engine::Engine::new_for_platform(Platform::Linux);
+        let rules = tempfile::tempdir().unwrap();
+        std::fs::write(rules.path().join("link.yml"), rule).unwrap();
+        engine.load_rules(rules.path()).unwrap();
+        assert!(engine.stats().failed_rules.is_empty());
+        let normalizer = crate::normalizer::Normalizer::new(Arc::new(HostState::default()));
+        for (target, expected) in [
+            ("/tmp/x.service", 1),
+            ("/usr/lib/systemd/system/x.service", 0),
+        ] {
+            let mut raw = file_event(
+                FILE_EVENT_SYMLINK,
+                u32::MAX - 1,
+                "/etc/systemd/system/x.service",
+                "ln",
+            );
+            raw.aux_path = fixed(target);
+            let event = build_file_event(&raw, &DirFdIndex::new(), &mut 0).unwrap();
+            let event = normalizer.normalize(&event).unwrap();
+            assert_eq!(engine.check_event(&event).len(), expected, "{target}");
         }
     }
 

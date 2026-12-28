@@ -2144,6 +2144,16 @@ const LINUX_FILE: &[FieldContract] = &[
         "the action is rename and the old path can be resolved",
     ),
     conditional(
+        "LinkType",
+        Some(UNRELEASED),
+        "the created file is a link (`hard` or `symbolic`), or the renamed file is a symbolic link",
+    ),
+    conditional(
+        "LinkTarget",
+        Some(UNRELEASED),
+        "the created file is a link whose path is complete and could be resolved, or the renamed file is a symbolic link Rustinel saw being created",
+    ),
+    conditional(
         "Image",
         SINCE_BASELINE,
         "the process identity is still present in the process cache",
@@ -2162,6 +2172,115 @@ const LINUX_FILE: &[FieldContract] = &[
         "PreviousCreationUtcTime",
         SINCE_BASELINE,
         "the eBPF file probes do not read file timestamps",
+    ),
+];
+
+const LINUX_MODULE_SOURCE: &str =
+    "module/module_load, with the file from security_kernel_read_file";
+const MODULE_NOT_RESOLVED: &str =
+    "the module file is not opened after the load, so nothing is computed from it";
+const LINUX_DRIVER_LOAD: &[FieldContract] = &[
+    always("ModuleName", Some(UNRELEASED)),
+    always("ProcessId", Some(UNRELEASED)),
+    conditional(
+        "ImageLoaded",
+        Some(UNRELEASED),
+        "the module was loaded from a file (`finit_module`) and runtime BTF resolved its complete path in the loader's mount namespace",
+    ),
+    conditional(
+        "ModuleSource",
+        Some(UNRELEASED),
+        "`memory` for `init_module`, which names no file; `memfd` for a memfd, with its name in `ImageLoaded`; `file` when `ImageLoaded` is a path",
+    ),
+    conditional(
+        "ModuleTaints",
+        Some(UNRELEASED),
+        "the module sets a kernel taint flag; the letters are those of `/proc/modules`, such as `OE` for an out-of-tree module without a valid signature",
+    ),
+    conditional(
+        "Image",
+        Some(UNRELEASED),
+        "the process identity is still present in the process cache",
+    ),
+    conditional(
+        "User",
+        Some(UNRELEASED),
+        "runtime BTF resolves effective credentials and the kernel read succeeds",
+    ),
+    conditional(
+        "CgroupPath",
+        Some(UNRELEASED),
+        "the host mounts cgroup2 and the cgroup still exists when the event is enriched",
+    ),
+    conditional(
+        "ContainerId",
+        Some(UNRELEASED),
+        "the cgroup path names a recognized container layout",
+    ),
+    conditional(
+        "ContainerRuntime",
+        Some(UNRELEASED),
+        "ContainerId is present and its cgroup layout names the runtime",
+    ),
+    never("Hashes", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("Imphash", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("Signed", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("Signature", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("SignatureStatus", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+];
+
+const LINUX_ACCESS_SOURCE: &str =
+    "__ptrace_may_access and security_ptrace_access_check in attach mode, and security_ptrace_traceme";
+const ACCESS_CACHED: &str = "the process identity is still present in the process cache";
+const LINUX_PROCESS_ACCESS: &[FieldContract] = &[
+    always("SourceProcessId", Some(UNRELEASED)),
+    always("TargetProcessId", Some(UNRELEASED)),
+    always("ReturnCode", Some(UNRELEASED)),
+    always("AccessOutcome", Some(UNRELEASED)),
+    conditional(
+        "DesiredAccess",
+        Some(UNRELEASED),
+        "the operation has a hook of its own; a 32-bit system call on x86-64 has none",
+    ),
+    conditional("SourceImage", Some(UNRELEASED), ACCESS_CACHED),
+    conditional("TargetImage", Some(UNRELEASED), ACCESS_CACHED),
+    conditional(
+        "SourceUser",
+        Some(UNRELEASED),
+        "runtime BTF resolves effective credentials, or the process cache has a user",
+    ),
+    conditional(
+        "TargetUser",
+        Some(UNRELEASED),
+        "the process cache has a user for the target; it is the one the target started with",
+    ),
+    never(
+        "GrantedAccess",
+        Some(UNRELEASED),
+        "Linux has no access mask; `DesiredAccess` names the operation",
+    ),
+    never(
+        "CallTrace",
+        Some(UNRELEASED),
+        "the hook does not collect a call stack",
+    ),
+];
+
+const LINUX_PROCESS_TAMPERING: &[FieldContract] = &[
+    always("ProcessId", Some(UNRELEASED)),
+    always("MemoryType", Some(UNRELEASED)),
+    always("MemoryProtection", Some(UNRELEASED)),
+    always("Operation", Some(UNRELEASED)),
+    conditional("Image", Some(UNRELEASED), ACCESS_CACHED),
+    conditional(
+        "User",
+        Some(UNRELEASED),
+        "runtime BTF resolves effective credentials and the kernel read succeeds",
+    ),
+    never(
+        "Type",
+        Some(UNRELEASED),
+        "Sysmon's kinds of tampering do not exist on Linux; `MemoryType` says what was changed",
     ),
 ];
 
@@ -3950,6 +4069,33 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         "DNS socket syscall hooks (the tested IA32 DNS exchange produced no DNS event)",
         LINUX_DNS
     ),
+    contract!(
+        Linux,
+        "driver_load",
+        Some(6),
+        Load,
+        "ebpf",
+        LINUX_MODULE_SOURCE,
+        LINUX_DRIVER_LOAD
+    ),
+    contract!(
+        Linux,
+        "process_access",
+        Some(10),
+        Access,
+        "ebpf",
+        LINUX_ACCESS_SOURCE,
+        LINUX_PROCESS_ACCESS
+    ),
+    contract!(
+        Linux,
+        "process_tampering",
+        Some(25),
+        Access,
+        "ebpf",
+        "security_file_mprotect and security_mmap_file, for memory that becomes executable",
+        LINUX_PROCESS_TAMPERING
+    ),
     auth_contract!(Other, Other, AUTH_OTHER),
     auth_contract!(Other, Sshd, AUTH_OTHER),
     auth_contract!(Other, Sudo, AUTH_OTHER),
@@ -4079,6 +4225,7 @@ pub const fn category_name(category: EventCategory) -> &'static str {
     match category {
         EventCategory::Process => "process_creation",
         EventCategory::ProcessAccess => "process_access",
+        EventCategory::ProcessTampering => "process_tampering",
         EventCategory::Network => "network_connection",
         EventCategory::File => "file_event",
         EventCategory::Registry => "registry_event",

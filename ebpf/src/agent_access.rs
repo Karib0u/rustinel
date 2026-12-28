@@ -1,29 +1,24 @@
-//! Reports another process reaching for the agent's eBPF objects or memory.
+//! Reports another process reaching for the agent's eBPF objects.
 //!
 //! | Program                   | Hook                           |
 //! |---------------------------|--------------------------------|
 //! | `handle_bpf_request`      | `kprobe/security_bpf`          |
-//! | `handle_ptrace_access`    | `kprobe/security_ptrace_access_check` |
 //!
-//! `handle_ptrace_access_exit` is a return probe on the same function, and
-//! `handle_bpf_request_exit` one on the `bpf` system call.
+//! `handle_bpf_request_exit` is a return probe on the `bpf` system call.
 //!
 //! Opening a map, program or link by its ID is how a process that is not the
 //! agent gets hold of one: to rewrite a map, read its state, or detach a link.
-//! Ptrace-level access is the other route: `pidfd_getfd` copies the agent's
-//! descriptors, and `process_vm_writev` or `/proc/<pid>/mem` rewrite its
-//! memory. The entry probe notes the attempt for the thread, and the return
-//! probe sends it with what the kernel answered, so the event says whether the
-//! access was allowed.
+//! The other route is the agent's memory and descriptors; `process_access.rs`
+//! reports that, as it does for any process. The entry probe notes the attempt
+//! for the thread, and the return probe sends it with what the kernel answered,
+//! so the event says whether the access was allowed.
 //!
 //! The kernel calls `security_bpf` for every `bpf(2)` request, with its own
 //! copy of `union bpf_attr`, before it looks at the command. The functions
 //! that serve the `*_GET_FD_BY_ID` commands would be narrower, but they are
 //! `static` with one caller, and many kernels have no symbol for them. The
 //! first member of the union is the ID, so the probe reads no kernel
-//! structure. The ptrace hook compares the target's `tgid`, found through BTF.
-//! The kernel skips the LSM hook when a thread group inspects itself, and so
-//! do these probes.
+//! structure.
 
 use core::ptr::read_volatile;
 
@@ -39,8 +34,7 @@ use aya_ebpf::{
 };
 
 use crate::agent_access_abi::{
-    object_key, object_kind, AgentAccessConfig, AgentAccessEvent, ACCESS_PTRACE,
-    AGENT_OBJECT_CAPACITY, PTRACE_MODE_ATTACH,
+    object_key, object_kind, AgentAccessConfig, AgentAccessEvent, AGENT_OBJECT_CAPACITY,
 };
 use crate::process::{current_process_start_time, PROCESS_RING};
 use crate::telemetry::{record_ring_full, PROCESS_FAMILY};
@@ -68,9 +62,8 @@ struct PendingAccess {
     _pad: u32,
 }
 
-/// Attempts in progress, by thread. A thread is in at most one of the hooked
-/// functions at a time; LRU so an entry whose return probe was missed is
-/// evicted rather than kept.
+/// Attempts in progress, by thread; LRU so an entry whose return probe was
+/// missed is evicted rather than kept.
 #[map]
 static AGENT_ACCESS_PENDING: LruHashMap<u64, PendingAccess> = LruHashMap::with_max_entries(1024, 0);
 
@@ -91,25 +84,15 @@ pub fn handle_bpf_request(ctx: ProbeContext) -> u32 {
     unsafe { try_bpf_request(&ctx) }.unwrap_or(0)
 }
 
-#[kprobe]
-pub fn handle_ptrace_access(ctx: ProbeContext) -> u32 {
-    unsafe { try_ptrace_access(&ctx) }.unwrap_or(0)
-}
-
 #[kretprobe]
 pub fn handle_bpf_request_exit(ctx: RetProbeContext) -> u32 {
-    unsafe { try_answered(&ctx) }.unwrap_or(0)
-}
-
-#[kretprobe]
-pub fn handle_ptrace_access_exit(ctx: RetProbeContext) -> u32 {
     unsafe { try_answered(&ctx) }.unwrap_or(0)
 }
 
 /// The agent's thread group, or `None` when the probes are off or the caller
 /// is the agent itself.
 #[inline(always)]
-fn other_than_agent() -> Option<(u32, u32, u32)> {
+pub fn other_than_agent() -> Option<(u32, u32, u32)> {
     let agent = unsafe { read_volatile(&AGENT_ACCESS_CONFIG.agent_tgid) };
     let pid_tgid = bpf_get_current_pid_tgid();
     let tgid = (pid_tgid >> 32) as u32;
@@ -117,6 +100,17 @@ fn other_than_agent() -> Option<(u32, u32, u32)> {
         return None;
     }
     Some((agent, tgid, pid_tgid as u32))
+}
+
+/// The thread group of a `task_struct`, or `None` without its offset.
+#[inline(always)]
+pub unsafe fn thread_group(task: u64) -> Option<u32> {
+    let offset = read_volatile(&AGENT_ACCESS_CONFIG.task_tgid);
+    if offset == 0 || task == 0 {
+        return None;
+    }
+    let tgid = bpf_probe_read_kernel((task + (offset & 0xffff) as u64) as *const i32).ok()?;
+    Some(tgid as u32)
 }
 
 #[inline(always)]
@@ -131,34 +125,10 @@ unsafe fn try_bpf_request(ctx: &ProbeContext) -> Option<u32> {
     let id = bpf_probe_read_kernel(attr as *const u32).ok()?;
     AGENT_OBJECT_IDS.get(&object_key(kind, id))?;
     let flags = bpf_probe_read_kernel((attr + OPEN_FLAGS_OFFSET) as *const u32).unwrap_or(0);
-    remember(kind, id, flags)
-}
-
-#[inline(always)]
-unsafe fn try_ptrace_access(ctx: &ProbeContext) -> Option<u32> {
-    let (agent, _, _) = other_than_agent()?;
-    let mode: u32 = ctx.arg(1)?;
-    if mode & PTRACE_MODE_ATTACH == 0 {
-        return None;
-    }
-    let offset = read_volatile(&AGENT_ACCESS_CONFIG.task_tgid);
-    let child: u64 = ctx.arg(0)?;
-    if offset == 0 || child == 0 {
-        return None;
-    }
-    let target = bpf_probe_read_kernel((child + (offset & 0xffff) as u64) as *const i32).ok()?;
-    if target as u32 != agent {
-        return None;
-    }
-    remember(ACCESS_PTRACE, agent, mode)
-}
-
-#[inline(always)]
-unsafe fn remember(kind: u32, target_id: u32, mode: u32) -> Option<u32> {
     let pending = PendingAccess {
         kind,
-        target_id,
-        mode,
+        target_id: id,
+        mode: flags,
         _pad: 0,
     };
     AGENT_ACCESS_PENDING
@@ -173,8 +143,7 @@ unsafe fn try_answered(ctx: &RetProbeContext) -> Option<u32> {
     let pid_tgid = bpf_get_current_pid_tgid();
     let pending = *AGENT_ACCESS_PENDING.get(&pid_tgid)?;
     let _ = AGENT_ACCESS_PENDING.remove(&pid_tgid);
-    // The LSM hook returns `int`, with the upper half of the register not
-    // defined; the system call's `long` holds a descriptor or an errno.
+    // A descriptor, or an errno.
     let ret = ctx.ret::<u64>() as i32;
     submit(
         pending.kind,

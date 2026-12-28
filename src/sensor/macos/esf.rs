@@ -891,6 +891,8 @@ fn file_event(raw: RawFile) -> Option<RawEvent> {
         process_start_key: raw.process_start_key,
         parent_process_start_key: None,
         payload: RawPayload::File(FileEventFields {
+            link_type: None,
+            link_target: None,
             source_filename: raw.source,
             target_filename: Some(raw.target),
             process_id: Some(raw.pid.to_string()),

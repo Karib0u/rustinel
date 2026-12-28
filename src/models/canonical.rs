@@ -121,6 +121,7 @@ fn action_from_view(event: &NormalizedEvent) -> SensorAction {
         EventCategory::Wmi | EventCategory::Service | EventCategory::Task => SensorAction::Register,
         EventCategory::Security
         | EventCategory::ProcessAccess
+        | EventCategory::ProcessTampering
         | EventCategory::Defender
         | EventCategory::Application
         | EventCategory::AuthLog => SensorAction::Access,

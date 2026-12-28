@@ -159,7 +159,10 @@ impl DeferredRules {
     /// The fields deferred-pass rules could select on for this event, or empty
     /// when none of them routes to its logsource.
     pub(crate) fn needs_for(&self, event: &NormalizedEvent) -> ArtifactFieldNeeds {
-        if self.is_empty() {
+        // A Linux module file is never resolved, see `ArtifactTarget::select_event`.
+        let unresolved =
+            event.platform == Platform::Linux && matches!(event.fields, EventFields::ImageLoad(_));
+        if self.is_empty() || unresolved {
             return ArtifactFieldNeeds::default();
         }
         let routes = Engine::concrete_logsource_routes_for_event(event);

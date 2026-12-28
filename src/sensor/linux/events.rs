@@ -11,8 +11,9 @@ pub use rustinel_ebpf_common::events::{
     CONNECT_RESULT_ERESTARTSYS, CONNECT_RESULT_ERESTART_RESTARTBLOCK, CONNECT_RESULT_OK,
     DNS_EVENT_QUERY, DNS_EVENT_RESPONSE, DNS_FLAG_TCP, DNS_FLAG_TRUNCATED, DNS_PAYLOAD_CAPACITY,
     EXEC_FILE_MEASURED, EXEC_FILE_MEMFD, EXEC_FILE_SGID, EXEC_FILE_SUID, EXEC_FILE_UNLINKED,
-    EXEC_PATH_CAPACITY, FILE_FLAG_AUX_PATH_TRUNCATED, FILE_FLAG_PATH_RESOLVED,
-    FILE_FLAG_PATH_TRUNCATED, FILE_FLAG_ROOT_CAPTURED, FILE_PATH_LEN, PROCESS_IMAGE_CAPACITY,
+    EXEC_PATH_CAPACITY, FILE_FLAG_AUX_PATH_RESOLVED, FILE_FLAG_AUX_PATH_TRUNCATED,
+    FILE_FLAG_PATH_RESOLVED, FILE_FLAG_PATH_TRUNCATED, FILE_FLAG_ROOT_CAPTURED,
+    FILE_FLAG_SYMLINK_SOURCE, FILE_FLAG_UNNAMED_SOURCE, FILE_PATH_LEN, PROCESS_IMAGE_CAPACITY,
 };
 pub use rustinel_ebpf_common::events::{EXEC_SYSCALL_EXECVE, EXEC_SYSCALL_EXECVEAT};
 pub use rustinel_ebpf_common::task_identity_abi;
@@ -479,6 +480,8 @@ pub mod mapping {
                 resolve_at_path(index, event.pid, event.aux_dfd, event.aux_dfd_token, &value)
             });
 
+        let link = super::super::paths::link_details(event, index, &target_filename);
+
         Some(RawEvent {
             process_name: Some(bytes_to_string(&event.comm)).filter(|name| !name.is_empty()),
             provenance: {
@@ -488,6 +491,9 @@ pub mod mapping {
                 }
                 if source_filename.is_some() && !bytes_to_string(&event.aux_path).starts_with('/') {
                     provenance.mark_derived("SourceFilename");
+                }
+                if link.derived {
+                    provenance.mark_derived("LinkTarget");
                 }
                 provenance
             },
@@ -504,6 +510,8 @@ pub mod mapping {
                 path_truncated: truncation_marker(event.flags, source_filename.is_some())
                     .map(str::to_string),
                 source_filename,
+                link_type: link.kind.map(str::to_string),
+                link_target: link.target,
                 target_filename: Some(target_filename),
                 process_id: Some(event.pid.to_string()),
                 // `comm` is a short process name, not an executable path.

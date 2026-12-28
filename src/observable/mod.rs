@@ -155,6 +155,7 @@ pub fn extract(event: &NormalizedEvent) -> Observables<'_> {
             push_ip(&mut out, f.get("SourceIp"));
         }
         EventFields::RemoteThread(_)
+        | EventFields::ProcessTampering(_)
         | EventFields::PowerShellModule(_)
         | EventFields::TaskCreation(_)
         | EventFields::SecurityAudit(_)
@@ -360,6 +361,8 @@ mod tests {
             Platform::Linux,
             EventCategory::File,
             EventFields::FileEvent(FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: Some("/tmp/staged".into()),
                 target_filename: Some("/usr/local/bin/tool".into()),
                 process_id: None,

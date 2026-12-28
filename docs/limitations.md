@@ -105,7 +105,7 @@ Fields each platform never fills are listed in [Field availability](field-availa
 
 - **Kernel 5.8 or later.**
   Many restricted containers cannot load eBPF.
-- **No telemetry** for library loads, kernel module loads, ptrace, or file timestamp changes (`file_change`).
+- **No telemetry** for library loads or file timestamp changes (`file_change`).
   Sensitive file reads are planned, see [Platform coverage](coverage.md#telemetry-that-is-missing).
 
 ### Processes and artifacts
@@ -128,6 +128,33 @@ Fields each platform never fills are listed in [Field availability](field-availa
 
 ### Files and kernel hooks
 
+- **Kernel module loads are reported when the module's code is about to run.**
+  A load the kernel refuses, such as one with a rejected signature, produces no event, and a module whose own init function then fails is still reported.
+  Unloads and modules loaded before Rustinel started are not reported.
+- **A module loaded from memory has no path.**
+  `init_module` passes the module as bytes, so `ImageLoaded` is absent and `ModuleSource` is `memory`; match `ModuleName`.
+  This is not suspicious by itself: `modprobe` also loads compressed modules this way when it has to decompress them itself.
+  A module loaded from a memfd has `ModuleSource` `memfd` and the memfd's name, such as `memfd:x`, in `ImageLoaded`.
+- **`ImageLoaded` is the path in the loader's mount namespace**, and the module file is not hashed or scanned at load.
+- **Process access is normal for debuggers.**
+  `gdb`, `strace`, crash handlers and profilers do what an injector does, so rules need to exclude them by `SourceImage`.
+  Repeats of the same access are reported once a minute, because `strace` reads its target's memory on nearly every system call.
+- **Some process access is not reported.**
+  Opening `/proc/<pid>/mem` without the file permission fails before the access check and leaves no event.
+  On a kernel without a symbol for `__ptrace_may_access`, refused `ptrace` attaches leave none either, and `doctor` reports `process_access` as degraded.
+  Read-level access, such as `/proc/<pid>/maps`, is not reported either.
+  What a tracer does after it attached, such as writing registers, is not reported separately.
+  The agent's own accesses are left out.
+  Access to the agent is reported like any other, and also raises an `agent::tamper::ptrace_access` alert.
+  Without BTF there are no process access events.
+- **Process tampering is normal for programs that compile code.**
+  The event says that memory became executable, not what is in it, so an attack inside a browser looks like the browser's own work.
+  It is sent before the kernel decides, so a request that SELinux then refuses is reported as well.
+- **Some executable memory is not reported.**
+  This is the case when memory that is already executable becomes writable too, for a stack that the program file asks to be executable, and for the program file itself, which the kernel maps when it starts it.
+  A program that runs from a memfd is in `process_creation`, with `ExecMemfd`.
+  Memory that was executable before Rustinel started, and the agent's own, is not reported either.
+  Without BTF there are no process tampering events.
 - **Silent: `io_uring` file operations have no file event.**
   File-based Sigma rules, file IOC path matching, and written-file YARA scanning miss them.
   When the submission tracepoint is available, eBPF telemetry counts submissions by process (all opcodes, no path or result); socket hooks still capture `io_uring` network connections.
@@ -141,6 +168,18 @@ Fields each platform never fills are listed in [Field availability](field-availa
   Without it, file events keep syscall paths and success checks, but inode and device identity are unavailable and `doctor` reports `file_identity` unavailable.
 - **File events whose path cannot be rebuilt are dropped** and counted as `unresolved_file_events`.
   `..` is collapsed as text without following symlinks.
+- **A new link is a file creation**, so `file_event` rules match it.
+  `systemctl enable` creates links in the folders that systemd persistence rules watch; use `LinkType` and `LinkTarget` to tell them apart.
+  Hard links report the real path of both names, and symbolic links the real path of the link; the target of a symbolic link is the text stored in it, made absolute.
+  Without BTF or `CONFIG_SECURITY_PATH`, or when a path is too deep or long to resolve in the kernel, the names given to the system call are used instead.
+  `LinkTarget` is absent when the target is longer than 511 bytes, cannot be resolved, or would only name an open file through `/proc`.
+  Links are not scanned again, because their content is not new.
+- **Renaming a symbolic link reports `LinkType`, and `LinkTarget` if Rustinel saw the link being made.**
+  `ln -sf` over an existing file does this: it makes the link under a temporary name, then renames it.
+  The last 4,096 links are remembered; a restart forgets them.
+  Without BTF, a renamed link has neither field.
+- **Giving a name to an unnamed `O_TMPFILE` file is a file creation without link fields**, and the file is scanned.
+  Without BTF or `CONFIG_SECURITY_PATH` it cannot be told from a hard link, so it is reported as one and not scanned.
 - **Silent: stale directory descriptors.**
   Paths relative to a directory descriptor opened before Rustinel started, duplicated, inherited, or opened without `O_DIRECTORY` are resolved via `/proc` shortly after; if the descriptor was reused by then, the path can be wrong.
 

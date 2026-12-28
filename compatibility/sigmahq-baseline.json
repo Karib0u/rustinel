@@ -60,12 +60,12 @@
         },
         "loaded": {
           "active_collector": 2782,
-          "inactive_collector": 0
+          "inactive_collector": 1
         },
         "skipped": {
           "deferred_logsource": 0,
           "product_mismatch": 739,
-          "unknown_logsource": 272
+          "unknown_logsource": 271
         },
         "unsupported": {
           "unresolved_reference": 0

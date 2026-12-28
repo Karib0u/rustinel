@@ -1657,7 +1657,7 @@ fn potential_fidelity(platform: Platform, logsource: &LogSourceKey, field: &str)
     if category != "process_creation" && matches!(field, "Image" | "User") {
         values.insert(Fidelity::Derived);
     }
-    if platform == Platform::Windows
+    if matches!(platform, Platform::Windows | Platform::Linux)
         && category == "process_access"
         && matches!(
             field,
@@ -1697,7 +1697,7 @@ fn potential_fidelity(platform: Platform, logsource: &LogSourceKey, field: &str)
     if matches!(
         category,
         "file_event" | "file_create" | "file_delete" | "file_rename"
-    ) && matches!(field, "TargetFilename" | "SourceFilename")
+    ) && matches!(field, "TargetFilename" | "SourceFilename" | "LinkTarget")
     {
         values.insert(Fidelity::Derived);
     }

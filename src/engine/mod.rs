@@ -680,7 +680,7 @@ mod tests {
 
     #[test]
     fn unsupported_category_is_classified_as_unknown() {
-        let source = logsource(Some("windows"), None, Some("process_tampering"));
+        let source = logsource(Some("windows"), None, Some("pipe_created"));
 
         assert_eq!(
             windows_engine().classify_logsource(&source).status,
@@ -940,6 +940,8 @@ detection:
             event_id_string: row.event_id.to_string(),
             opcode: row.action_code,
             fields: EventFields::FileEvent(crate::models::FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: source.map(ToString::to_string),
                 target_filename: Some(target.to_string()),
                 process_id: Some("4242".to_string()),
@@ -1388,6 +1390,8 @@ detection:
             event_id_string: "71".to_string(),
             opcode: 71,
             fields: EventFields::FileEvent(crate::models::FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: Some("/tmp/old.txt".to_string()),
                 target_filename: Some("/tmp/new.txt".to_string()),
                 process_id: Some("101".to_string()),
