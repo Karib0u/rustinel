@@ -334,6 +334,8 @@ mod tests {
     #[test]
     fn payload_round_trips_through_event_fields() {
         let payload = RawPayload::File(FileEventFields {
+            link_type: None,
+            link_target: None,
             source_filename: None,
             target_filename: Some("/tmp/example".to_string()),
             process_id: Some("77".to_string()),

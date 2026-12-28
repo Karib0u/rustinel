@@ -455,6 +455,8 @@ pub fn file_event(
         }),
         parent_process_start_key: None,
         payload: RawPayload::File(FileEventFields {
+            link_type: None,
+            link_target: None,
             source_filename: source_filename.map(ToString::to_string),
             target_filename: target_filename.map(ToString::to_string),
             process_id: Some(TEST_PID.to_string()),

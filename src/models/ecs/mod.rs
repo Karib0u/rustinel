@@ -205,9 +205,9 @@ impl EcsAlert {
         }
         let description = if access.kind == "ptrace_access" {
             format!(
-                "{who} asked for ptrace access to the agent ({}): it can read and \
-                 write the agent's memory and copy its eBPF descriptors",
-                access.ptrace_modes.join(", ")
+                "{who} asked for access to the agent's process ({}), which lets a \
+                 process read and write the agent's memory or copy its eBPF descriptors",
+                access.operations.join(", ")
             )
         } else {
             let mut targets = access.targets.join(", ");
@@ -434,6 +434,8 @@ impl From<&Alert> for EcsAlert {
             network_protocol: None,
             network_direction: None,
             file_path: None,
+            file_target_path: None,
+            edr_file_link_type: None,
             file_name: None,
             file_extension: None,
             file_created: None,
@@ -487,6 +489,7 @@ impl From<&Alert> for EcsAlert {
             edr_wmi_namespace: None,
             edr_wmi_event_type: None,
             edr_process_target_image: None,
+            edr_kernel_module: None,
             edr_process_access: None,
             edr_security: None,
             edr_auth_log: None,
@@ -598,6 +601,8 @@ impl From<&Alert> for EcsAlert {
                 ecs.file_created = f.creation_utc_time.clone();
                 ecs.edr_file_previous_created = f.previous_creation_utc_time.clone();
                 ecs.edr_file_path_truncated = f.path_truncated.clone();
+                ecs.file_target_path = f.link_target.clone();
+                ecs.edr_file_link_type = f.link_type.clone();
                 ecs.process_executable = f.image.clone();
                 ecs.process_pid = parse_u64(&f.process_id);
                 apply_user_fields(&mut ecs, f.user.as_deref());
@@ -670,6 +675,11 @@ impl From<&Alert> for EcsAlert {
                 ecs.dll_pe_imphash = f.imphash.clone().or(digests.imphash);
                 ecs.process_executable = f.image.clone();
                 ecs.process_pid = parse_u64(&f.process_id);
+                if let Some(module) = &f.kernel_module {
+                    ecs.container_id = module.container.container_id.clone();
+                    ecs.container_runtime = module.container.container_runtime.clone();
+                    ecs.edr_kernel_module = Some(module.clone());
+                }
                 apply_user_fields(&mut ecs, f.user.as_deref());
             }
             EventFields::PowerShellScript(f) => {
@@ -1537,6 +1547,8 @@ mod tests {
                 event_id_string: "11".to_string(),
                 opcode: 64,
                 fields: EventFields::FileEvent(FileEventFields {
+                    link_type: None,
+                    link_target: None,
                     source_filename: None,
                     target_filename: Some(r"C:\Users\alice\evil.ps1".to_string()),
                     process_id: Some("777".to_string()),

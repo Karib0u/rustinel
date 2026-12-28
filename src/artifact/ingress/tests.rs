@@ -589,6 +589,30 @@ fn blocked_written_file_slots_do_not_delay_process_or_loaded_images() {
 }
 
 #[test]
+fn a_link_is_neither_scanned_nor_counted_as_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut runtime = runtime_with_consumers(temp.path(), b"evil!!");
+    runtime.written_files = Some(written_file_scan_selector());
+    let harness = Harness::start(
+        router_with(Seen::default()),
+        runtime,
+        Arc::new(|_| panic!("link was opened")),
+        1,
+    );
+    let mut link =
+        file_event(Path::new("/tmp/payload"), FILE_CREATE_OPCODE, None).into_normalized();
+    if let EventFields::FileEvent(fields) = &mut link.fields {
+        fields.link_type = Some("symbolic".into());
+    }
+    harness
+        .ingress
+        .handle_event(&CanonicalEvent::from_normalized(link));
+    let state = harness.finish();
+    assert_eq!(state.snapshot().written_file_rejected, 0);
+    assert_eq!(state.snapshot().resolved, 0);
+}
+
+#[test]
 fn unusable_written_paths_are_rejected_before_queueing_and_counted() {
     let temp = tempfile::tempdir().unwrap();
     let mut runtime = runtime_with_consumers(temp.path(), b"evil!!");

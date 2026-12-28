@@ -684,6 +684,8 @@ impl NormalizedEvent {
             },
             EventFields::FileEvent(f) => match key {
                 Field::SourceFilename => f.source_filename.as_deref().map(Value::String),
+                Field::LinkType => f.link_type.as_deref().map(Value::String),
+                Field::LinkTarget => f.link_target.as_deref().map(Value::String),
                 Field::TargetFilename => f.target_filename.as_deref().map(Value::String),
                 Field::ProcessImage => f.image.as_deref().map(Value::String),
                 Field::ProcessId => f.process_id.as_deref().map(Value::String),
@@ -790,6 +792,23 @@ impl NormalizedEvent {
                 Field::SignatureStatus => f.signature_status.as_deref().map(Value::String),
                 Field::ProcessId => f.process_id.as_deref().map(Value::String),
                 Field::User => f.user.as_deref().map(Value::String),
+                Field::ModuleName
+                | Field::ModuleSource
+                | Field::ModuleTaints
+                | Field::CgroupPath
+                | Field::ContainerId
+                | Field::ContainerRuntime => {
+                    let module = f.kernel_module.as_deref()?;
+                    match key {
+                        Field::ModuleName => Some(module.name.as_str()),
+                        Field::ModuleSource => module.source.as_deref(),
+                        Field::ModuleTaints => module.taints.as_deref(),
+                        Field::CgroupPath => module.container.cgroup_path.as_deref(),
+                        Field::ContainerId => module.container.container_id.as_deref(),
+                        _ => module.container.container_runtime.as_deref(),
+                    }
+                    .map(Value::String)
+                }
                 _ => None,
             },
             EventFields::PowerShellScript(f) => match key {
@@ -949,6 +968,8 @@ mod round_trip_tests {
             event_id_string: "11".to_string(),
             opcode: 64,
             fields: EventFields::FileEvent(FileEventFields {
+                link_type: None,
+                link_target: None,
                 source_filename: None,
                 target_filename: Some(r"C:\Temp\rustinel.txt".to_string()),
                 process_id: Some("6120".to_string()),

@@ -103,11 +103,10 @@ Stable reason codes in schema version 1 are:
 | `file_event`, `file_create`, `file_delete`, `file_rename` | ✓ | ✓ | ✓ |
 | `file_change` | ✓ | | |
 | `registry_event`, `registry_*` | ✓ | | |
-| `image_load` | ✓ | | |
-| `create_remote_thread` | ✓ | | |
-| `driver_load` | ✓ | | |
-| `ps_script` | ✓ | | |
-| `ps_module` | ✓ | | |
+| `image_load`, `create_remote_thread` | ✓ | | |
+| `process_access` (Windows: opt-in) | ✓ | ✓ | |
+| `driver_load` (Linux: kernel modules) | ✓ | ✓ | |
+| `ps_script`, `ps_module` | ✓ | | |
 | `ps_classic_start` (also `service: powershell-classic`) | ✓ | | |
 | `wmi_event` | ✓ | | |
 | `service: wmi` | ✓ | | |
@@ -183,8 +182,9 @@ Rustinel maps those names to canonical event accessors after collection, so sens
 | Image load, Windows only | `ImageLoaded`, `Image`, `ProcessId`, `OriginalFileName`, `Product`, `Description`, `Company`, `FileVersion`, `Hashes`, `Imphash`, `Signed`, `Signature`, `SignatureStatus` |
 | Process, Linux only | `ExecPath`, `ParentExecPath`, `ExecMemfd`, `ExecUnlinked`, `ExecSuid`, `ExecSgid`, `ImageSource`, `ImageTruncated`, `CgroupId`, `CgroupPath`, `ContainerId`, `ContainerRuntime` |
 | Process, macOS only | `PreExecImage`, `Script`, `Signed`, `SignatureStatus`, `SigningId`, `TeamId`, `CdHash`, `CodeSigningFlags`, `IsPlatformBinary` |
+| Process access | `SourceImage`, `SourceProcessId`, `SourceUser`, `TargetImage`, `TargetProcessId`, `TargetUser`, `DesiredAccess`, `AccessOutcome`, `ReturnCode`, see [Process access](field-availability.md#process-access) |
 | Network | `DestinationIp`, `DestinationPort`, `DestinationHostname`, `SourceIp`, `SourcePort`, `Protocol`, `Initiated` |
-| File | `TargetFilename`, `SourceFilename` (rename), `Image`, `ProcessId`, `User`, `PathTruncated` |
+| File | `TargetFilename`, `SourceFilename` (rename), `LinkType` and `LinkTarget` (Linux links), `Image`, `ProcessId`, `User`, `PathTruncated` |
 | DNS | `QueryName`, `QueryResults`, `RecordType`, or the aliases `query`, `answer`, `record_type` |
 | DNS, derived | `QueryRegisteredDomain`, `QueryLabelCount`, `QueryLongestLabel`, `QueryNameLength` |
 | Service (7045) | `ServiceName`, `ImagePath` (also `ServiceFileName`), `ServiceType`, `StartType`, `AccountName`, `Provider_Name` |

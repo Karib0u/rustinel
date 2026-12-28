@@ -226,6 +226,15 @@ pub struct ProcessAccessFields {
     pub return_code: Option<String>,
     #[serde(default)]
     pub access_outcome: ProcessAccessOutcome,
+    /// Where in the target the caller asked to read or write, for the first
+    /// `process_vm_*` call of a kind on Linux. Alert context, not Sigma fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_address: Option<String>,
+    /// Bytes requested in all regions; absent when that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -379,6 +388,18 @@ pub struct FileObjectIdentity {
 pub struct FileEventFields {
     #[serde(rename = "SourceFilename", skip_serializing_if = "Option::is_none")]
     pub source_filename: Option<String>,
+
+    /// `hard` or `symbolic` when the created file is a link (Linux).
+    #[serde(rename = "LinkType", default, skip_serializing_if = "Option::is_none")]
+    pub link_type: Option<String>,
+
+    /// Absolute path the link leads to.
+    #[serde(
+        rename = "LinkTarget",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub link_target: Option<String>,
 
     #[serde(rename = "TargetFilename", skip_serializing_if = "Option::is_none")]
     pub target_filename: Option<String>,
@@ -626,6 +647,29 @@ pub struct ImageLoadFields {
 
     #[serde(rename = "User", skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+
+    /// Set for a Linux kernel module only.
+    #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+    pub kernel_module: Option<Box<KernelModuleFields>>,
+}
+
+/// What a Linux kernel module load carries beyond the shared image-load fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelModuleFields {
+    #[serde(rename = "ModuleName")]
+    pub name: String,
+    /// `file` or `memfd` for `finit_module(2)`, `memory` for `init_module(2)`.
+    #[serde(rename = "ModuleSource", skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The taint letters this module sets, as in `/proc/modules`: `OE` is an
+    /// out-of-tree module without a valid signature. Absent when it sets none.
+    #[serde(rename = "ModuleTaints", skip_serializing_if = "Option::is_none")]
+    pub taints: Option<String>,
+    #[serde(flatten)]
+    pub container: LinuxContainerContext,
+    /// Cgroup of the loading process, resolved into `container`.
+    #[serde(skip)]
+    pub cgroup_id: Option<u64>,
 }
 
 /// PowerShell script event fields (Sigma: ps_script)

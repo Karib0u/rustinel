@@ -39,6 +39,25 @@ It counts missing images and invalid targets for records that reach normalizatio
 The per-category ingress counters report accepted records and queue drops.
 ETW reports kernel-buffer loss for the shared session and cannot attribute it to individual providers.
 
+### Linux process access
+
+The Linux collector routes attach-level access checks to Sigma `product: linux`, `category: process_access`, with `EventID` `10`.
+
+| Field | Meaning |
+| --- | --- |
+| `DesiredAccess` | The operation: `ptrace_attach`, `ptrace_seize`, `process_vm_readv`, `process_vm_writev`, `pidfd_getfd`, `ptrace_traceme`, or `proc_mem_read` and `proc_mem_write` for opening `/proc/<pid>/mem`. |
+| `AccessOutcome`, `ReturnCode` | The kernel's answer: `success` and `0`, or `failure` and the error number, such as `1` for `EPERM`. |
+| `SourceUser` | The effective user at the time of the access. |
+
+Alerts for `process_vm_readv` and `process_vm_writev` also carry `TargetAddress`, `RequestedBytes` and `RegionCount` under `edr.process.access`.
+They describe what the first call of each minute asked for, not what was copied, and Sigma rules cannot select on them.
+`RequestedBytes` is absent when a call names more than eight regions.
+
+For `ptrace_traceme` the target made the call: it offered itself to its parent, which is the source.
+A loader can rewrite its own child this way without ever attaching to it.
+The same source, target, operation and result are reported once a minute.
+See [Limitations](limitations.md) for what is not reported.
+
 ## Linux socket actions
 
 Linux eBPF reports three additional actions under `product: linux`, `category: network_connection` (Event ID 3).
@@ -86,6 +105,11 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `auth_log` | `5, 6, 7, 8` | `sudo` | `SourceIp` | the line names no remote address |
 | `sysmon` | linux | `auth_log` | `6` | `sudo` | `TargetUserId` | pam_unix names only the user when a session closes |
 | `sysmon` | linux | `auth_log` | `0` | `sudo` | `TargetUserName` | no parser claimed the line; match its text through `Message` |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Hashes` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Imphash` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Signature` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `SignatureStatus` | the module file is not opened after the load, so nothing is computed from it |
+| `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Signed` | the module file is not opened after the load, so nothing is computed from it |
 | `sysmon` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `CreationUtcTime` | the eBPF file probes do not read file timestamps |
 | `sysmon` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `PreviousCreationUtcTime` | the eBPF file probes do not read file timestamps |
 | `sysmon` | linux | `network_connection` | `3 / listen` | `inet_listen fexit with runtime BTF` | `DestinationHostname` | this socket operation has no remote endpoint |
@@ -100,6 +124,8 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `network_connection` | `3 / rawsocket` | `socket syscall tracepoints` | `SourcePort` | socket creation does not bind the local endpoint |
 | `sysmon` | linux | `network_connection` | `3 / udpsend` | `udp_sendmsg or udpv6_sendmsg fexit with runtime BTF` | `SourceIp` | the UDP hook captures the remote tuple |
 | `sysmon` | linux | `network_connection` | `3 / udpsend` | `udp_sendmsg or udpv6_sendmsg fexit with runtime BTF` | `SourcePort` | the UDP hook captures the remote tuple |
+| `sysmon` | linux | `process_access` | `10 / access` | `__ptrace_may_access and security_ptrace_access_check in attach mode, and security_ptrace_traceme` | `CallTrace` | the hook does not collect a call stack |
+| `sysmon` | linux | `process_access` | `10 / access` | `__ptrace_may_access and security_ptrace_access_check in attach mode, and security_ptrace_traceme` | `GrantedAccess` | Linux has no access mask; `DesiredAccess` names the operation |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `Company` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `Description` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `FileVersion` | PE version resources are Windows-only |
