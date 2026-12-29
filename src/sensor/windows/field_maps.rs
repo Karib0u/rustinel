@@ -105,7 +105,7 @@ static NETWORK_CONNECTION_MAP: LazyLock<FieldMapping> = LazyLock::new(|| {
         ("SourceIp", "saddr"),
         ("DestinationPort", "dport"),
         ("SourcePort", "sport"),
-        ("ProcessId", "ProcessID"),
+        ("ProcessId", "PID"),
         ("Image", "ImageName"),
         ("User", "UserName"),
         ("DestinationHostname", "DestinationHostname"),
