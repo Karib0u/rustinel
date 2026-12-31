@@ -2145,12 +2145,12 @@ const LINUX_FILE: &[FieldContract] = &[
     ),
     conditional(
         "LinkType",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "the created file is a link (`hard` or `symbolic`), or the renamed file is a symbolic link",
     ),
     conditional(
         "LinkTarget",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "the created file is a link whose path is complete and could be resolved, or the renamed file is a symbolic link Rustinel saw being created",
     ),
     conditional(
@@ -2180,88 +2180,88 @@ const LINUX_MODULE_SOURCE: &str =
 const MODULE_NOT_RESOLVED: &str =
     "the module file is not opened after the load, so nothing is computed from it";
 const LINUX_DRIVER_LOAD: &[FieldContract] = &[
-    always("ModuleName", Some(UNRELEASED)),
-    always("ProcessId", Some(UNRELEASED)),
+    always("ModuleName", Some("1.14.0")),
+    always("ProcessId", Some("1.14.0")),
     conditional(
         "ImageLoaded",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "the module was loaded from a file (`finit_module`) and runtime BTF resolved its complete path in the loader's mount namespace",
     ),
     conditional(
         "ModuleSource",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "`memory` for `init_module`, which names no file; `memfd` for a memfd, with its name in `ImageLoaded`; `file` when `ImageLoaded` is a path",
     ),
     conditional(
         "ModuleTaints",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "the module sets a kernel taint flag; the letters are those of `/proc/modules`, such as `OE` for an out-of-tree module without a valid signature",
     ),
     conditional(
         "Image",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "the process identity is still present in the process cache",
     ),
     conditional(
         "User",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "runtime BTF resolves effective credentials and the kernel read succeeds",
     ),
     conditional(
         "CgroupPath",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "the host mounts cgroup2 and the cgroup still exists when the event is enriched",
     ),
     conditional(
         "ContainerId",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "the cgroup path names a recognized container layout",
     ),
     conditional(
         "ContainerRuntime",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "ContainerId is present and its cgroup layout names the runtime",
     ),
-    never("Hashes", Some(UNRELEASED), MODULE_NOT_RESOLVED),
-    never("Imphash", Some(UNRELEASED), MODULE_NOT_RESOLVED),
-    never("Signed", Some(UNRELEASED), MODULE_NOT_RESOLVED),
-    never("Signature", Some(UNRELEASED), MODULE_NOT_RESOLVED),
-    never("SignatureStatus", Some(UNRELEASED), MODULE_NOT_RESOLVED),
+    never("Hashes", Some("1.14.0"), MODULE_NOT_RESOLVED),
+    never("Imphash", Some("1.14.0"), MODULE_NOT_RESOLVED),
+    never("Signed", Some("1.14.0"), MODULE_NOT_RESOLVED),
+    never("Signature", Some("1.14.0"), MODULE_NOT_RESOLVED),
+    never("SignatureStatus", Some("1.14.0"), MODULE_NOT_RESOLVED),
 ];
 
 const LINUX_ACCESS_SOURCE: &str =
     "security_ptrace_access_check in attach mode, and security_ptrace_traceme";
 const ACCESS_CACHED: &str = "the process identity is still present in the process cache";
 const LINUX_PROCESS_ACCESS: &[FieldContract] = &[
-    always("SourceProcessId", Some(UNRELEASED)),
-    always("TargetProcessId", Some(UNRELEASED)),
-    always("ReturnCode", Some(UNRELEASED)),
-    always("AccessOutcome", Some(UNRELEASED)),
+    always("SourceProcessId", Some("1.14.0")),
+    always("TargetProcessId", Some("1.14.0")),
+    always("ReturnCode", Some("1.14.0")),
+    always("AccessOutcome", Some("1.14.0")),
     conditional(
         "DesiredAccess",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "the operation has a hook of its own; a 32-bit system call on x86-64 has none",
     ),
-    conditional("SourceImage", Some(UNRELEASED), ACCESS_CACHED),
-    conditional("TargetImage", Some(UNRELEASED), ACCESS_CACHED),
+    conditional("SourceImage", Some("1.14.0"), ACCESS_CACHED),
+    conditional("TargetImage", Some("1.14.0"), ACCESS_CACHED),
     conditional(
         "SourceUser",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "runtime BTF resolves effective credentials, or the process cache has a user",
     ),
     conditional(
         "TargetUser",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "the process cache has a user for the target; it is the one the target started with",
     ),
     never(
         "GrantedAccess",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "Linux has no access mask; `DesiredAccess` names the operation",
     ),
     never(
         "CallTrace",
-        Some(UNRELEASED),
+        Some("1.14.0"),
         "the hook does not collect a call stack",
     ),
 ];
