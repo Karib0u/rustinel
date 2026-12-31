@@ -27,6 +27,7 @@ src/
 ├── stages/          ordered admission and the deferred Sigma pass, each owning its ordering rule and budget
 ├── engine/          Sigma loading, logsource routing, evaluation (RSigma)
 ├── scanner/         YARA compilation and scanning
+├── netinspect/      Capture files, TCP reassembly, and TLS, SSH, and HTTP parsing
 ├── memory/          per-platform process memory reads for YARA
 ├── ioc/             indicator loading and matching
 ├── alerts/          ECS NDJSON sink, deduplication, and webhook delivery
@@ -55,7 +56,7 @@ From the leaf up, the layers are:
 4. `state`.
 5. `sensor`.
 6. `normalizer`.
-7. Detectors, sinks, and workers: `memory`, `alerts`, `response`, `ioc`, `scanner`, and `capture`.
+7. Detectors, sinks, and workers: `memory`, `alerts`, `response`, `ioc`, `scanner`, `capture`, and `netinspect`.
 8. `engine`.
 9. `artifact`.
 10. Features built on the pipeline: `reload`, `replay`, `platform`, `service`, `rules`, `cli`, and `update`.

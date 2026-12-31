@@ -1490,17 +1490,25 @@ fn value_matches(value: &SigmaValue, invariant: &str) -> bool {
 
 /// The contracts a logsource routes to. A contract's routes name the view that
 /// evaluates it (`service: auditd` is the auditd view's), so no view is passed.
+///
+/// This answers for a live agent. A shape that only a capture file replay emits
+/// is left out when a sensor serves the same logsource, or its fields would be
+/// reported as if that sensor filled them.
 fn contracts_for_logsource(
     platform: Platform,
     logsource: &LogSourceKey,
 ) -> Vec<&'static EventFieldContract> {
-    FIELD_AVAILABILITY
+    let mut contracts: Vec<_> = FIELD_AVAILABILITY
         .iter()
         .zip(contract_routes())
         .filter(|(contract, _)| contract.platform == platform)
         .filter(|(_, routes)| routes.iter().any(|route| logsource.matches_tuple(route)))
         .map(|(contract, _)| contract)
-        .collect()
+        .collect();
+    if contracts.iter().any(|contract| contract.is_live()) {
+        contracts.retain(|contract| contract.is_live());
+    }
+    contracts
 }
 
 /// The logsource routes of each `FIELD_AVAILABILITY` row, in table order.
@@ -1571,7 +1579,7 @@ fn collector_enabled_for_contract(config: &AppConfig, contract: &EventFieldContr
             _ => {}
         }
     }
-    contract.provider != "none"
+    contract.provider != "none" && contract.is_live()
 }
 
 fn field_reports(
@@ -2658,5 +2666,32 @@ filter:
         assert_eq!(filter.kind, DocumentKind::Filter);
         assert_eq!(filter.verdict, CompatibilityVerdict::CanNeverFire);
         assert_eq!(filter.reasons[0].code, ReasonCode::UntargetedFilter);
+    }
+
+    /// A capture file shows DNS answers on every platform. The live macOS sensor
+    /// does not, and the report describes the live agent.
+    #[test]
+    fn capture_file_shapes_never_speak_for_a_live_sensor() {
+        for platform in [Platform::Windows, Platform::Linux, Platform::MacOS] {
+            let contracts = |category| {
+                contracts_for_logsource(
+                    platform,
+                    &LogSourceKey::from_parts(None, None, Some(category)),
+                )
+            };
+            for category in ["dns_query", "network_connection"] {
+                let live = contracts(category);
+                assert!(!live.is_empty(), "{platform:?} {category}");
+                assert!(live.iter().all(|contract| contract.is_live()));
+            }
+            for category in ["tls_handshake", "ssh_handshake"] {
+                let replayed = contracts(category);
+                assert_eq!(replayed.len(), 1, "{platform:?} {category}");
+                assert!(!collector_enabled_for_contract(
+                    &AppConfig::default(),
+                    replayed[0]
+                ));
+            }
+        }
     }
 }

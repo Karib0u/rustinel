@@ -724,6 +724,73 @@ impl NormalizedEvent {
                 Field::User => f.user.as_deref().map(Value::String),
                 _ => None,
             },
+            EventFields::TlsHandshake(f) => match key {
+                Field::SourceIp => f.source_ip.as_deref().map(Value::String),
+                Field::SourcePort => f.source_port.as_deref().map(Value::String),
+                Field::DestinationIp => f.destination_ip.as_deref().map(Value::String),
+                Field::DestinationPort => f.destination_port.as_deref().map(Value::String),
+                Field::ServerName => f.server_name.as_deref().map(Value::String),
+                Field::TlsVersion => f.version.as_deref().map(Value::String),
+                Field::TlsClientVersion => f.client_version.as_deref().map(Value::String),
+                Field::TlsCipher => f.cipher.as_deref().map(Value::String),
+                Field::TlsGroup => f.group.as_deref().map(Value::String),
+                Field::TlsDhBits => f.dh_bits.map(Value::U64),
+                Field::TlsPostQuantum => f.post_quantum.map(Value::Bool),
+                Field::TlsOfferedGroups => string_list(&f.offered_groups),
+                Field::TlsKeyShareGroups => string_list(&f.key_share_groups),
+                Field::TlsAlpn => string_list(&f.alpn),
+                Field::Ja3 => f.ja3.as_deref().map(Value::String),
+                Field::Ja3s => f.ja3s.as_deref().map(Value::String),
+                Field::Ja4 => f.ja4.as_deref().map(Value::String),
+                key => {
+                    let certificate = f.certificate.as_deref()?;
+                    match key {
+                        Field::TlsCertSubject => Some(Value::String(&certificate.subject)),
+                        Field::TlsCertIssuer => Some(Value::String(&certificate.issuer)),
+                        Field::TlsCertSerial => Some(Value::String(&certificate.serial)),
+                        Field::TlsCertSha256 => Some(Value::String(&certificate.sha256)),
+                        Field::TlsCertKeyAlgorithm => {
+                            Some(Value::String(&certificate.key_algorithm))
+                        }
+                        Field::TlsCertSignatureAlgorithm => {
+                            Some(Value::String(&certificate.signature_algorithm))
+                        }
+                        Field::TlsCertNotBefore => Some(Value::String(&certificate.not_before)),
+                        Field::TlsCertNotAfter => Some(Value::String(&certificate.not_after)),
+                        Field::TlsCertKeyCurve => {
+                            certificate.key_curve.as_deref().map(Value::String)
+                        }
+                        Field::TlsCertKeyBits => certificate.key_bits.map(Value::U64),
+                        Field::TlsCertExpired => Some(Value::Bool(certificate.expired)),
+                        Field::TlsCertSelfSigned => Some(Value::Bool(certificate.self_signed)),
+                        _ => None,
+                    }
+                }
+            },
+            EventFields::SshHandshake(f) => match key {
+                Field::SourceIp => f.source_ip.as_deref().map(Value::String),
+                Field::SourcePort => f.source_port.as_deref().map(Value::String),
+                Field::DestinationIp => f.destination_ip.as_deref().map(Value::String),
+                Field::DestinationPort => f.destination_port.as_deref().map(Value::String),
+                Field::SshClientSoftware => f.client_software.as_deref().map(Value::String),
+                Field::SshServerSoftware => f.server_software.as_deref().map(Value::String),
+                Field::SshClientProtocol => f.client_protocol.as_deref().map(Value::String),
+                Field::SshServerProtocol => f.server_protocol.as_deref().map(Value::String),
+                Field::SshKex => f.kex.as_deref().map(Value::String),
+                Field::SshHostKey => f.host_key.as_deref().map(Value::String),
+                Field::SshCipher => f.cipher.as_deref().map(Value::String),
+                Field::SshMac => f.mac.as_deref().map(Value::String),
+                Field::Hassh => f.hassh.as_deref().map(Value::String),
+                Field::HasshServer => f.hassh_server.as_deref().map(Value::String),
+                Field::SshDhBits => f.dh_bits.map(Value::U64),
+                Field::SshPostQuantum => f.post_quantum.map(Value::Bool),
+                Field::SshClientKexAlgorithms => string_list(&f.client_kex_algorithms),
+                Field::SshServerKexAlgorithms => string_list(&f.server_kex_algorithms),
+                Field::SshServerHostKeyAlgorithms => string_list(&f.server_host_key_algorithms),
+                Field::SshServerCiphers => string_list(&f.server_ciphers),
+                Field::SshServerMacs => string_list(&f.server_macs),
+                _ => None,
+            },
             EventFields::DnsQuery(f) => match key {
                 Field::User => f.user.as_deref().map(Value::String),
                 Field::DnsQueryName => f.query_name.as_deref().map(Value::String),
@@ -886,6 +953,11 @@ impl NormalizedEvent {
     }
 }
 
+/// A list field, absent when it is empty.
+fn string_list(values: &[String]) -> Option<CanonicalValue<'_>> {
+    (!values.is_empty()).then_some(CanonicalValue::StringList(values))
+}
+
 /// Event categories matching ETW providers
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventCategory {
@@ -912,11 +984,19 @@ pub enum EventCategory {
     ///
     /// [`AuthLogFields`]: super::AuthLogFields
     AuthLog,
+    /// One TLS handshake. Carries [`TlsHandshakeFields`].
+    ///
+    /// [`TlsHandshakeFields`]: super::TlsHandshakeFields
+    TlsHandshake,
+    /// One SSH handshake. Carries [`SshHandshakeFields`].
+    ///
+    /// [`SshHandshakeFields`]: super::SshHandshakeFields
+    SshHandshake,
 }
 
 impl EventCategory {
     /// Every category, for tables that must cover each one.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::Process,
         Self::Network,
         Self::File,
@@ -936,6 +1016,8 @@ impl EventCategory {
         Self::Application,
         Self::AuthLog,
         Self::ProcessAccess,
+        Self::TlsHandshake,
+        Self::SshHandshake,
     ];
 }
 

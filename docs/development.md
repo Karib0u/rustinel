@@ -275,6 +275,24 @@ To regenerate it on a Windows lab machine:
    Never edit a recording by hand: its checksum is verified.
 5. Run `cargo test --test replay_fixture`.
 
+### Packet capture fixture
+
+`tests/fixtures/netinspect/handshakes.pcap` holds connections between real clients and servers, and `tests/replay_capture_file.rs` checks them.
+`generate.py` next to it makes a new one on macOS with OpenSSL, OpenSSH, curl, and dig.
+It records what each tool says it negotiated, which is what the test expects.
+
+### Fuzz targets
+
+`src/netinspect/` parses untrusted packets, and release builds abort on a panic, so each parser has a target in `fuzz/`.
+Run them with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) on nightly after changing a parser:
+
+```bash
+cargo +nightly fuzz run netinspect_tls -- -max_total_time=60
+```
+
+The other targets are `netinspect_ssh`, `netinspect_http_dns`, `netinspect_frames`, and `netinspect_capture_file`.
+The fuzz crate compiles only the parser files, so it builds in seconds.
+
 ### Detection gates
 
 CI runs the [rustinel-rules](https://github.com/Karib0u/rustinel-rules) atomic suite against Linux and Windows builds: it performs safe actions and checks each produces its alert.

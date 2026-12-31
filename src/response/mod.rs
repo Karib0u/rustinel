@@ -627,9 +627,12 @@ fn extract_process_info(alert: &Alert) -> (Option<u32>, Option<String>) {
         // name the Event Log emitter, which must never become a kill target.
         // An auth log record names the sshd, sudo or su process that wrote
         // it, which is the logger, not necessarily the actor.
+        // A handshake comes from packets, which name no process.
         EventFields::PowerShellClassicStart(_)
         | EventFields::ApplicationEvent(_)
-        | EventFields::AuthLog(_) => {
+        | EventFields::AuthLog(_)
+        | EventFields::TlsHandshake(_)
+        | EventFields::SshHandshake(_) => {
             return (None, None);
         }
         EventFields::WmiEvent(f) => {

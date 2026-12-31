@@ -70,6 +70,8 @@ const SINCE_DNS_TRUNCATION: Option<&str> = Some("1.10.0");
 /// Linux auth and authpriv journal records (#644).
 const SINCE_AUTH_LOG: Option<&str> = Some("1.12.0");
 const SINCE_PROCESS_ACCESS: Option<&str> = Some("1.12.0");
+/// Conversations read from a capture file.
+const SINCE_CAPTURE_FILE: Option<&str> = Some(UNRELEASED);
 
 /// Whether a field can be present for one precise sensor event shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -149,6 +151,11 @@ pub struct EventFieldContract {
 }
 
 impl EventFieldContract {
+    /// Whether a sensor emits this shape, rather than only a capture replay.
+    pub fn is_live(&self) -> bool {
+        self.provider != CAPTURE_FILE_PROVIDER
+    }
+
     /// Every `EventID` this shape presents to Sigma, or empty when unconstrained.
     pub fn presented_event_ids(&self) -> impl Iterator<Item = u16> + '_ {
         self.event_id
@@ -2458,6 +2465,179 @@ macro_rules! auth_contract {
     };
 }
 
+/// The provider of events read from a `pcap` or `pcapng` file, which only
+/// `rustinel replay` produces.
+pub(crate) const CAPTURE_FILE_PROVIDER: &str = "pcap";
+
+const TLS_CERTIFICATE: &str =
+    "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it";
+const TLS_CLIENT: &str = "the capture holds the whole ClientHello";
+const TLS_SERVER: &str = "the capture holds the whole ServerHello";
+const NO_PROCESS_IN_PACKETS: &str = "a capture file holds packets, which name no process";
+const TLS_HANDSHAKE: &[FieldContract] = &[
+    never(
+        "Channel",
+        SINCE_CAPTURE_FILE,
+        "a capture file is not an event log channel",
+    ),
+    always("SourceIp", SINCE_CAPTURE_FILE),
+    always("SourcePort", SINCE_CAPTURE_FILE),
+    always("DestinationIp", SINCE_CAPTURE_FILE),
+    always("DestinationPort", SINCE_CAPTURE_FILE),
+    conditional(
+        "ServerName",
+        SINCE_CAPTURE_FILE,
+        "the client sent the server name extension",
+    ),
+    conditional("TlsClientVersion", SINCE_CAPTURE_FILE, TLS_CLIENT),
+    conditional(
+        "TlsOfferedGroups",
+        SINCE_CAPTURE_FILE,
+        "the client sent the supported groups extension",
+    ),
+    conditional(
+        "TlsKeyShareGroups",
+        SINCE_CAPTURE_FILE,
+        "the client sent a TLS 1.3 key share",
+    ),
+    conditional(
+        "TlsAlpn",
+        SINCE_CAPTURE_FILE,
+        "the client offered application protocols",
+    ),
+    conditional("Ja3", SINCE_CAPTURE_FILE, TLS_CLIENT),
+    conditional("Ja4", SINCE_CAPTURE_FILE, TLS_CLIENT),
+    conditional("TlsVersion", SINCE_CAPTURE_FILE, TLS_SERVER),
+    conditional("TlsCipher", SINCE_CAPTURE_FILE, TLS_SERVER),
+    conditional("TlsPostQuantum", SINCE_CAPTURE_FILE, TLS_SERVER),
+    conditional("Ja3s", SINCE_CAPTURE_FILE, TLS_SERVER),
+    conditional(
+        "TlsGroup",
+        SINCE_CAPTURE_FILE,
+        "the server chose a named group; static RSA has none, and TLS 1.2 finite-field Diffie-Hellman sets `TlsDhBits` instead",
+    ),
+    conditional(
+        "TlsDhBits",
+        SINCE_CAPTURE_FILE,
+        "TLS 1.2 or older negotiated finite-field Diffie-Hellman",
+    ),
+    conditional("TlsCertExpired", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertIssuer", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertKeyAlgorithm", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertKeyBits", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertNotAfter", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertNotBefore", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertSelfSigned", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertSerial", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertSha256", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertSignatureAlgorithm", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertSubject", SINCE_CAPTURE_FILE, TLS_CERTIFICATE),
+    conditional("TlsCertKeyCurve", SINCE_CAPTURE_FILE, "the server certificate has an elliptic curve key, and TLS 1.2 or older was negotiated"),
+    never("ProcessId", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+    never("Image", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+    never("User", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+];
+
+const SSH_CLIENT: &str = "the capture holds the client's algorithms";
+const SSH_SERVER: &str = "the capture holds the server's algorithms";
+const SSH_BOTH: &str =
+    "the capture holds the algorithms of both sides, and they have one in common";
+const SSH_HANDSHAKE: &[FieldContract] = &[
+    never(
+        "Channel",
+        SINCE_CAPTURE_FILE,
+        "a capture file is not an event log channel",
+    ),
+    always("SourceIp", SINCE_CAPTURE_FILE),
+    always("SourcePort", SINCE_CAPTURE_FILE),
+    always("DestinationIp", SINCE_CAPTURE_FILE),
+    always("DestinationPort", SINCE_CAPTURE_FILE),
+    conditional(
+        "SshClientSoftware",
+        SINCE_CAPTURE_FILE,
+        "the capture holds the client's version line",
+    ),
+    conditional(
+        "SshClientProtocol",
+        SINCE_CAPTURE_FILE,
+        "the capture holds the client's version line",
+    ),
+    conditional(
+        "SshServerSoftware",
+        SINCE_CAPTURE_FILE,
+        "the capture holds the server's version line",
+    ),
+    conditional(
+        "SshServerProtocol",
+        SINCE_CAPTURE_FILE,
+        "the capture holds the server's version line",
+    ),
+    conditional("SshKex", SINCE_CAPTURE_FILE, SSH_BOTH),
+    conditional("SshHostKey", SINCE_CAPTURE_FILE, SSH_BOTH),
+    conditional("SshCipher", SINCE_CAPTURE_FILE, SSH_BOTH),
+    conditional("SshPostQuantum", SINCE_CAPTURE_FILE, SSH_BOTH),
+    conditional(
+        "SshMac",
+        SINCE_CAPTURE_FILE,
+        "the negotiated cipher does not authenticate by itself",
+    ),
+    conditional(
+        "SshDhBits",
+        SINCE_CAPTURE_FILE,
+        "a finite-field key exchange was negotiated, and a group exchange also showed its prime",
+    ),
+    conditional("Hassh", SINCE_CAPTURE_FILE, SSH_CLIENT),
+    conditional("SshClientKexAlgorithms", SINCE_CAPTURE_FILE, SSH_CLIENT),
+    conditional("HasshServer", SINCE_CAPTURE_FILE, SSH_SERVER),
+    conditional("SshServerKexAlgorithms", SINCE_CAPTURE_FILE, SSH_SERVER),
+    conditional("SshServerHostKeyAlgorithms", SINCE_CAPTURE_FILE, SSH_SERVER),
+    conditional("SshServerCiphers", SINCE_CAPTURE_FILE, SSH_SERVER),
+    conditional("SshServerMacs", SINCE_CAPTURE_FILE, SSH_SERVER),
+    never("ProcessId", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+    never("Image", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+    never("User", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+];
+const CAPTURE_HTTP: &[FieldContract] = &[
+    never(
+        "Channel",
+        SINCE_CAPTURE_FILE,
+        "a capture file is not an event log channel",
+    ),
+    always("SourceIp", SINCE_CAPTURE_FILE),
+    always("SourcePort", SINCE_CAPTURE_FILE),
+    always("DestinationIp", SINCE_CAPTURE_FILE),
+    always("DestinationPort", SINCE_CAPTURE_FILE),
+    always("Protocol", SINCE_CAPTURE_FILE),
+    conditional(
+        "DestinationHostname",
+        SINCE_CAPTURE_FILE,
+        "the HTTP request names a host that is not an IP address",
+    ),
+    never(
+        "Initiated",
+        SINCE_CAPTURE_FILE,
+        "a capture file does not say which end was the captured host",
+    ),
+    never("ProcessId", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+    never("Image", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+    never("User", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+];
+const CAPTURE_DNS: &[FieldContract] = &[
+    never("Channel", SINCE_CAPTURE_FILE, "a capture file is not an event log channel"),
+    always("QueryName", SINCE_CAPTURE_FILE),
+    always("RecordType", SINCE_CAPTURE_FILE),
+    conditional("QueryResults", SINCE_CAPTURE_FILE, "the message is a response with an A, AAAA, or CNAME answer"),
+    conditional("QueryStatus", SINCE_CAPTURE_FILE, "the message is a response"),
+    conditional("QueryRegisteredDomain", SINCE_CAPTURE_FILE, "derived read-only from QueryName: the public-suffix registered domain of QueryName; absent for a bare suffix or an unlisted suffix"),
+    conditional("QueryLabelCount", SINCE_CAPTURE_FILE, "derived read-only from QueryName: the label count of QueryName"),
+    conditional("QueryLongestLabel", SINCE_CAPTURE_FILE, "derived read-only from QueryName: the longest label length of QueryName in bytes"),
+    conditional("QueryNameLength", SINCE_CAPTURE_FILE, "derived read-only from QueryName: the length of QueryName in bytes"),
+    never("QueryTruncated", SINCE_CAPTURE_FILE, "a message whose question was cut is not read"),
+    never("ProcessId", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+    never("Image", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+    never("User", SINCE_CAPTURE_FILE, NO_PROCESS_IN_PACKETS),
+];
+
 const LINUX_DNS: &[FieldContract] = &[
     conditional(
         "QueryTruncated",
@@ -2981,6 +3161,21 @@ macro_rules! contract {
             source: $source,
             fields: $fields,
         }
+    };
+}
+
+/// Shapes that only the replay of a capture file emits.
+macro_rules! capture_contract {
+    ($platform:ident, $category:literal, $event:expr, $action:ident, $fields:ident) => {
+        contract!(
+            $platform,
+            $category,
+            $event,
+            $action,
+            CAPTURE_FILE_PROVIDER,
+            "capture file replay",
+            $fields
+        )
     };
 }
 
@@ -3961,6 +4156,16 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         "Microsoft-Windows-Kernel-Process",
         CREATE_REMOTE_THREAD
     ),
+    capture_contract!(Windows, "tls_handshake", None, Access, TLS_HANDSHAKE),
+    capture_contract!(Windows, "ssh_handshake", None, Access, SSH_HANDSHAKE),
+    capture_contract!(
+        Windows,
+        "network_connection",
+        Some(3),
+        Connect,
+        CAPTURE_HTTP
+    ),
+    capture_contract!(Windows, "dns_query", Some(22), Query, CAPTURE_DNS),
     contract!(
         Linux,
         "process_creation",
@@ -4128,6 +4333,10 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         LINUX_FILE_SOURCE,
         AUDITD_FILE_RENAME
     ),
+    capture_contract!(Linux, "tls_handshake", None, Access, TLS_HANDSHAKE),
+    capture_contract!(Linux, "ssh_handshake", None, Access, SSH_HANDSHAKE),
+    capture_contract!(Linux, "network_connection", Some(3), Connect, CAPTURE_HTTP),
+    capture_contract!(Linux, "dns_query", Some(22), Query, CAPTURE_DNS),
     contract!(
         MacOS,
         "process_creation",
@@ -4191,6 +4400,10 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         "/dev/bpf",
         MACOS_DNS
     ),
+    capture_contract!(MacOS, "tls_handshake", None, Access, TLS_HANDSHAKE),
+    capture_contract!(MacOS, "ssh_handshake", None, Access, SSH_HANDSHAKE),
+    capture_contract!(MacOS, "network_connection", Some(3), Connect, CAPTURE_HTTP),
+    capture_contract!(MacOS, "dns_query", Some(22), Query, CAPTURE_DNS),
 ];
 
 /// Canonical category name used by the compatibility table.
@@ -4215,6 +4428,8 @@ pub const fn category_name(category: EventCategory) -> &'static str {
         EventCategory::Defender => "windefend",
         EventCategory::Application => "application",
         EventCategory::AuthLog => "auth_log",
+        EventCategory::TlsHandshake => "tls_handshake",
+        EventCategory::SshHandshake => "ssh_handshake",
     }
 }
 
@@ -4641,7 +4856,9 @@ These count fields, not rules: a rule that references a `Never` field inside an 
             let mut counts = [0usize; 3];
             for availability in FIELD_AVAILABILITY
                 .iter()
-                .filter(|contract| contract.view == view && contract.platform == platform)
+                .filter(|contract| {
+                    contract.view == view && contract.platform == platform && contract.is_live()
+                })
                 .flat_map(|contract| contract.fields.iter().map(|field| field.availability))
             {
                 match availability {

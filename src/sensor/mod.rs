@@ -5,7 +5,6 @@
 //! process is the first payload category migrated to typed raw fields.
 
 pub mod auth_log;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod dns;
 #[cfg(any(windows, test))]
 mod integrity_level;
@@ -15,6 +14,7 @@ pub mod linux;
 pub mod macos;
 #[cfg(any(windows, test))]
 mod network_events;
+pub(crate) mod packet;
 mod process;
 #[cfg(windows)]
 pub mod windows;

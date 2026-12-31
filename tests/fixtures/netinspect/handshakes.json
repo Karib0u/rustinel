@@ -1,0 +1,181 @@
+{
+  "certificates": {
+    "cert-rsa1024-expired": {
+      "serial": "26538F68E2B6E7FEC1C197129B703561D34F0F88",
+      "sha256": "526E2E639AF5FFD88B3A05F69CE6C0B3D1DC4C088461EF966459B6628FC8A301",
+      "not_before": "2024-01-01T00:00:00Z",
+      "not_after": "2025-01-01T00:00:00Z",
+      "signature": "sha1WithRSAEncryption",
+      "public_key": "rsaEncryption",
+      "bits": "1024",
+      "self_signed": true
+    },
+    "cert-p256": {
+      "serial": "10FDD31E72FEE9DF6CE96D8921DCD8C8A304DFD0",
+      "sha256": "11D294DC7004BC758DB454CD4D57229F6B0C2035D5886C2AE20A3CE2661A88B8",
+      "not_before": "2026-01-01T00:00:00Z",
+      "not_after": "2028-01-01T00:00:00Z",
+      "signature": "ecdsa-with-SHA256",
+      "public_key": "id-ecPublicKey",
+      "bits": "256",
+      "self_signed": true
+    },
+    "cert-ed25519": {
+      "serial": "6EB6889A188158F3039CA67BBF8A5A4F2BC1DCFD",
+      "sha256": "9638BE0926542F33060571AEE66E28A2C8662917A2B4BF8600A2CB54A4B73E09",
+      "not_before": "2026-01-01T00:00:00Z",
+      "not_after": "2028-01-01T00:00:00Z",
+      "signature": "ED25519",
+      "public_key": "ED25519",
+      "bits": null,
+      "self_signed": true
+    },
+    "cert-ca-p384": {
+      "serial": "03AB19B0AA922341546C71192431CAF144042E0C",
+      "sha256": "5CD53619E945F3DDBE61284E5A8FBBCD8777CAF3E665582946A13A4B525FA1CF",
+      "not_before": "2026-01-01T00:00:00Z",
+      "not_after": "2028-01-01T00:00:00Z",
+      "signature": "sha256WithRSAEncryption",
+      "public_key": "id-ecPublicKey",
+      "bits": "384",
+      "self_signed": false
+    }
+  },
+  "ssh": {
+    "ssh-default": {
+      "client": "OpenSSH_10.6",
+      "server": "OpenSSH_10.6",
+      "kex": "mlkem768x25519-sha256",
+      "host_key": "ssh-ed25519",
+      "cipher": "chacha20-poly1305@openssh.com",
+      "mac": null,
+      "dh_bits": null,
+      "client_kex": [
+        "mlkem768x25519-sha256",
+        "sntrup761x25519-sha512",
+        "sntrup761x25519-sha512@openssh.com",
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521",
+        "diffie-hellman-group-exchange-sha256",
+        "diffie-hellman-group16-sha512",
+        "diffie-hellman-group18-sha512",
+        "diffie-hellman-group14-sha256",
+        "ext-info-c",
+        "kex-strict-c-v00@openssh.com"
+      ],
+      "server_kex": [
+        "mlkem768x25519-sha256",
+        "sntrup761x25519-sha512",
+        "sntrup761x25519-sha512@openssh.com",
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521",
+        "diffie-hellman-group14-sha256",
+        "diffie-hellman-group-exchange-sha256",
+        "ext-info-s",
+        "kex-strict-s-v00@openssh.com"
+      ],
+      "hassh": "eeca2460550b9ded084ecf2f70a75356",
+      "hassh_server": "de11571c717e8318fd3bd2cab0ce0bbd",
+      "client_port": "50016"
+    },
+    "ssh-group14": {
+      "client": "OpenSSH_10.6",
+      "server": "OpenSSH_10.6",
+      "kex": "diffie-hellman-group14-sha256",
+      "host_key": "ssh-ed25519",
+      "cipher": "aes128-ctr",
+      "mac": "hmac-sha2-256",
+      "dh_bits": "2048",
+      "client_kex": [
+        "diffie-hellman-group14-sha256",
+        "ext-info-c",
+        "kex-strict-c-v00@openssh.com"
+      ],
+      "server_kex": [
+        "mlkem768x25519-sha256",
+        "sntrup761x25519-sha512",
+        "sntrup761x25519-sha512@openssh.com",
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521",
+        "diffie-hellman-group14-sha256",
+        "diffie-hellman-group-exchange-sha256",
+        "ext-info-s",
+        "kex-strict-s-v00@openssh.com"
+      ],
+      "hassh": "5b756a50275e09dba458651d1d610047",
+      "hassh_server": "de11571c717e8318fd3bd2cab0ce0bbd",
+      "client_port": "50017"
+    },
+    "ssh-gex": {
+      "client": "OpenSSH_10.6",
+      "server": "OpenSSH_10.6",
+      "kex": "diffie-hellman-group-exchange-sha256",
+      "host_key": "rsa-sha2-512",
+      "cipher": "chacha20-poly1305@openssh.com",
+      "mac": null,
+      "dh_bits": "8192",
+      "client_kex": [
+        "diffie-hellman-group-exchange-sha256",
+        "ext-info-c",
+        "kex-strict-c-v00@openssh.com"
+      ],
+      "server_kex": [
+        "mlkem768x25519-sha256",
+        "sntrup761x25519-sha512",
+        "sntrup761x25519-sha512@openssh.com",
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521",
+        "diffie-hellman-group14-sha256",
+        "diffie-hellman-group-exchange-sha256",
+        "ext-info-s",
+        "kex-strict-s-v00@openssh.com"
+      ],
+      "hassh": "a70e9706dbab8b8b6f52449d53a125ec",
+      "hassh_server": "de11571c717e8318fd3bd2cab0ce0bbd",
+      "client_port": "50018"
+    },
+    "ssh-curve25519": {
+      "client": "OpenSSH_10.6",
+      "server": "OpenSSH_10.6",
+      "kex": "curve25519-sha256",
+      "host_key": "ssh-ed25519",
+      "cipher": "aes256-gcm@openssh.com",
+      "mac": null,
+      "dh_bits": null,
+      "client_kex": [
+        "curve25519-sha256",
+        "ext-info-c",
+        "kex-strict-c-v00@openssh.com"
+      ],
+      "server_kex": [
+        "mlkem768x25519-sha256",
+        "sntrup761x25519-sha512",
+        "sntrup761x25519-sha512@openssh.com",
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521",
+        "diffie-hellman-group14-sha256",
+        "diffie-hellman-group-exchange-sha256",
+        "ext-info-s",
+        "kex-strict-s-v00@openssh.com"
+      ],
+      "hassh": "cf50b74bb96a52e3d139d0828e36e580",
+      "hassh_server": "de11571c717e8318fd3bd2cab0ce0bbd",
+      "client_port": "50019"
+    }
+  }
+}

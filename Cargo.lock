@@ -3381,6 +3381,7 @@ dependencies = [
  "windows 0.101.0",
  "windows-service",
  "winresource",
+ "x509-parser",
  "yaml_serde",
  "yara-x",
  "zip",

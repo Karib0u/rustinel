@@ -326,7 +326,7 @@ fn field_availability_result(platform: InstallPlatform) -> DiagnosticResult {
     let mut permanent = Vec::new();
     for contract in crate::field_availability::FIELD_AVAILABILITY
         .iter()
-        .filter(|contract| contract.platform == platform)
+        .filter(|contract| contract.platform == platform && contract.is_live())
     {
         for field in contract.fields {
             match field.availability {

@@ -14,6 +14,7 @@ pub mod identity;
 pub mod ioc;
 pub mod memory;
 pub mod models;
+pub mod netinspect;
 pub mod normalizer;
 pub mod observable;
 pub mod platform;

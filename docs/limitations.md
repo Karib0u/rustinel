@@ -225,3 +225,21 @@ Fields each platform never fills are listed in [Field availability](field-availa
   Denied scans return nothing.
 - **Some processes cannot be killed.** macOS protects SIP processes even from root.
   The failure is logged.
+
+## Packet captures
+
+These apply when you [replay a packet capture](replay.md#replay-a-packet-capture).
+
+- **Silent: only TLS and SSH over TCP, HTTP/1.x, and DNS over UDP are read.**
+  QUIC (HTTP/3), cleartext HTTP/2, DTLS, DNS over TCP, and connections that switch to TLS after a cleartext start (STARTTLS) produce no event.
+- **No process.**
+  Packets do not name one, so `Image`, `ProcessId`, and `User` are never present.
+- **Silent: TLS 1.3 hides everything after the server's hello.**
+  Rules on `TlsCert*` fields see TLS 1.2 and older only, and the chosen application protocol is hidden too.
+- **Certificates are read, not verified.**
+  Replay does not check the chain or the signature, and a self-signed certificate is one whose subject and issuer are the same name.
+- **`ServerName` is what the client claims.**
+  With Encrypted Client Hello, it is the public outer name.
+- **Only the first HTTP request of a connection is read**, up to its `Host` header.
+- **A connection already open when the capture started** has no handshake to read.
+- **Only the first 16 KiB of each direction is read.**

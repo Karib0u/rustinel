@@ -23,11 +23,11 @@ use anyhow::{anyhow, Result};
 use tokio::sync::mpsc::Sender;
 use tracing::{error, info, warn};
 
-use super::packet::{
-    self, ParsedPacket, Transport, DLT_EN10MB, DLT_NULL, DLT_RAW, TCP_FLAG_ACK, TCP_FLAG_SYN,
-};
 use super::socket;
 use crate::models::{DnsQueryFields, NetworkConnectionFields};
+use crate::sensor::packet::{
+    self, ParsedPacket, Transport, DLT_EN10MB, DLT_NULL, DLT_RAW, TCP_FLAG_ACK, TCP_FLAG_SYN,
+};
 use crate::sensor::{Platform, RawEvent, RawPayload, Sensor, SensorAction, SensorNormalization};
 
 /// Sysmon-compatible event ID emitted for network-connect events.
@@ -1521,6 +1521,7 @@ mod tests {
             transport: Transport::Tcp {
                 src_port: 51324,
                 dst_port: 443,
+                seq: 0,
                 flags,
                 payload: &[],
             },

@@ -121,7 +121,7 @@ Stable reason codes in schema version 1 are:
 For Linux `network_connection` rules (Event ID 3), see [Linux socket actions and fields](field-availability.md#linux-socket-actions).
 
 A rule whose `product` does not match the platform is skipped.
-A rule for a logsource the platform does not collect loads but never fires.
+A rule for a logsource the platform does not collect loads but never fires; `tls_handshake` and `ssh_handshake` rules fire only when you [replay a packet capture](replay.md#replay-a-packet-capture).
 On Linux and macOS, `service: sysmon` selects the Sysmon-compatible field view over native telemetry; it does not claim that Sysmon collected the event.
 
 `ps_module`, `ps_script`, and most `service: security` rules also need host logging to be enabled, see [Windows host logging](windows-logging.md).

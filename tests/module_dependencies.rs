@@ -29,7 +29,15 @@ const LAYERS: &[&[&str]] = &[
     &["sensor"],
     &["normalizer"],
     // Detectors, sinks, and workers.
-    &["memory", "alerts", "response", "ioc", "scanner", "capture"],
+    &[
+        "memory",
+        "alerts",
+        "response",
+        "ioc",
+        "scanner",
+        "capture",
+        "netinspect",
+    ],
     &["engine"],
     // Pipeline stages between the engine and artifact resolution.
     &["stages"],

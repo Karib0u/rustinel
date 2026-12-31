@@ -52,6 +52,7 @@ pub(super) fn ecs_event_category(category: EventCategory, event_id: u16) -> Vec<
             }
             _ => vec!["authentication".to_string()],
         },
+        EventCategory::TlsHandshake | EventCategory::SshHandshake => vec!["network".to_string()],
     }
 }
 
@@ -258,6 +259,7 @@ pub(super) fn ecs_event_type(category: EventCategory, opcode: u8, event_id: u16)
             Some(AuthKind::PamSessionClosed) => vec!["end".to_string()],
             _ => vec!["info".to_string()],
         },
+        EventCategory::TlsHandshake | EventCategory::SshHandshake => vec!["protocol".to_string()],
     }
 }
 
@@ -304,6 +306,8 @@ pub(super) fn ecs_event_action(
         EventCategory::AuthLog => {
             AuthKind::from_event_id(event_id).map_or("auth-log", AuthKind::ecs_action)
         }
+        EventCategory::TlsHandshake => "tls-handshake",
+        EventCategory::SshHandshake => "ssh-handshake",
     };
     Some(action.to_string())
 }
@@ -329,6 +333,8 @@ pub(super) fn event_dataset(category: EventCategory) -> String {
         EventCategory::Defender => "windefend",
         EventCategory::Application => "application",
         EventCategory::AuthLog => "auth_log",
+        EventCategory::TlsHandshake => "tls",
+        EventCategory::SshHandshake => "ssh",
     };
     format!("{}.{}", EVENT_MODULE, suffix)
 }

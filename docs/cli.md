@@ -89,7 +89,7 @@ rustinel replay <RECORDING> [--output <PATH>]
 
 | Option | Description |
 | --- | --- |
-| `<RECORDING>` | Recording to replay, as written by `rustinel capture`. Its manifest sidecar must sit next to it. |
+| `<RECORDING>` | Recording to replay, as written by `rustinel capture`, with its manifest sidecar next to it, or a `pcap` or `pcapng` file. |
 | `--output <PATH>` | Write ECS NDJSON alerts here instead of a console alert list. Refuses an existing file, and the recording itself. |
 
 ## `rustinel doctor`

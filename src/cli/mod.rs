@@ -88,8 +88,8 @@ pub enum Commands {
     /// recording made on one endpoint can be replayed anywhere, as often as the
     /// rules being developed against it change.
     Replay {
-        /// Recording to replay, as written by `rustinel capture`.
-        /// Its manifest sidecar must sit next to it.
+        /// Recording to replay, as written by `rustinel capture`, with its
+        /// manifest sidecar next to it, or a `pcap` or `pcapng` file.
         #[arg(value_name = "RECORDING")]
         recording: std::path::PathBuf,
         /// Write ECS NDJSON alerts here instead of a console alert list.
