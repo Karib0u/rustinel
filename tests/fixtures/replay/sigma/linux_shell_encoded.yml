@@ -1,0 +1,23 @@
+title: Rustinel Replay Fixture - Encoded Shell Command
+id: 2d8b7c40-93de-4c1b-a7e5-60f1b3c9d274
+status: test
+description: >
+  Fires on the benign encoded shell command in the checked-in Linux replay
+  fixture. It exists to prove that replaying the fixture recording still
+  produces this alert, so it is deliberately narrow and is not meant for
+  production rule packs.
+references:
+  - https://github.com/Karib0u/rustinel/issues/636
+author: Rustinel
+date: 2026/12/31
+logsource:
+  product: linux
+  category: process_creation
+detection:
+  selection:
+    Image|endswith: '/base64'
+    CommandLine|contains: ' -d'
+  condition: selection
+falsepositives:
+  - Scripts that legitimately decode data
+level: medium

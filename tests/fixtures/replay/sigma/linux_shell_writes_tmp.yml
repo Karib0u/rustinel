@@ -1,0 +1,21 @@
+title: Rustinel Replay Fixture - Shell Writes To Tmp
+id: 9a41e6f3-0c57-4b82-b6d9-e25c78f01a3d
+status: test
+description: >
+  Fires on the marker file written in the checked-in Linux replay fixture. It
+  only matches when the recorded category has been used to read the event back
+  as a file event.
+references:
+  - https://github.com/Karib0u/rustinel/issues/636
+author: Rustinel
+date: 2026/12/31
+logsource:
+  product: linux
+  category: file_event
+detection:
+  selection:
+    TargetFilename: '/tmp/rustinel-replay-fixture.txt'
+  condition: selection
+falsepositives:
+  - Unknown
+level: low
