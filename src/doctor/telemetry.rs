@@ -339,6 +339,7 @@ fn pipeline_results(snapshot: TelemetrySnapshot) -> Vec<DiagnosticResult> {
     results.extend(etw_provider_watch_results(&snapshot));
     results.extend(event_log_results(&snapshot));
     results.extend(linux_journal_results(&snapshot));
+    results.extend(network_inspection_results(&snapshot));
 
     results.extend(process_correlation_results(&snapshot));
     results.extend(field_contract_results(&snapshot));
@@ -783,6 +784,28 @@ fn event_log_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult> {
     results
 }
 
+fn network_inspection_results(snapshot: &TelemetrySnapshot) -> Option<DiagnosticResult> {
+    let inspection = snapshot.network_inspection.as_ref()?;
+    let id = "network_inspection";
+    let detail = format!(
+        "tls_handshakes={}, ssh_handshakes={}, flows_active={}, buffered_bytes={}, \
+         incomplete={}, evicted={}, queue_dropped={}",
+        inspection.tls_handshakes,
+        inspection.ssh_handshakes,
+        inspection.flows_active,
+        inspection.buffered_bytes,
+        inspection.incomplete,
+        inspection.evicted,
+        inspection.queue_dropped,
+    );
+    Some(if inspection.lost() > 0 {
+        DiagnosticResult::warn(id, "Network inspection lost handshakes", detail)
+            .with_fix("Raise network_inspection.channel_capacity or network_inspection.max_flows")
+    } else {
+        DiagnosticResult::pass(id, detail)
+    })
+}
+
 fn linux_journal_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult> {
     let Some(journal) = &snapshot.linux_journal else {
         return Vec::new();
@@ -1013,10 +1036,18 @@ fn linux_ebpf_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult> {
         let journal_offered = snapshot.linux_journal.as_ref().map_or(0, |journal| {
             journal.delivered.saturating_add(journal.dropped)
         });
-        let expected_offered = ebpf.canonical_emitted().saturating_add(journal_offered);
+        // Handshake events come from the inspection worker, not from a ring.
+        let inspection_offered = snapshot
+            .network_inspection
+            .as_ref()
+            .map_or(0, |inspection| inspection.events_offered);
+        let expected_offered = ebpf
+            .canonical_emitted()
+            .saturating_add(journal_offered)
+            .saturating_add(inspection_offered);
         if expected_offered != channel_offered {
             findings.push(format!(
-                "{expected_offered} canonical events were emitted (ebpf={}, journal={journal_offered}) but the sensor channel accounted for {channel_offered}",
+                "{expected_offered} canonical events were emitted (ebpf={}, journal={journal_offered}, network_inspection={inspection_offered}) but the sensor channel accounted for {channel_offered}",
                 ebpf.canonical_emitted(),
             ));
         }
@@ -1431,6 +1462,7 @@ mod tests {
             macos_collectors: None,
             windows_event_log: Vec::new(),
             linux_journal: None,
+            network_inspection: None,
             windows_process_access: None,
             windows_process_correlation: Default::default(),
             windows_process_command_line: None,

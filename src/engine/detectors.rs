@@ -8,12 +8,14 @@ use arc_swap::ArcSwap;
 use super::Engine;
 use crate::ioc::IocEngine;
 use crate::scanner;
+use crate::suricata::SuricataEngine;
 
 /// Shared detector store with atomic swaps.
 pub struct DetectorStore {
     sigma: ArcSwap<Engine>,
     yara: ArcSwap<scanner::Scanner>,
     ioc: ArcSwap<IocEngine>,
+    suricata: ArcSwap<SuricataEngine>,
     yara_generation: AtomicU64,
     yara_subscribers: Mutex<Vec<YaraSwapSubscriber>>,
 }
@@ -23,10 +25,20 @@ type YaraSwapSubscriber = Box<dyn Fn(u64) + Send + Sync>;
 
 impl DetectorStore {
     pub fn new(sigma: Arc<Engine>, yara: Arc<scanner::Scanner>, ioc: Arc<IocEngine>) -> Arc<Self> {
+        Self::with_suricata(sigma, yara, ioc, Arc::new(SuricataEngine::disabled()))
+    }
+
+    pub fn with_suricata(
+        sigma: Arc<Engine>,
+        yara: Arc<scanner::Scanner>,
+        ioc: Arc<IocEngine>,
+        suricata: Arc<SuricataEngine>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             sigma: ArcSwap::from(sigma),
             yara: ArcSwap::from(yara),
             ioc: ArcSwap::from(ioc),
+            suricata: ArcSwap::from(suricata),
             yara_generation: AtomicU64::new(0),
             yara_subscribers: Mutex::new(Vec::new()),
         })
@@ -58,6 +70,14 @@ impl DetectorStore {
 
     pub fn ioc(&self) -> arc_swap::Guard<Arc<IocEngine>> {
         self.ioc.load()
+    }
+
+    pub fn suricata(&self) -> arc_swap::Guard<Arc<SuricataEngine>> {
+        self.suricata.load()
+    }
+
+    pub fn swap_suricata(&self, suricata: Arc<SuricataEngine>) {
+        self.suricata.store(suricata);
     }
 
     pub(crate) fn swap_sigma(&self, engine: Arc<Engine>) {

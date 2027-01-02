@@ -111,6 +111,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: SigmaAction,
     },
+    /// Inspect Suricata rule compatibility
+    Suricata {
+        #[command(subcommand)]
+        action: SuricataAction,
+    },
     /// Manage the native service (SCM on Windows, systemd on Linux, launchd on macOS)
     Service {
         #[command(subcommand)]
@@ -143,6 +148,22 @@ pub enum SigmaAction {
         #[arg(long, value_enum)]
         platform: Option<SigmaPlatform>,
         /// Sigma rules directory; defaults to scanner.sigma_rules_path
+        #[arg(long, value_name = "PATH")]
+        rules: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(clap::Subcommand, Clone)]
+pub enum SuricataAction {
+    /// Explain which Suricata rules can fire in Rustinel's Suricata-lite engine
+    ///
+    /// Exits 0 when every rule is active, 1 when rules are skipped for
+    /// unsupported protocols, keywords, or PCRE constructs, and 2 on parse errors.
+    Doctor {
+        /// Emit structured JSON output
+        #[arg(long)]
+        json: bool,
+        /// Suricata rules directory or `.rules` file; defaults to scanner.suricata_rules_path
         #[arg(long, value_name = "PATH")]
         rules: Option<std::path::PathBuf>,
     },

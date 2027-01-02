@@ -7,3 +7,5 @@
 
 pub mod netinspect;
 mod sensor;
+#[path = "../../src/suricata/parser.rs"]
+pub mod suricata_parser;

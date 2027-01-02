@@ -84,6 +84,8 @@ pub struct ReplayReport {
     pub sigma_alerts: u64,
     /// Alerts from the inline IOC checks.
     pub ioc_alerts: u64,
+    /// Alerts from the Suricata-lite engine.
+    pub suricata_alerts: u64,
 }
 
 /// What a replay reads its events from.
@@ -148,7 +150,10 @@ impl Replay {
         };
         let mut sigma =
             Engine::new_for_platform_with_match_debug(platform, config.alerts.match_debug)
-                .with_sigma_match_mode(config.scanner.sigma_match_mode);
+                .with_sigma_match_mode(config.scanner.sigma_match_mode)
+                .with_network_inspection(
+                    config.network_inspection.enabled || matches!(input, Input::CaptureFile(_)),
+                );
 
         let mut configuration = Vec::new();
 
@@ -200,6 +205,30 @@ impl Replay {
             configuration.push("  ioc        disabled by configuration".to_string());
         }
 
+        let suricata = if config.scanner.suricata_enabled {
+            let engine = crate::suricata::load_rules(
+                &config.scanner.suricata_rules_path,
+                &config.scanner.suricata_home_net,
+                true,
+            )
+            .with_context(|| {
+                format!(
+                    "failed to load Suricata rules from {}",
+                    config.scanner.suricata_rules_path.display()
+                )
+            })?;
+            let r = engine.report();
+            configuration.push(format!(
+                "  suricata   {} active / {} total rules from {}",
+                r.active_rules,
+                r.total_rules,
+                config.scanner.suricata_rules_path.display(),
+            ));
+            engine
+        } else {
+            crate::suricata::SuricataEngine::disabled()
+        };
+
         if matches!(input, Input::CaptureFile(_)) {
             configuration.push(
                 "  events     TLS and SSH handshakes, HTTP/1.x hosts, and DNS over UDP; nothing else is read"
@@ -217,7 +246,8 @@ impl Replay {
         Ok(Self {
             input,
             platform,
-            detectors: EventDetectors::new(Arc::new(sigma), Arc::new(ioc)),
+            detectors: EventDetectors::new(Arc::new(sigma), Arc::new(ioc))
+                .with_suricata(Arc::new(suricata)),
             configuration,
         })
     }
@@ -277,6 +307,7 @@ impl Replay {
                 // replay never runs it.
                 DetectionEngine::Sigma | DetectionEngine::Yara => report.sigma_alerts += 1,
                 DetectionEngine::Ioc => report.ioc_alerts += 1,
+                DetectionEngine::Suricata => report.suricata_alerts += 1,
             }
             writer.alert(report.alerts as usize, &alert)?;
         }
@@ -399,10 +430,18 @@ pub fn run_cli(options: ReplayOptions) -> anyhow::Result<()> {
 }
 
 fn summary_lines(report: &ReplayReport) -> Vec<String> {
+    let breakdown = if report.suricata_alerts > 0 {
+        format!(
+            "{} sigma, {} ioc, {} suricata",
+            report.sigma_alerts, report.ioc_alerts, report.suricata_alerts
+        )
+    } else {
+        format!("{} sigma, {} ioc", report.sigma_alerts, report.ioc_alerts)
+    };
     vec![
         format!(
-            "{} events replayed, {} alerts ({} sigma, {} ioc)",
-            report.events, report.alerts, report.sigma_alerts, report.ioc_alerts
+            "{} events replayed, {} alerts ({breakdown})",
+            report.events, report.alerts
         ),
         "Replay results: not live detections, and not written to the alert log.".to_string(),
     ]
@@ -472,6 +511,7 @@ mod tests {
             alerts: 3,
             sigma_alerts: 2,
             ioc_alerts: 1,
+            suricata_alerts: 0,
         });
 
         assert_eq!(lines[0], "12 events replayed, 3 alerts (2 sigma, 1 ioc)");

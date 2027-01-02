@@ -1579,6 +1579,9 @@ fn collector_enabled_for_contract(config: &AppConfig, contract: &EventFieldContr
             _ => {}
         }
     }
+    if matches!(contract.category, "tls_handshake" | "ssh_handshake") {
+        return contract.is_live() && config.network_inspection.enabled;
+    }
     contract.provider != "none" && contract.is_live()
 }
 
@@ -2685,12 +2688,19 @@ filter:
                 assert!(live.iter().all(|contract| contract.is_live()));
             }
             for category in ["tls_handshake", "ssh_handshake"] {
-                let replayed = contracts(category);
-                assert_eq!(replayed.len(), 1, "{platform:?} {category}");
+                let shapes = contracts(category);
+                assert_eq!(shapes.len(), 1, "{platform:?} {category}");
                 assert!(!collector_enabled_for_contract(
                     &AppConfig::default(),
-                    replayed[0]
+                    shapes[0]
                 ));
+                // Live handshake reading is opt-in across Windows, Linux, and macOS.
+                let mut config = AppConfig::default();
+                config.network_inspection.enabled = true;
+                assert!(
+                    collector_enabled_for_contract(&config, shapes[0]),
+                    "{platform:?} {category} should be active when network_inspection is enabled"
+                );
             }
         }
     }

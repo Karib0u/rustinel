@@ -1,8 +1,10 @@
 use crate::config::AppConfig;
 use crate::runtime::capture::{run_capture as capture, CaptureOptions};
 use crate::runtime::live::run_live;
+use crate::runtime::netinspect::NetworkInspection;
 use crate::runtime::sensors::{Direct, Member, PlatformRuntime, RunMode, SensorSet, StartFailure};
 use crate::runtime::signals::ShutdownSignals;
+use crate::sensor::macos::bpf::PacketTap;
 use crate::sensor::macos::{BpfSensor, EsfSensor};
 use crate::sensor::Platform;
 use crate::state::HostState;
@@ -13,8 +15,21 @@ use tokio::runtime::Builder;
 /// source, so failing to start it is fatal.
 /// A /dev/bpf capture supplies network and DNS events; without it the agent
 /// degrades to Endpoint Security only.
-fn sensors(_config: &AppConfig, host: &Arc<HostState>, _mode: RunMode) -> SensorSet {
-    SensorSet::new(vec![
+fn sensors(config: &AppConfig, host: &Arc<HostState>, _mode: RunMode) -> SensorSet {
+    let mut bpf = BpfSensor::with_host_state(host);
+    let inspection = config.network_inspection.enabled.then(|| {
+        let (frames, queue) =
+            tokio::sync::mpsc::channel(config.network_inspection.channel_capacity);
+        bpf.tap_packets(PacketTap { frames });
+        NetworkInspection::new(
+            &config.network_inspection,
+            host,
+            Platform::MacOS,
+            "bpf",
+            queue,
+        )
+    });
+    let mut members = vec![
         Member::required(
             "macOS Endpoint Security sensor",
             Arc::new(Direct(Arc::new(EsfSensor::with_host_state(host)))),
@@ -22,9 +37,17 @@ fn sensors(_config: &AppConfig, host: &Arc<HostState>, _mode: RunMode) -> Sensor
         Member::best_effort(
             "macOS network/DNS sensor",
             "continuing with Endpoint Security only",
-            Arc::new(Direct(Arc::new(BpfSensor::with_host_state(host)))),
+            Arc::new(Direct(Arc::new(bpf))),
         ),
-    ])
+    ];
+    if let Some(inspection) = inspection {
+        members.push(Member::best_effort(
+            "Network inspection",
+            "continuing without TLS and SSH handshake events",
+            Arc::new(inspection),
+        ));
+    }
+    SensorSet::new(members)
 }
 
 const RUNTIME: PlatformRuntime = PlatformRuntime {

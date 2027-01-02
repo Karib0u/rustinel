@@ -97,6 +97,8 @@ pub struct HostState {
     /// Fields with known fidelity limits that normalization has emitted.
     /// macOS ESF and BPF collector health for this runtime.
     pub(crate) macos_collectors: crate::telemetry::MacosCollectors,
+    /// Live TLS/SSH network inspection health for this runtime.
+    pub(crate) network_inspection: Arc<crate::telemetry::NetworkInspectionHealth>,
     pub(crate) provenance: crate::telemetry::ProvenanceCounters,
     /// Canonical fields emitted despite being declared unavailable by the
     /// matching field contract. The detector accessor hides them, but the
@@ -124,6 +126,7 @@ impl HostState {
             process_correlation: Arc::default(),
             command_line: crate::telemetry::ProcessCommandLineCounters::new(),
             macos_collectors: Default::default(),
+            network_inspection: Default::default(),
             provenance: Default::default(),
             field_contract_violations: AtomicU64::new(0),
             agent_alerts: std::sync::OnceLock::new(),
@@ -182,6 +185,9 @@ impl HostState {
         out.process_correlation = self.process_correlation.snapshot();
         out.process_command_line = self.command_line.snapshot();
         out.macos_collectors = crate::telemetry::macos::snapshot(&self.macos_collectors);
+        if let Some(inspection) = self.network_inspection.snapshot() {
+            out.network_inspection = Some(inspection);
+        }
         out.field_fidelity = self.provenance.snapshot();
         out.field_contract_violations = self.field_contract_violations.load(Ordering::Relaxed);
         out

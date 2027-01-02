@@ -71,6 +71,10 @@ pub const CONFIG_SECTIONS: &[ConfigSection] = &[
         summary: "The process cache used for parent and context enrichment.",
     },
     ConfigSection {
+        name: "network_inspection",
+        summary: "Live reading of TLS and SSH handshakes. Linux only, off by default.",
+    },
+    ConfigSection {
         name: "capture",
         summary: "Recordings written by `rustinel capture`.",
     },
@@ -193,6 +197,21 @@ pub const CONFIG_OPTIONS: &[ConfigOption] = &[
         key: "scanner.yara_memory_include_mapped",
         default_note: None,
         description: "Scan memory-mapped files. On Windows, a committed region is scanned when its base protection is readable (read-only, read-write, write-copy, execute-read, execute-read-write, or execute-write-copy), whatever modifier bits such as `PAGE_NOCACHE` or `PAGE_WRITECOMBINE` accompany it. `PAGE_GUARD`, `PAGE_NOACCESS`, and execute-only regions are never read, and reserved and free regions are not scanned. At debug level the `scanner` target logs one region summary per process, separating `excluded_protection` and `excluded_kind` (never read) from `read_failed` (eligible but the read failed).",
+    },
+    ConfigOption {
+        key: "scanner.suricata_enabled",
+        default_note: None,
+        description: "Enable Suricata-lite `.rules` evaluation over normalized TLS, SSH, DNS, and network events.",
+    },
+    ConfigOption {
+        key: "scanner.suricata_rules_path",
+        default_note: None,
+        description: "Directory or `.rules` file loaded when `scanner.suricata_enabled` is true.",
+    },
+    ConfigOption {
+        key: "scanner.suricata_home_net",
+        default_note: Some("RFC1918 + fc00::/7"),
+        description: "CIDR ranges matched by `$HOME_NET` (and negated by `$EXTERNAL_NET`) in Suricata rules.",
     },
     // allowlist
     ConfigOption {
@@ -361,6 +380,32 @@ pub const CONFIG_OPTIONS: &[ConfigOption] = &[
         key: "process.max_entries",
         default_note: None,
         description: "Process records kept. The oldest are evicted first.",
+    },
+    // network_inspection
+    ConfigOption {
+        key: "network_inspection.enabled",
+        default_note: None,
+        description: "Read the start of TLS and SSH connections and report their handshakes. Loopback connections are not read.",
+    },
+    ConfigOption {
+        key: "network_inspection.max_flows",
+        default_note: None,
+        description: "Connections followed at once. The least recently active is given up first.",
+    },
+    ConfigOption {
+        key: "network_inspection.max_inspect_bytes",
+        default_note: None,
+        description: "Bytes read per direction of a connection, from 1024 to 65536.",
+    },
+    ConfigOption {
+        key: "network_inspection.flow_idle_timeout_secs",
+        default_note: None,
+        description: "Seconds without traffic after which a connection is reported with what was read.",
+    },
+    ConfigOption {
+        key: "network_inspection.channel_capacity",
+        default_note: None,
+        description: "Pieces of connections queued for reading. When the queue is full, handshakes are lost and counted.",
     },
     // capture
     ConfigOption {

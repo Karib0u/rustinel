@@ -3331,6 +3331,7 @@ dependencies = [
 name = "rustinel"
 version = "1.14.0"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "arc-swap",
  "aya",

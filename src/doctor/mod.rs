@@ -4,6 +4,7 @@ pub mod prerequisites;
 pub mod rules;
 pub mod services;
 pub mod sigma;
+pub mod suricata;
 mod telemetry;
 
 pub use inspect::{

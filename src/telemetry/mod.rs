@@ -18,9 +18,12 @@ pub(crate) mod macos;
 pub use event_log::EventLogHealth;
 pub use event_log::EventLogSnapshot;
 pub(crate) mod journal;
+pub(crate) mod network_inspection;
 #[cfg(target_os = "linux")]
 pub use journal::JournalHealth;
 pub use journal::LinuxJournalSnapshot;
+pub use network_inspection::NetworkInspectionHealth;
+pub use network_inspection::NetworkInspectionSnapshot;
 mod probes;
 mod process_correlation;
 pub(crate) mod provenance;

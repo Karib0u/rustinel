@@ -520,6 +520,20 @@ pub struct NetworkConnectionFields {
 /// was seen, such as when the server refused the connection.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsHandshakeFields {
+    /// Whether this host opened the connection. Absent for a capture file,
+    /// which does not say which end was this host.
+    #[serde(rename = "Initiated", skip_serializing_if = "Option::is_none")]
+    pub initiated: Option<bool>,
+
+    #[serde(rename = "ProcessId", skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+
+    #[serde(rename = "Image", skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+
+    #[serde(rename = "User", skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+
     #[serde(rename = "SourceIp", skip_serializing_if = "Option::is_none")]
     pub source_ip: Option<String>,
 
@@ -642,6 +656,20 @@ pub struct TlsCertificateFields {
 /// A negotiated field is absent unless both sides sent their algorithms.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshHandshakeFields {
+    /// Whether this host opened the connection. Absent for a capture file,
+    /// which does not say which end was this host.
+    #[serde(rename = "Initiated", skip_serializing_if = "Option::is_none")]
+    pub initiated: Option<bool>,
+
+    #[serde(rename = "ProcessId", skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+
+    #[serde(rename = "Image", skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+
+    #[serde(rename = "User", skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+
     #[serde(rename = "SourceIp", skip_serializing_if = "Option::is_none")]
     pub source_ip: Option<String>,
 

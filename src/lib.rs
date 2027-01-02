@@ -30,6 +30,7 @@ pub mod setup;
 mod signature;
 mod stages;
 pub mod state;
+pub mod suricata;
 pub mod telemetry;
 pub mod update;
 pub mod utils;

@@ -675,6 +675,116 @@ impl Btf {
         Ok(())
     }
 
+    /// Everything the stream tap reads, and the `tcp_recvmsg` programs that
+    /// match this kernel.
+    fn net_inspect_layout(&self) -> Result<NetInspectLayout> {
+        use super::net_inspect_abi::NetInspectConfig;
+        let named = |name: &str| {
+            self.types
+                .iter()
+                .find(|ty| ty.kind == 4 && ty.name == name)
+                .with_context(|| format!("missing {name}"))
+        };
+        let (msg_iter, ty) = self.member(named("msghdr")?, "msg_iter", 0)?;
+        ensure!(
+            self.ty(ty)?.name == "iov_iter",
+            "msghdr.msg_iter is not an iov_iter"
+        );
+        let iter = named("iov_iter")?;
+        let field = |names: &[&str], width: u32| -> Result<u32> {
+            let (offset, ty) = names
+                .iter()
+                .find_map(|name| self.member(iter, name, 0).ok())
+                .with_context(|| format!("missing iov_iter.{}", names[0]))?;
+            if width == 0 {
+                ensure!(
+                    self.ty(ty)?.kind == 2,
+                    "iov_iter.{} is not a pointer",
+                    names[0]
+                );
+            } else {
+                self.scalar(self.ty(ty)?, width)?;
+            }
+            Ok(offset)
+        };
+        // Linux 5.14 replaced a word that also held the direction with an enum.
+        let (iter_type, type_mask, type_iovec, type_ubuf) = match field(&["iter_type"], 1) {
+            Ok(offset) => (
+                offset,
+                0xff,
+                self.enum_value("iter_type", "ITER_IOVEC")?,
+                self.enum_value("iter_type", "ITER_UBUF")
+                    .unwrap_or(u32::MAX),
+            ),
+            Err(_) => (
+                field(&["type"], 4)?,
+                0xfe,
+                self.enum_value("iter_type", "ITER_IOVEC")?,
+                u32::MAX,
+            ),
+        };
+        let iov = field(&["__iov", "iov"], 0)?;
+        if type_ubuf != u32::MAX {
+            ensure!(
+                field(&["ubuf"], 0)? == iov,
+                "iov_iter.ubuf does not share the iovec pointer"
+            );
+        }
+
+        ensure!(
+            self.socket_function("tcp_sendmsg", "sock", false)? == 3
+                && self.function_parameter("tcp_sendmsg", "msg", "msghdr")? == 1,
+            "unsupported tcp_sendmsg prototype"
+        );
+        ensure!(
+            self.socket_void_function("tcp_close", "sock")? == 2,
+            "unsupported tcp_close prototype"
+        );
+        ensure!(
+            self.function_parameter("tcp_recvmsg", "msg", "msghdr")? == 1,
+            "unsupported tcp_recvmsg prototype"
+        );
+        let arguments = self.socket_function("tcp_recvmsg", "sock", false)?;
+        let flags = self.parameter_index("tcp_recvmsg", "flags")?;
+        let (receive, receive_exit) = match (arguments, flags) {
+            (4, 3) => ("handle_tcp_recv", "handle_tcp_recv_exit4"),
+            (5, 3) => ("handle_tcp_recv", "handle_tcp_recv_exit5"),
+            (6, 4) => ("handle_tcp_recv_nonblock", "handle_tcp_recv_exit6"),
+            _ => {
+                bail!("unsupported tcp_recvmsg prototype: {arguments} arguments, flags at {flags}")
+            }
+        };
+        Ok(NetInspectLayout {
+            config: NetInspectConfig {
+                msg_iter,
+                iter_type,
+                iov_offset: field(&["iov_offset"], 8)?,
+                iov,
+                nr_segs: field(&["nr_segs"], 8)?,
+                type_mask,
+                type_iovec,
+                type_ubuf,
+                max_bytes: 0,
+                enabled: 1,
+            },
+            receive,
+            receive_exit,
+        })
+    }
+
+    fn parameter_index(&self, function: &str, parameter: &str) -> Result<usize> {
+        let func = self
+            .types
+            .iter()
+            .find(|ty| ty.kind == 12 && ty.name == function)
+            .with_context(|| format!("missing function {function}"))?;
+        self.ty(func.size_type)?
+            .members
+            .iter()
+            .position(|member| member.name == parameter)
+            .with_context(|| format!("missing parameter {function}.{parameter}"))
+    }
+
     fn udp_offsets(&self) -> Result<super::socket_tuple_abi::UdpOffsets> {
         let msg = self
             .types
@@ -930,6 +1040,24 @@ impl NetworkLayouts {
             udp4: btf.validate_udp_send("udp_sendmsg"),
             udp6: btf.validate_udp_send("udpv6_sendmsg"),
         })
+    }
+}
+
+/// Layout for the network inspection stream tap.
+#[derive(Debug)]
+pub struct NetInspectLayout {
+    pub config: super::net_inspect_abi::NetInspectConfig,
+    pub receive: &'static str,
+    pub receive_exit: &'static str,
+}
+
+impl NetInspectLayout {
+    pub fn load() -> Result<Self> {
+        Self::from_bytes(&std::fs::read(BTF_PATH).context("reading kernel BTF")?)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Btf::parse(bytes)?.net_inspect_layout()
     }
 }
 

@@ -825,6 +825,10 @@ impl From<&Alert> for EcsAlert {
                 ecs.edr_auth_log = Some(f.fields.clone());
             }
             EventFields::TlsHandshake(f) => {
+                ecs.process_executable = f.image.clone();
+                ecs.process_pid = parse_u64(&f.process_id);
+                ecs.network_direction = f.initiated.map(network_direction_from_initiated);
+                apply_user_fields(&mut ecs, f.user.as_deref());
                 ecs.source_ip = f.source_ip.clone();
                 ecs.source_port = parse_u16(&f.source_port);
                 ecs.destination_ip = f.destination_ip.clone();
@@ -871,6 +875,10 @@ impl From<&Alert> for EcsAlert {
                 }));
             }
             EventFields::SshHandshake(f) => {
+                ecs.process_executable = f.image.clone();
+                ecs.process_pid = parse_u64(&f.process_id);
+                ecs.network_direction = f.initiated.map(network_direction_from_initiated);
+                apply_user_fields(&mut ecs, f.user.as_deref());
                 ecs.source_ip = f.source_ip.clone();
                 ecs.source_port = parse_u16(&f.source_port);
                 ecs.destination_ip = f.destination_ip.clone();

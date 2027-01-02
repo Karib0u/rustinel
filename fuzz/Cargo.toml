@@ -11,8 +11,10 @@ cargo-fuzz = true
 [dependencies]
 anyhow = "1.0"
 hex = "0.4"
+ipnetwork = "0.21.1"
 libfuzzer-sys = "0.4"
 md-5 = "0.11"
+regex = "1.10"
 sha2 = "0.11"
 x509-parser = "0.18"
 
@@ -50,6 +52,13 @@ bench = false
 [[bin]]
 name = "netinspect_http_dns"
 path = "fuzz_targets/netinspect_http_dns.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "suricata_rules"
+path = "fuzz_targets/suricata_rules.rs"
 test = false
 doc = false
 bench = false

@@ -607,6 +607,14 @@ fn extract_process_info(alert: &Alert) -> (Option<u32>, Option<String>) {
             pid = parse_pid(f.process_id.as_deref());
             image = f.image.clone();
         }
+        EventFields::TlsHandshake(f) => {
+            pid = parse_pid(f.process_id.as_deref());
+            image = f.image.clone();
+        }
+        EventFields::SshHandshake(f) => {
+            pid = parse_pid(f.process_id.as_deref());
+            image = f.image.clone();
+        }
         EventFields::RemoteThread(f) => {
             pid = Some(f.source_process_id);
             image = f.source_image.clone();
@@ -627,12 +635,9 @@ fn extract_process_info(alert: &Alert) -> (Option<u32>, Option<String>) {
         // name the Event Log emitter, which must never become a kill target.
         // An auth log record names the sshd, sudo or su process that wrote
         // it, which is the logger, not necessarily the actor.
-        // A handshake comes from packets, which name no process.
         EventFields::PowerShellClassicStart(_)
         | EventFields::ApplicationEvent(_)
-        | EventFields::AuthLog(_)
-        | EventFields::TlsHandshake(_)
-        | EventFields::SshHandshake(_) => {
+        | EventFields::AuthLog(_) => {
             return (None, None);
         }
         EventFields::WmiEvent(f) => {

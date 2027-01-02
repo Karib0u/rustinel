@@ -408,6 +408,16 @@ impl Engine {
             ],
         };
 
+        if self.network_inspection {
+            for category in ["tls_handshake", "ssh_handshake"] {
+                tuples.push(LogSourceKey::from_parts(
+                    Some(platform_product(self.platform)),
+                    None,
+                    Some(category),
+                ));
+            }
+        }
+
         tuples.push(LogSourceKey::from_parts(
             None,
             Some("connection"),
@@ -448,8 +458,9 @@ impl Engine {
         let category = logsource.category.as_deref();
         let service = logsource.service.as_deref();
 
-        // No live sensor reads handshakes. Replaying a capture file does,
-        // so the rules load, and a live agent reports them as unbacked.
+        // Without network inspection only the replay of a capture file reads
+        // handshakes, so the rules load and a live agent reports them as
+        // unbacked.
         if matches!(category, Some("tls_handshake" | "ssh_handshake")) && service.is_none() {
             return true;
         }

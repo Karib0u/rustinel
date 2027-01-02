@@ -1,6 +1,7 @@
 //! Normalized events for what a capture showed.
 
 use std::net::IpAddr;
+use std::time::{Duration, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 
@@ -16,7 +17,8 @@ use crate::models::{
     DnsQueryFields, EventCategory, EventFields, NetworkConnectionFields, NormalizedEvent,
     SshHandshakeFields, TlsCertificateFields, TlsHandshakeFields,
 };
-use crate::vocab::Platform;
+use crate::sensor::{RawEvent, RawPayload, SensorNormalization};
+use crate::vocab::{Platform, ProcessStartKey, SensorAction};
 
 /// Event IDs the live sensors give the same categories.
 const EVENT_ID_NETWORK_CONNECT: u16 = 3;
@@ -52,6 +54,9 @@ fn tls_fields(conversation: &Conversation, handshake: &tls::Handshake) -> TlsHan
         source_port,
         destination_ip,
         destination_port,
+        initiated: conversation.local.map(|local| local.initiated),
+        process_id: process_id(conversation),
+        user: user(conversation),
         certificate: handshake
             .certificate
             .as_ref()
@@ -102,6 +107,22 @@ fn endpoints(conversation: &Conversation) -> [Option<String>; 4] {
     ]
 }
 
+fn process_id(conversation: &Conversation) -> Option<String> {
+    conversation
+        .local
+        .and_then(|local| local.process)
+        .map(|process| process.pid.to_string())
+}
+
+/// The effective UID. The normalizer turns it into an account name.
+fn user(conversation: &Conversation) -> Option<String> {
+    conversation
+        .local
+        .and_then(|local| local.process)
+        .and_then(|process| process.uid)
+        .map(|uid| uid.to_string())
+}
+
 fn certificate_fields(certificate: &Certificate, time_ns: u64) -> TlsCertificateFields {
     let presented = (time_ns / 1_000_000_000) as i64;
     TlsCertificateFields {
@@ -136,6 +157,10 @@ fn ssh_fields(conversation: &Conversation, handshake: &ssh::Handshake) -> SshHan
         source_port,
         destination_ip,
         destination_port,
+        initiated: conversation.local.map(|local| local.initiated),
+        process_id: process_id(conversation),
+        user: user(conversation),
+        image: None,
         client_software: client.software.clone(),
         server_software: server.software.clone(),
         client_protocol: client.protocol.clone(),
@@ -189,6 +214,45 @@ fn dns_fields(message: &DnsMessage) -> DnsQueryFields {
         process_id: None,
         image: None,
     }
+}
+
+/// The event for one handshake read from a live connection.
+///
+/// `None` for other protocols: live sensors have their own network and DNS
+/// events, and a second one would only repeat them.
+pub fn live_event(
+    conversation: &Conversation,
+    platform: Platform,
+    provider: &'static str,
+) -> Option<RawEvent> {
+    let payload = match &conversation.protocol {
+        Protocol::Tls(handshake) => RawPayload::TlsHandshake(tls_fields(conversation, handshake)),
+        Protocol::Ssh(handshake) => RawPayload::SshHandshake(ssh_fields(conversation, handshake)),
+        Protocol::Http(_) | Protocol::Dns(_) => return None,
+    };
+    let process = conversation.local.and_then(|local| local.process);
+    Some(RawEvent {
+        platform,
+        provider,
+        action: SensorAction::Access,
+        normalization: SensorNormalization {
+            event_id: 0,
+            action_code: 0,
+        },
+        pid: process.map(|p| p.pid),
+        timestamp: UNIX_EPOCH + Duration::from_nanos(conversation.time_ns),
+        source_seq: None,
+        process_start_key: process.and_then(|p| {
+            (p.start_time != 0).then_some(ProcessStartKey {
+                pid: p.pid,
+                start_time: p.start_time,
+            })
+        }),
+        parent_process_start_key: None,
+        process_name: None,
+        provenance: Default::default(),
+        payload,
+    })
 }
 
 /// The event for one conversation read from a capture file.

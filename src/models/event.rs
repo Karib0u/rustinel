@@ -725,6 +725,10 @@ impl NormalizedEvent {
                 _ => None,
             },
             EventFields::TlsHandshake(f) => match key {
+                Field::Initiated => f.initiated.map(Value::Bool),
+                Field::ProcessId => f.process_id.as_deref().map(Value::String),
+                Field::ProcessImage => f.image.as_deref().map(Value::String),
+                Field::User => f.user.as_deref().map(Value::String),
                 Field::SourceIp => f.source_ip.as_deref().map(Value::String),
                 Field::SourcePort => f.source_port.as_deref().map(Value::String),
                 Field::DestinationIp => f.destination_ip.as_deref().map(Value::String),
@@ -768,6 +772,10 @@ impl NormalizedEvent {
                 }
             },
             EventFields::SshHandshake(f) => match key {
+                Field::Initiated => f.initiated.map(Value::Bool),
+                Field::ProcessId => f.process_id.as_deref().map(Value::String),
+                Field::ProcessImage => f.image.as_deref().map(Value::String),
+                Field::User => f.user.as_deref().map(Value::String),
                 Field::SourceIp => f.source_ip.as_deref().map(Value::String),
                 Field::SourcePort => f.source_port.as_deref().map(Value::String),
                 Field::DestinationIp => f.destination_ip.as_deref().map(Value::String),

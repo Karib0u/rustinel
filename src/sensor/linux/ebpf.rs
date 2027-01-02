@@ -48,7 +48,9 @@ use super::tracepoint_format::{tracepoint_exists, TracepointLayouts};
 
 mod activity;
 mod module_load;
+mod net_inspect;
 mod process_access;
+pub use net_inspect::StreamTap;
 pub(super) use process_access::method_name as access_method_name;
 
 /// Sysmon-compatible event IDs emitted for Linux events.
@@ -125,6 +127,9 @@ impl std::ops::DerefMut for LoadedEbpf {
 pub struct EbpfSensor {
     host: Arc<crate::state::HostState>,
     shutdown: Arc<AtomicBool>,
+    /// Set when network inspection is enabled. Taken by `start`, so the queue
+    /// closes when the poller ends.
+    stream_tap: std::sync::Mutex<Option<StreamTap>>,
 }
 
 impl EbpfSensor {
@@ -132,7 +137,13 @@ impl EbpfSensor {
         Self {
             host,
             shutdown: Arc::new(AtomicBool::new(false)),
+            stream_tap: Default::default(),
         }
+    }
+
+    /// Copy the start of TLS and SSH connections to `tap`.
+    pub fn tap_streams(&mut self, tap: StreamTap) {
+        *self.stream_tap.get_mut().unwrap_or_else(|e| e.into_inner()) = Some(tap);
     }
 
     /// The sensor's own accounting, or `None` before a successful `start`.
@@ -146,6 +157,7 @@ impl EbpfSensor {
         Self {
             host: Arc::new(crate::state::HostState::default()),
             shutdown: Arc::new(AtomicBool::new(false)),
+            stream_tap: Default::default(),
         }
     }
 }
@@ -226,7 +238,20 @@ impl Sensor for EbpfSensor {
             syscall_ret,
         };
         let access_config = self.agent_access_config();
+        let stream_tap = self
+            .stream_tap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         let mut loader = EbpfLoader::new();
+        if stream_tap.is_none() {
+            // Maps are created with the object, used or not. One page is the
+            // smallest ring.
+            loader
+                .map_max_entries("NET_INSPECT_RING", 4_096)
+                .map_max_entries("NET_FLOWS", 1)
+                .map_max_entries("NET_PENDING", 1);
+        }
         loader
             .override_global("AGENT_ACCESS_CONFIG", &access_config, true)
             .override_global("PROCESS_TRACEPOINT_OFFSETS", &layouts.process, true)
@@ -536,6 +561,11 @@ impl Sensor for EbpfSensor {
             }
         }
 
+        let inspection = stream_tap.and_then(|tap| {
+            let ring = net_inspect::attach(&mut bpf, &tap)?;
+            Some((ring, tap.chunks))
+        });
+
         // The last programs to load. Nothing may load after the freeze: see
         // `ActivityMonitor::attach`.
         let activity = activity::ActivityMonitor::attach(
@@ -584,6 +614,15 @@ impl Sensor for EbpfSensor {
         bpf.counters().activate();
 
         // ── Spawn polling task ───────────────────────────────────────────────
+
+        if let Some((ring, chunks)) = inspection {
+            tokio::spawn(poll_streams(
+                register_ring(ring)?,
+                chunks,
+                Arc::clone(&self.shutdown),
+                Arc::clone(&self.host),
+            ));
+        }
 
         let shutdown = Arc::clone(&self.shutdown);
         let host = Arc::clone(&self.host);
@@ -727,6 +766,41 @@ async fn run_ring_poll(
     }
 
     Ok(())
+}
+
+/// Poll the stream ring apart from the others, so that a burst of connections
+/// never delays process and file events.
+async fn poll_streams(
+    mut ring: AsyncFd<RingBuf<MapData>>,
+    chunks: Sender<crate::sensor::stream::NetworkInput>,
+    shutdown: Arc<AtomicBool>,
+    host: Arc<crate::state::HostState>,
+) {
+    let extension = host.extension::<super::LinuxHostExtension>();
+    let mut clock = BootTimeConverter::capture();
+    let mut refreshed = std::time::Instant::now();
+    loop {
+        let stopping = shutdown.load(Ordering::Relaxed);
+        if refreshed.elapsed() >= std::time::Duration::from_secs(1) {
+            clock.refresh();
+            refreshed = std::time::Instant::now();
+        }
+        net_inspect::drain(
+            ring.get_mut(),
+            &chunks,
+            &extension.ebpf,
+            &host.network_inspection,
+            clock,
+        );
+        if stopping {
+            return;
+        }
+        tokio::select! {
+            Ok(mut guard) = ring.readable_mut() => guard.clear_ready(),
+            // Wake up to check the shutdown flag when nothing connects.
+            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+        }
+    }
 }
 
 fn refresh_kernel_counters(

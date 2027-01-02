@@ -61,7 +61,8 @@ impl LivePipeline {
         // Sigma engine
         let mut sigma_engine =
             Engine::new_for_platform_with_match_debug(platform, cfg.alerts.match_debug)
-                .with_sigma_match_mode(cfg.scanner.sigma_match_mode);
+                .with_sigma_match_mode(cfg.scanner.sigma_match_mode)
+                .with_network_inspection(cfg.network_inspection.enabled);
 
         if cfg.scanner.sigma_enabled {
             info!(rules_path = ?cfg.scanner.sigma_rules_path, "Loading Sigma rules");
@@ -224,11 +225,47 @@ impl LivePipeline {
             info!(target: TARGET_CONSOLE, "IOC detection disabled by configuration");
         }
 
+        // Suricata-lite engine
+        let suricata_engine = if cfg.scanner.suricata_enabled {
+            match crate::suricata::load_rules_with_trust(
+                &cfg.scanner.suricata_rules_path,
+                &cfg.scanner.suricata_home_net,
+                true,
+                cfg.security.rules(),
+            ) {
+                Ok(engine) => {
+                    let report = engine.report();
+                    info!(
+                        target: TARGET_CONSOLE,
+                        active_rules = report.active_rules,
+                        total_rules = report.total_rules,
+                        skipped_protocol = report.skipped_protocol,
+                        skipped_keyword = report.skipped_keyword,
+                        skipped_pcre = report.skipped_pcre,
+                        parse_errors = report.parse_errors,
+                        "Suricata engine initialized"
+                    );
+                    Arc::new(engine)
+                }
+                Err(e) => {
+                    warn!(
+                        target: TARGET_CONSOLE,
+                        error = format!("{e:#}"),
+                        "Failed to load Suricata rules; Suricata detection disabled"
+                    );
+                    Arc::new(crate::suricata::SuricataEngine::disabled())
+                }
+            }
+        } else {
+            Arc::new(crate::suricata::SuricataEngine::disabled())
+        };
+
         // Detector store + hot-reload
-        let detectors = DetectorStore::new(
+        let detectors = DetectorStore::with_suricata(
             Arc::clone(&sigma_engine),
             Arc::clone(&yara_scanner),
             Arc::clone(&ioc_engine),
+            Arc::clone(&suricata_engine),
         );
 
         let mut reload_poller = None;
@@ -242,6 +279,7 @@ impl LivePipeline {
                 cfg.ioc.clone(),
                 cfg.reload.clone(),
                 cfg.alerts.match_debug,
+                cfg.network_inspection.enabled,
                 cfg.security.rules().cloned(),
                 resolved_config_path.clone(),
                 response_config.clone(),

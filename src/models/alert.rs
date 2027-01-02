@@ -89,6 +89,7 @@ pub enum DetectionEngine {
     Sigma,
     Yara,
     Ioc,
+    Suricata,
 }
 
 /// The artifact inspected for a YARA detection.

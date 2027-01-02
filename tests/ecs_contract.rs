@@ -912,3 +912,57 @@ fn replay_style_mapping_never_invents_identity() {
         );
     }
 }
+
+#[test]
+fn suricata_tls_alert_maps_engine_dataset_and_tls_fields() {
+    let event = NormalizedEvent {
+        timestamp: "2026-01-01T00:00:00Z".to_string(),
+        source_seq: None,
+        ingest_seq: 0,
+        platform: Platform::Linux,
+        provider: "ebpf".to_string(),
+        category: EventCategory::TlsHandshake,
+        event_id: 29,
+        event_id_string: "29".to_string(),
+        opcode: 0,
+        fields: EventFields::TlsHandshake(rustinel::models::TlsHandshakeFields {
+            image: Some("/usr/bin/curl".to_string()),
+            user: Some("theo".to_string()),
+            process_id: Some("4242".to_string()),
+            source_ip: Some("10.0.0.5".to_string()),
+            source_port: Some("51234".to_string()),
+            destination_ip: Some("203.0.113.10".to_string()),
+            destination_port: Some("443".to_string()),
+            server_name: Some("c2.example.test".to_string()),
+            version: Some("1.3".to_string()),
+            ja4: Some("t13d1516h2_8daaf6152771_e5627efa2ab1".to_string()),
+            post_quantum: Some(true),
+            ..Default::default()
+        }),
+        process_name: None,
+        provenance: Default::default(),
+        process_context: None,
+    };
+    let alert = Alert {
+        severity: AlertSeverity::High,
+        rule_name: "ET MALWARE Test SNI".to_string(),
+        rule_description: Some("Suricata sid:990001 rev:1".to_string()),
+        rule_id: Some("suricata::990001".to_string()),
+        sigma_metadata: None,
+        engine: DetectionEngine::Suricata,
+        event,
+        match_details: None,
+    };
+    let json = ecs_json(&alert);
+    assert_ecs_field_eq(&json, "edr.rule.engine", "Suricata");
+    assert_ecs_field_eq(&json, "event.dataset", "edr.tls");
+    assert_ecs_field_eq(&json, "rule.id", "suricata::990001");
+    assert_ecs_field_eq(&json, "tls.client.server_name", "c2.example.test");
+    assert_ecs_field_eq(
+        &json,
+        "edr.tls.client.ja4",
+        "t13d1516h2_8daaf6152771_e5627efa2ab1",
+    );
+    assert_ecs_field_eq(&json, "edr.tls.post_quantum", true);
+    assert_ecs_field_eq(&json, "process.executable", "/usr/bin/curl");
+}

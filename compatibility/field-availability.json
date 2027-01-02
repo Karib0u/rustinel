@@ -19159,6 +19159,718 @@
       "platform": "windows",
       "category": "tls_handshake",
       "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "Channel",
+      "since": "unreleased",
+      "availability": "never",
+      "reason": "live network packets are not an event log channel"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SourceIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SourcePort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "DestinationIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "DestinationPort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "ServerName",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client sent the server name extension"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsClientVersion",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ClientHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsOfferedGroups",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client sent the supported groups extension"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsKeyShareGroups",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client sent a TLS 1.3 key share"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsAlpn",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client offered application protocols"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "Ja3",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ClientHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "Ja4",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ClientHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsVersion",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCipher",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsPostQuantum",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "Ja3s",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsGroup",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server chose a named group; static RSA has none, and TLS 1.2 finite-field Diffie-Hellman sets `TlsDhBits` instead"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsDhBits",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "TLS 1.2 or older negotiated finite-field Diffie-Hellman"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertExpired",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertIssuer",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertKeyAlgorithm",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertKeyBits",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertNotAfter",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertNotBefore",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertSelfSigned",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertSerial",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertSha256",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertSignatureAlgorithm",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertSubject",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "TlsCertKeyCurve",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server certificate has an elliptic curve key, and TLS 1.2 or older was negotiated"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "packet direction was attributed to this host"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "ProcessId",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "best-effort process attribution from outbound packet context or socket inventory"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "Image",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "derived from the process cache when ProcessId is attributed"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "User",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "derived from the process cache when ProcessId is attributed"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "Channel",
+      "since": "unreleased",
+      "availability": "never",
+      "reason": "live network packets are not an event log channel"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SourceIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SourcePort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "DestinationIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "DestinationPort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshClientSoftware",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshClientProtocol",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshServerSoftware",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshServerProtocol",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshKex",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshHostKey",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshCipher",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshPostQuantum",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshMac",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the negotiated cipher does not authenticate by itself"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshDhBits",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "a finite-field key exchange was negotiated, and a group exchange also showed its prime"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "Hassh",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshClientKexAlgorithms",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "HasshServer",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshServerKexAlgorithms",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshServerHostKeyAlgorithms",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshServerCiphers",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "SshServerMacs",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "packet direction was attributed to this host"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "ProcessId",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "best-effort process attribution from outbound packet context or socket inventory"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "Image",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "derived from the process cache when ProcessId is attributed"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pktmon",
+      "source": "Microsoft-Windows-PktMon ETW",
+      "field": "User",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "derived from the process cache when ProcessId is attributed"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
       "provider": "pcap",
       "source": "capture file replay",
       "field": "Channel",
@@ -19232,7 +19944,7 @@
       "field": "TlsClientVersion",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ClientHello"
+      "reason": "the whole ClientHello was seen"
     },
     {
       "view": "sysmon",
@@ -19280,7 +19992,7 @@
       "field": "Ja3",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ClientHello"
+      "reason": "the whole ClientHello was seen"
     },
     {
       "view": "sysmon",
@@ -19292,7 +20004,7 @@
       "field": "Ja4",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ClientHello"
+      "reason": "the whole ClientHello was seen"
     },
     {
       "view": "sysmon",
@@ -19304,7 +20016,7 @@
       "field": "TlsVersion",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -19316,7 +20028,7 @@
       "field": "TlsCipher",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -19328,7 +20040,7 @@
       "field": "TlsPostQuantum",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -19340,7 +20052,7 @@
       "field": "Ja3s",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -19517,6 +20229,18 @@
       "action": "access",
       "provider": "pcap",
       "source": "capture file replay",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "never",
+      "reason": "a capture file does not say which end was the captured host"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pcap",
+      "source": "capture file replay",
       "field": "ProcessId",
       "since": "unreleased",
       "availability": "never",
@@ -19612,7 +20336,7 @@
       "field": "SshClientSoftware",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's version line"
+      "reason": "the client's version line was seen"
     },
     {
       "view": "sysmon",
@@ -19624,7 +20348,7 @@
       "field": "SshClientProtocol",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's version line"
+      "reason": "the client's version line was seen"
     },
     {
       "view": "sysmon",
@@ -19636,7 +20360,7 @@
       "field": "SshServerSoftware",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's version line"
+      "reason": "the server's version line was seen"
     },
     {
       "view": "sysmon",
@@ -19648,7 +20372,7 @@
       "field": "SshServerProtocol",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's version line"
+      "reason": "the server's version line was seen"
     },
     {
       "view": "sysmon",
@@ -19660,7 +20384,7 @@
       "field": "SshKex",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -19672,7 +20396,7 @@
       "field": "SshHostKey",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -19684,7 +20408,7 @@
       "field": "SshCipher",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -19696,7 +20420,7 @@
       "field": "SshPostQuantum",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -19732,7 +20456,7 @@
       "field": "Hassh",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's algorithms"
+      "reason": "the client's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -19744,7 +20468,7 @@
       "field": "SshClientKexAlgorithms",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's algorithms"
+      "reason": "the client's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -19756,7 +20480,7 @@
       "field": "HasshServer",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -19768,7 +20492,7 @@
       "field": "SshServerKexAlgorithms",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -19780,7 +20504,7 @@
       "field": "SshServerHostKeyAlgorithms",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -19792,7 +20516,7 @@
       "field": "SshServerCiphers",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -19804,7 +20528,19 @@
       "field": "SshServerMacs",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "windows",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pcap",
+      "source": "capture file replay",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "never",
+      "reason": "a capture file does not say which end was the captured host"
     },
     {
       "view": "sysmon",
@@ -26010,6 +26746,690 @@
       "platform": "linux",
       "category": "tls_handshake",
       "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SourceIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SourcePort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "DestinationIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "DestinationPort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "ServerName",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client sent the server name extension"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsClientVersion",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ClientHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsOfferedGroups",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client sent the supported groups extension"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsKeyShareGroups",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client sent a TLS 1.3 key share"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsAlpn",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client offered application protocols"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "Ja3",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ClientHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "Ja4",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ClientHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsVersion",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCipher",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsPostQuantum",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "Ja3s",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsGroup",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server chose a named group; static RSA has none, and TLS 1.2 finite-field Diffie-Hellman sets `TlsDhBits` instead"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsDhBits",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "TLS 1.2 or older negotiated finite-field Diffie-Hellman"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertExpired",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertIssuer",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertKeyAlgorithm",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertKeyBits",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertNotAfter",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertNotBefore",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertSelfSigned",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertSerial",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertSha256",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertSignatureAlgorithm",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertSubject",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "TlsCertKeyCurve",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server certificate has an elliptic curve key, and TLS 1.2 or older was negotiated"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "ProcessId",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "Image",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "derived from the process cache"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "User",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the effective UID can be read from task credentials"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SourceIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SourcePort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "DestinationIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "DestinationPort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshClientSoftware",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshClientProtocol",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshServerSoftware",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshServerProtocol",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshKex",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshHostKey",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshCipher",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshPostQuantum",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshMac",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the negotiated cipher does not authenticate by itself"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshDhBits",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "a finite-field key exchange was negotiated, and a group exchange also showed its prime"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "Hassh",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshClientKexAlgorithms",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "HasshServer",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshServerKexAlgorithms",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshServerHostKeyAlgorithms",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshServerCiphers",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "SshServerMacs",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "ProcessId",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "Image",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "derived from the process cache"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "ebpf",
+      "source": "tcp_sendmsg and tcp_recvmsg",
+      "field": "User",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the effective UID can be read from task credentials"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
       "provider": "pcap",
       "source": "capture file replay",
       "field": "Channel",
@@ -26083,7 +27503,7 @@
       "field": "TlsClientVersion",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ClientHello"
+      "reason": "the whole ClientHello was seen"
     },
     {
       "view": "sysmon",
@@ -26131,7 +27551,7 @@
       "field": "Ja3",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ClientHello"
+      "reason": "the whole ClientHello was seen"
     },
     {
       "view": "sysmon",
@@ -26143,7 +27563,7 @@
       "field": "Ja4",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ClientHello"
+      "reason": "the whole ClientHello was seen"
     },
     {
       "view": "sysmon",
@@ -26155,7 +27575,7 @@
       "field": "TlsVersion",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -26167,7 +27587,7 @@
       "field": "TlsCipher",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -26179,7 +27599,7 @@
       "field": "TlsPostQuantum",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -26191,7 +27611,7 @@
       "field": "Ja3s",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -26368,6 +27788,18 @@
       "action": "access",
       "provider": "pcap",
       "source": "capture file replay",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "never",
+      "reason": "a capture file does not say which end was the captured host"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pcap",
+      "source": "capture file replay",
       "field": "ProcessId",
       "since": "unreleased",
       "availability": "never",
@@ -26463,7 +27895,7 @@
       "field": "SshClientSoftware",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's version line"
+      "reason": "the client's version line was seen"
     },
     {
       "view": "sysmon",
@@ -26475,7 +27907,7 @@
       "field": "SshClientProtocol",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's version line"
+      "reason": "the client's version line was seen"
     },
     {
       "view": "sysmon",
@@ -26487,7 +27919,7 @@
       "field": "SshServerSoftware",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's version line"
+      "reason": "the server's version line was seen"
     },
     {
       "view": "sysmon",
@@ -26499,7 +27931,7 @@
       "field": "SshServerProtocol",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's version line"
+      "reason": "the server's version line was seen"
     },
     {
       "view": "sysmon",
@@ -26511,7 +27943,7 @@
       "field": "SshKex",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -26523,7 +27955,7 @@
       "field": "SshHostKey",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -26535,7 +27967,7 @@
       "field": "SshCipher",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -26547,7 +27979,7 @@
       "field": "SshPostQuantum",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -26583,7 +28015,7 @@
       "field": "Hassh",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's algorithms"
+      "reason": "the client's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -26595,7 +28027,7 @@
       "field": "SshClientKexAlgorithms",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's algorithms"
+      "reason": "the client's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -26607,7 +28039,7 @@
       "field": "HasshServer",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -26619,7 +28051,7 @@
       "field": "SshServerKexAlgorithms",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -26631,7 +28063,7 @@
       "field": "SshServerHostKeyAlgorithms",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -26643,7 +28075,7 @@
       "field": "SshServerCiphers",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -26655,7 +28087,19 @@
       "field": "SshServerMacs",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "linux",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pcap",
+      "source": "capture file replay",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "never",
+      "reason": "a capture file does not say which end was the captured host"
     },
     {
       "view": "sysmon",
@@ -28065,6 +29509,718 @@
       "platform": "macos",
       "category": "tls_handshake",
       "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "Channel",
+      "since": "unreleased",
+      "availability": "never",
+      "reason": "live network packets are not an event log channel"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SourceIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SourcePort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "DestinationIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "DestinationPort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "ServerName",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client sent the server name extension"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsClientVersion",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ClientHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsOfferedGroups",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client sent the supported groups extension"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsKeyShareGroups",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client sent a TLS 1.3 key share"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsAlpn",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client offered application protocols"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "Ja3",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ClientHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "Ja4",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ClientHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsVersion",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCipher",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsPostQuantum",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "Ja3s",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the whole ServerHello was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsGroup",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server chose a named group; static RSA has none, and TLS 1.2 finite-field Diffie-Hellman sets `TlsDhBits` instead"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsDhBits",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "TLS 1.2 or older negotiated finite-field Diffie-Hellman"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertExpired",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertIssuer",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertKeyAlgorithm",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertKeyBits",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertNotAfter",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertNotBefore",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertSelfSigned",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertSerial",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertSha256",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertSignatureAlgorithm",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertSubject",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server sent a certificate under TLS 1.2 or older; TLS 1.3 encrypts it"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "TlsCertKeyCurve",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server certificate has an elliptic curve key, and TLS 1.2 or older was negotiated"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "packet direction was attributed to this host"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "ProcessId",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "best-effort process attribution from outbound packet context or socket inventory"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "Image",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "derived from the process cache when ProcessId is attributed"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "User",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "derived from the process cache when ProcessId is attributed"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "Channel",
+      "since": "unreleased",
+      "availability": "never",
+      "reason": "live network packets are not an event log channel"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SourceIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SourcePort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "DestinationIp",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "DestinationPort",
+      "since": "unreleased",
+      "availability": "always"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshClientSoftware",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshClientProtocol",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshServerSoftware",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshServerProtocol",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's version line was seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshKex",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshHostKey",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshCipher",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshPostQuantum",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the algorithms of both sides were seen, and they have one in common"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshMac",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the negotiated cipher does not authenticate by itself"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshDhBits",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "a finite-field key exchange was negotiated, and a group exchange also showed its prime"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "Hassh",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshClientKexAlgorithms",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the client's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "HasshServer",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshServerKexAlgorithms",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshServerHostKeyAlgorithms",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshServerCiphers",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "SshServerMacs",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "packet direction was attributed to this host"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "ProcessId",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "best-effort process attribution from outbound packet context or socket inventory"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "Image",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "derived from the process cache when ProcessId is attributed"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "bpf",
+      "source": "/dev/bpf",
+      "field": "User",
+      "since": "unreleased",
+      "availability": "conditional",
+      "reason": "derived from the process cache when ProcessId is attributed"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
       "provider": "pcap",
       "source": "capture file replay",
       "field": "Channel",
@@ -28138,7 +30294,7 @@
       "field": "TlsClientVersion",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ClientHello"
+      "reason": "the whole ClientHello was seen"
     },
     {
       "view": "sysmon",
@@ -28186,7 +30342,7 @@
       "field": "Ja3",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ClientHello"
+      "reason": "the whole ClientHello was seen"
     },
     {
       "view": "sysmon",
@@ -28198,7 +30354,7 @@
       "field": "Ja4",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ClientHello"
+      "reason": "the whole ClientHello was seen"
     },
     {
       "view": "sysmon",
@@ -28210,7 +30366,7 @@
       "field": "TlsVersion",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -28222,7 +30378,7 @@
       "field": "TlsCipher",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -28234,7 +30390,7 @@
       "field": "TlsPostQuantum",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -28246,7 +30402,7 @@
       "field": "Ja3s",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the whole ServerHello"
+      "reason": "the whole ServerHello was seen"
     },
     {
       "view": "sysmon",
@@ -28423,6 +30579,18 @@
       "action": "access",
       "provider": "pcap",
       "source": "capture file replay",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "never",
+      "reason": "a capture file does not say which end was the captured host"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "tls_handshake",
+      "action": "access",
+      "provider": "pcap",
+      "source": "capture file replay",
       "field": "ProcessId",
       "since": "unreleased",
       "availability": "never",
@@ -28518,7 +30686,7 @@
       "field": "SshClientSoftware",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's version line"
+      "reason": "the client's version line was seen"
     },
     {
       "view": "sysmon",
@@ -28530,7 +30698,7 @@
       "field": "SshClientProtocol",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's version line"
+      "reason": "the client's version line was seen"
     },
     {
       "view": "sysmon",
@@ -28542,7 +30710,7 @@
       "field": "SshServerSoftware",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's version line"
+      "reason": "the server's version line was seen"
     },
     {
       "view": "sysmon",
@@ -28554,7 +30722,7 @@
       "field": "SshServerProtocol",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's version line"
+      "reason": "the server's version line was seen"
     },
     {
       "view": "sysmon",
@@ -28566,7 +30734,7 @@
       "field": "SshKex",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -28578,7 +30746,7 @@
       "field": "SshHostKey",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -28590,7 +30758,7 @@
       "field": "SshCipher",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -28602,7 +30770,7 @@
       "field": "SshPostQuantum",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the algorithms of both sides, and they have one in common"
+      "reason": "the algorithms of both sides were seen, and they have one in common"
     },
     {
       "view": "sysmon",
@@ -28638,7 +30806,7 @@
       "field": "Hassh",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's algorithms"
+      "reason": "the client's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -28650,7 +30818,7 @@
       "field": "SshClientKexAlgorithms",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the client's algorithms"
+      "reason": "the client's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -28662,7 +30830,7 @@
       "field": "HasshServer",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -28674,7 +30842,7 @@
       "field": "SshServerKexAlgorithms",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -28686,7 +30854,7 @@
       "field": "SshServerHostKeyAlgorithms",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -28698,7 +30866,7 @@
       "field": "SshServerCiphers",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
     },
     {
       "view": "sysmon",
@@ -28710,7 +30878,19 @@
       "field": "SshServerMacs",
       "since": "unreleased",
       "availability": "conditional",
-      "reason": "the capture holds the server's algorithms"
+      "reason": "the server's algorithms were seen"
+    },
+    {
+      "view": "sysmon",
+      "platform": "macos",
+      "category": "ssh_handshake",
+      "action": "access",
+      "provider": "pcap",
+      "source": "capture file replay",
+      "field": "Initiated",
+      "since": "unreleased",
+      "availability": "never",
+      "reason": "a capture file does not say which end was the captured host"
     },
     {
       "view": "sysmon",

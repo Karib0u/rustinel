@@ -6,12 +6,17 @@
 //! buffers are freed and later packets are dropped after one table lookup.
 //! DNS over UDP needs no state: each message is one packet.
 //!
+//! Traffic comes as packets from a capture file ([`FlowTable::push_frame`]) or
+//! as pieces of one socket's streams from a live sensor
+//! ([`FlowTable::push_chunk`]).
+//!
 //! Three ceilings bound memory whatever the traffic looks like: the number of
 //! connections, the bytes read per direction, and the bytes held in total. At a
 //! ceiling the least recently active connection goes first.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
+use std::time::Duration;
 
 use super::http::{Request, RequestReader};
 use super::ssh::{self, SshReader};
@@ -21,6 +26,7 @@ use crate::sensor::dns;
 use crate::sensor::packet::{
     self, Transport, TCP_FLAG_ACK, TCP_FLAG_FIN, TCP_FLAG_RST, TCP_FLAG_SYN,
 };
+use crate::sensor::stream::{PacketFrame, SocketId, StreamAction, StreamChunk, StreamProcess};
 
 /// Out-of-order segments kept per direction.
 const MAX_PENDING_SEGMENTS: usize = 32;
@@ -94,13 +100,23 @@ pub struct Conversation {
     pub client: Endpoint,
     pub server: Endpoint,
     pub protocol: Protocol,
+    /// This host's end, when a live sensor saw it.
+    pub local: Option<LocalEnd>,
+}
+
+/// What a live sensor says about this host's end that offline packets do not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalEnd {
+    pub process: Option<StreamProcess>,
+    /// Whether this host is the client.
+    pub initiated: bool,
 }
 
 /// What was read of a connection so far.
 #[derive(Default)]
 struct Observed {
     tls: tls::Handshake,
-    /// By side of the [`FlowKey`]: the role is not always known yet.
+    /// By side of [`Active::ends`]: the role is not always known yet.
     ssh: [ssh::Side; 2],
     http: Option<Request>,
 }
@@ -198,9 +214,18 @@ impl Reader {
     }
 }
 
-/// Both directions of a connection share one key: the lower endpoint first.
+/// What makes two pieces of traffic the same connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct FlowKey([Endpoint; 2]);
+enum FlowKey {
+    /// Both directions of packets share one key: the lower endpoint first.
+    Packets([Endpoint; 2]),
+    /// Two sockets of this host can be the two ends of one connection, and
+    /// each belongs to its own process.
+    Socket(SocketId),
+}
+
+/// The local end is the first of a socket's two sides.
+const LOCAL: usize = 0;
 
 #[derive(Default)]
 struct Stream {
@@ -304,8 +329,13 @@ impl Stream {
 }
 
 /// A connection whose start is still being read.
-#[derive(Default)]
 struct Active {
+    ends: [Endpoint; 2],
+    /// The first process seen on the connection, for a live sensor.
+    process: Option<StreamProcess>,
+    /// Which side of [`Active::ends`] belongs to this host, when known.
+    local_side: Option<usize>,
+    seen_ns: u64,
     streams: [Stream; 2],
     observed: Observed,
     /// When the first message was complete.
@@ -317,6 +347,20 @@ struct Active {
 }
 
 impl Active {
+    fn new(ends: [Endpoint; 2], tick: u64) -> Self {
+        Self {
+            ends,
+            process: None,
+            local_side: None,
+            seen_ns: 0,
+            streams: Default::default(),
+            observed: Observed::default(),
+            time_ns: None,
+            client: None,
+            tick,
+        }
+    }
+
     fn buffered(&self) -> usize {
         self.streams.iter().map(Stream::buffered).sum()
     }
@@ -329,15 +373,15 @@ impl Active {
             || self.streams.iter().all(|stream| !stream.is_open())
     }
 
-    /// The client's side of the [`FlowKey`].
-    fn client_side(&self, key: &FlowKey) -> usize {
+    /// The client's side of [`Active::ends`].
+    fn client_side(&self) -> usize {
         let claimed = |side: usize| self.observed.ssh[side].claims_client();
         self.client
             .or_else(|| claimed(0).map(|client| usize::from(!client)))
             .or_else(|| claimed(1).map(usize::from))
             // A capture that starts late can miss every sign of a role.
             // Servers listen on the lower port.
-            .unwrap_or_else(|| usize::from(key.0[0].1 < key.0[1].1))
+            .unwrap_or_else(|| usize::from(self.ends[0].1 < self.ends[1].1))
     }
 }
 
@@ -425,18 +469,174 @@ impl FlowTable {
         let source = (packet.src_ip, src_port);
         let destination = (packet.dst_ip, dst_port);
         let side = usize::from(source > destination);
-        let key = FlowKey(if side == 0 {
+        let ends = if side == 0 {
             [source, destination]
         } else {
             [destination, source]
-        });
-        self.push_segment(key, side, time_ns, seq, flags, payload, out);
+        };
+        self.push_segment(ends, side, time_ns, seq, flags, payload, out);
+    }
+
+    /// Follow one live link-layer frame from Windows PktMon or macOS BPF,
+    /// adding any finished TLS or SSH conversation to `out`.
+    pub fn push_live_frame(&mut self, frame: &PacketFrame, out: &mut Vec<Conversation>) {
+        self.stats.packets += 1;
+        let cut = frame.payload.len() < frame.wire_len;
+        if cut {
+            self.stats.cut_packets += 1;
+        }
+        let Some(packet) = packet::parse(frame.link_type, &frame.payload) else {
+            self.stats.ignored_packets += 1;
+            return;
+        };
+        if packet.src_ip.is_loopback() || packet.dst_ip.is_loopback() {
+            self.stats.ignored_packets += 1;
+            return;
+        }
+        let Transport::Tcp {
+            src_port,
+            dst_port,
+            seq,
+            flags,
+            payload,
+        } = packet.transport
+        else {
+            self.stats.ignored_packets += 1;
+            return;
+        };
+        let source = (packet.src_ip, src_port);
+        let destination = (packet.dst_ip, dst_port);
+        let side = usize::from(source > destination);
+        let ends = if side == 0 {
+            [source, destination]
+        } else {
+            [destination, source]
+        };
+        let key = FlowKey::Packets(ends);
+        let syn = flags & TCP_FLAG_SYN != 0;
+        if !syn
+            && flags & TCP_FLAG_RST == 0
+            && matches!(self.flows.get(&key), Some(Flow::Bypassed(_)))
+        {
+            return;
+        }
+        let seq = if syn { seq.wrapping_add(1) } else { seq };
+
+        if syn && flags & TCP_FLAG_ACK == 0 {
+            let reused = match self.flows.get(&key) {
+                Some(Flow::Bypassed(_)) => true,
+                Some(Flow::Active(active)) => {
+                    active.streams[side].base.is_some_and(|base| base != seq)
+                }
+                None => false,
+            };
+            if reused {
+                self.close(key, out);
+            }
+        }
+
+        if !self.flows.contains_key(&key) {
+            if !syn && payload.is_empty() {
+                return;
+            }
+            let mut active = self.open(key, ends, out);
+            active.seen_ns = frame.time_ns;
+            self.flows.insert(key, Flow::Active(active));
+        }
+
+        if let Some(Flow::Active(active)) = self.flows.get_mut(&key) {
+            if syn {
+                active.streams[side].base.get_or_insert(seq);
+                let opener = if flags & TCP_FLAG_ACK == 0 {
+                    side
+                } else {
+                    1 - side
+                };
+                active.client.get_or_insert(opener);
+            }
+            if let Some(process) = frame.process {
+                active.process.get_or_insert(process);
+            }
+            if let Some(outbound) = frame.outbound {
+                let local_side = if outbound { side } else { 1 - side };
+                active.local_side.get_or_insert(local_side);
+            }
+            active.streams[side].finished |= flags & TCP_FLAG_FIN != 0;
+        }
+        self.feed(key, side, frame.time_ns, seq, payload, out);
+        // A truncated TCP payload leaves a hole in the byte stream: stop reading
+        // this direction immediately instead of holding out-of-order segments.
+        if cut && !payload.is_empty() {
+            if let Some(Flow::Active(active)) = self.flows.get_mut(&key) {
+                if active.streams[side].is_open() {
+                    let before = active.buffered();
+                    let stream = &mut active.streams[side];
+                    stream.progress = Some(Progress::Done);
+                    stream.over_limit = true;
+                    stream.pending = BTreeMap::new();
+                    stream.pending_bytes = 0;
+                    self.buffered = self.buffered - before + active.buffered();
+                }
+            }
+        }
+        self.settle(key, flags & TCP_FLAG_RST != 0, out);
+    }
+
+    /// Follow one piece of a socket's streams, adding any finished
+    /// conversation to `out`.
+    pub fn push_chunk(&mut self, chunk: &StreamChunk, out: &mut Vec<Conversation>) {
+        self.stats.packets += 1;
+        let key = FlowKey::Socket(chunk.socket);
+        let (side, offset) = match chunk.action {
+            StreamAction::Sent { offset } => (LOCAL, offset),
+            StreamAction::Received { offset } => (1 - LOCAL, offset),
+            StreamAction::Closed => return self.close(key, out),
+        };
+        if matches!(self.flows.get(&key), Some(Flow::Bypassed(_))) {
+            return;
+        }
+        if !self.flows.contains_key(&key) {
+            let mut active = self.open(key, [chunk.local, chunk.remote], out);
+            active.process = Some(chunk.process);
+            active.local_side = Some(LOCAL);
+            active.seen_ns = chunk.time_ns;
+            // The sensor counts from the first byte it saw.
+            for stream in &mut active.streams {
+                stream.base = Some(0);
+            }
+            self.flows.insert(key, Flow::Active(active));
+        }
+        self.feed(key, side, chunk.time_ns, offset, &chunk.payload, out);
+        self.settle(key, false, out);
+    }
+
+    /// Give up connections that have been quiet for `idle`, returning what was
+    /// read of them.
+    pub fn expire(&mut self, now_ns: u64, idle: Duration, out: &mut Vec<Conversation>) {
+        let idle = u64::try_from(idle.as_nanos()).unwrap_or(u64::MAX);
+        while let Some((_, key)) = self.active.first_key_value() {
+            let key = *key;
+            let quiet = match self.flows.get(&key) {
+                Some(Flow::Active(active)) => now_ns.saturating_sub(active.seen_ns) >= idle,
+                _ => true,
+            };
+            if !quiet {
+                return;
+            }
+            // Later traffic of the same connection has nothing new to say.
+            self.bypass(key, out);
+        }
+    }
+
+    /// Connections whose start is still being read.
+    pub fn active(&self) -> usize {
+        self.active.len()
     }
 
     #[allow(clippy::too_many_arguments)]
     fn push_segment(
         &mut self,
-        key: FlowKey,
+        ends: [Endpoint; 2],
         side: usize,
         time_ns: u64,
         seq: u32,
@@ -444,7 +644,14 @@ impl FlowTable {
         payload: &[u8],
         out: &mut Vec<Conversation>,
     ) {
+        let key = FlowKey::Packets(ends);
         let syn = flags & TCP_FLAG_SYN != 0;
+        if !syn
+            && flags & TCP_FLAG_RST == 0
+            && matches!(self.flows.get(&key), Some(Flow::Bypassed(_)))
+        {
+            return;
+        }
         // The first payload byte follows the sequence number a SYN uses.
         let seq = if syn { seq.wrapping_add(1) } else { seq };
 
@@ -466,43 +673,65 @@ impl FlowTable {
             if !syn && payload.is_empty() {
                 return;
             }
-            self.make_room(out);
-            self.tick += 1;
-            self.active.insert(self.tick, key);
-            let active = Active {
-                tick: self.tick,
-                ..Active::default()
-            };
-            self.flows.insert(key, Flow::Active(Box::new(active)));
+            let active = self.open(key, ends, out);
+            self.flows.insert(key, Flow::Active(active));
         }
 
-        let Some(Flow::Active(active)) = self.flows.get_mut(&key) else {
-            if flags & TCP_FLAG_RST != 0 {
-                self.close(key, out);
+        if let Some(Flow::Active(active)) = self.flows.get_mut(&key) {
+            if syn {
+                active.streams[side].base.get_or_insert(seq);
+                let opener = if flags & TCP_FLAG_ACK == 0 {
+                    side
+                } else {
+                    1 - side
+                };
+                active.client.get_or_insert(opener);
             }
+            active.streams[side].finished |= flags & TCP_FLAG_FIN != 0;
+        }
+        self.feed(key, side, time_ns, seq, payload, out);
+        self.settle(key, flags & TCP_FLAG_RST != 0, out);
+    }
+
+    /// Make room for a connection and register it. The caller inserts it.
+    fn open(
+        &mut self,
+        key: FlowKey,
+        ends: [Endpoint; 2],
+        out: &mut Vec<Conversation>,
+    ) -> Box<Active> {
+        self.make_room(out);
+        self.tick += 1;
+        self.active.insert(self.tick, key);
+        Box::new(Active::new(ends, self.tick))
+    }
+
+    /// Give one side's bytes to its reader.
+    fn feed(
+        &mut self,
+        key: FlowKey,
+        side: usize,
+        time_ns: u64,
+        seq: u32,
+        payload: &[u8],
+        out: &mut Vec<Conversation>,
+    ) {
+        if payload.is_empty() {
+            return;
+        }
+        let Some(Flow::Active(active)) = self.flows.get_mut(&key) else {
             return;
         };
         let before = active.buffered();
-        let stream = &mut active.streams[side];
-        if syn {
-            stream.base.get_or_insert(seq);
-            let opener = if flags & TCP_FLAG_ACK == 0 {
-                side
-            } else {
-                1 - side
-            };
-            active.client.get_or_insert(opener);
-        }
         let had_server = active.observed.tls.server.is_some();
         let had_client = active.observed.tls.client.is_some();
-        stream.push(
+        active.streams[side].push(
             seq,
             payload,
             self.limits.max_inspect_bytes,
             side,
             &mut active.observed,
         );
-        stream.finished |= flags & TCP_FLAG_FIN != 0;
         // What a side says outranks who opened the connection.
         if (!had_client && active.observed.tls.client.is_some()) || active.observed.http.is_some() {
             active.client = Some(side);
@@ -512,25 +741,33 @@ impl FlowTable {
         if active.time_ns.is_none() && !active.observed.is_empty() {
             active.time_ns = Some(time_ns);
         }
-        if !payload.is_empty() {
-            self.active.remove(&active.tick);
-            self.tick += 1;
-            active.tick = self.tick;
-            self.active.insert(self.tick, key);
-        }
+        active.seen_ns = time_ns;
+        self.active.remove(&active.tick);
+        self.tick += 1;
+        active.tick = self.tick;
+        self.active.insert(self.tick, key);
         self.buffered = self.buffered - before + active.buffered();
-
-        let closed =
-            flags & TCP_FLAG_RST != 0 || active.streams.iter().all(|stream| stream.finished);
-        if closed {
-            self.close(key, out);
-        } else if active.is_settled() {
-            self.bypass(key, out);
-        }
         while self.buffered > self.limits.max_buffered_bytes {
             if !self.evict_active(out) {
                 break;
             }
+        }
+    }
+
+    /// Report a connection that has nothing more to offer.
+    fn settle(&mut self, key: FlowKey, reset: bool, out: &mut Vec<Conversation>) {
+        let (closed, settled) = match self.flows.get(&key) {
+            Some(Flow::Active(active)) => (
+                reset || active.streams.iter().all(|stream| stream.finished),
+                active.is_settled(),
+            ),
+            Some(Flow::Bypassed(_)) => (reset, false),
+            None => return,
+        };
+        if closed {
+            self.close(key, out);
+        } else if settled {
+            self.bypass(key, out);
         }
     }
 
@@ -564,7 +801,7 @@ impl FlowTable {
     /// Forget a connection, returning what was read of it.
     fn close(&mut self, key: FlowKey, out: &mut Vec<Conversation>) {
         match self.flows.remove(&key) {
-            Some(Flow::Active(active)) => self.report(key, *active, out),
+            Some(Flow::Active(active)) => self.report(*active, out),
             Some(Flow::Bypassed(tick)) => {
                 self.bypassed.remove(&tick);
             }
@@ -580,7 +817,7 @@ impl FlowTable {
         self.flows.insert(key, Flow::Bypassed(self.tick));
     }
 
-    fn report(&mut self, key: FlowKey, active: Active, out: &mut Vec<Conversation>) {
+    fn report(&mut self, active: Active, out: &mut Vec<Conversation>) {
         self.active.remove(&active.tick);
         self.buffered -= active.buffered();
         let incomplete = active
@@ -591,7 +828,12 @@ impl FlowTable {
         if incomplete {
             self.stats.incomplete += 1;
         }
-        let client = active.client_side(&key);
+        let client = active.client_side();
+        let local = active.local_side.map(|local_side| LocalEnd {
+            process: active.process,
+            initiated: client == local_side,
+        });
+        let ends = active.ends;
         let time_ns = active.time_ns.unwrap_or_default();
         let Observed { tls, ssh, http } = active.observed;
         let protocol = if !tls.is_empty() {
@@ -614,9 +856,10 @@ impl FlowTable {
         };
         out.push(Conversation {
             time_ns,
-            client: key.0[client],
-            server: key.0[1 - client],
+            client: ends[client],
+            server: ends[1 - client],
             protocol,
+            local,
         });
     }
 }
@@ -649,6 +892,7 @@ pub fn dns_conversation(time_ns: u64, ends: [Endpoint; 2], payload: &[u8]) -> Op
         client,
         server,
         protocol: Protocol::Dns(message),
+        local: None,
     })
 }
 
@@ -843,6 +1087,92 @@ mod tests {
         assert_eq!(flow.table.stats().incomplete, 1, "no algorithms were seen");
     }
 
+    fn chunk(generation: u64, action: StreamAction, payload: &[u8]) -> StreamChunk {
+        StreamChunk {
+            socket: SocketId {
+                address: 1,
+                generation,
+            },
+            time_ns: 7,
+            local: CLIENT,
+            remote: SERVER,
+            process: StreamProcess {
+                pid: 42,
+                start_time: 9,
+                uid: Some(0),
+            },
+            action,
+            payload: payload.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_socket_names_its_process_and_who_opened_the_connection() {
+        for initiated in [true, false] {
+            let mut table = FlowTable::new(Limits::default());
+            let mut out = Vec::new();
+            let (hello, answer) = (client_stream(), server_stream());
+            let sent = |offset| StreamAction::Sent { offset };
+            let received = |offset| StreamAction::Received { offset };
+            let first = |offset| {
+                if initiated {
+                    sent(offset)
+                } else {
+                    received(offset)
+                }
+            };
+            let second = |offset| {
+                if initiated {
+                    received(offset)
+                } else {
+                    sent(offset)
+                }
+            };
+            // OpenSSL reads the record header and its body apart.
+            table.push_chunk(&chunk(1, first(0), &hello[..5]), &mut out);
+            table.push_chunk(&chunk(1, first(5), &hello[5..]), &mut out);
+            table.push_chunk(&chunk(1, second(0), &answer), &mut out);
+            assert_eq!(out.len(), 1);
+            let local = out[0].local.expect("a live conversation");
+            assert_eq!(
+                (local.initiated, local.process.map(|p| p.pid)),
+                (initiated, Some(42))
+            );
+            let ends = if initiated {
+                (CLIENT, SERVER)
+            } else {
+                (SERVER, CLIENT)
+            };
+            assert_eq!((out[0].client, out[0].server), ends);
+
+            // The kernel reuses the address for the next socket.
+            table.push_chunk(&chunk(1, StreamAction::Closed, b""), &mut out);
+            table.push_chunk(&chunk(2, first(0), &hello), &mut out);
+            table.push_chunk(&chunk(2, StreamAction::Closed, b""), &mut out);
+            assert_eq!(out.len(), 2, "an unanswered hello is reported at close");
+            assert!(tls(&out[1]).server.is_none());
+            assert_eq!(table.active(), 0);
+        }
+    }
+
+    #[test]
+    fn a_quiet_connection_is_reported_once_and_then_ignored() {
+        let mut table = FlowTable::new(Limits::default());
+        let mut out = Vec::new();
+        let sent = StreamAction::Sent { offset: 0 };
+        table.push_chunk(&chunk(1, sent, &client_stream()), &mut out);
+        table.expire(7 + 999, Duration::from_nanos(1_000), &mut out);
+        assert!(out.is_empty());
+        table.expire(7 + 1_000, Duration::from_nanos(1_000), &mut out);
+        assert_eq!(out.len(), 1);
+        table.push_chunk(
+            &chunk(1, StreamAction::Received { offset: 0 }, &server_stream()),
+            &mut out,
+        );
+        table.finish(&mut out);
+        assert_eq!(out.len(), 1);
+    }
+
     #[test]
     fn every_ceiling_holds_under_a_flood_of_partial_handshakes() {
         let limits = Limits {
@@ -889,5 +1219,65 @@ mod tests {
         assert!(flow.table.active.is_empty());
         assert_eq!(flow.table.buffered(), 0);
         assert_eq!(flow.table.stats().incomplete, 1);
+    }
+
+    #[test]
+    fn live_frames_preserve_process_direction_and_stop_on_truncation() {
+        let mut table = FlowTable::new(Limits::default());
+        let mut out = Vec::new();
+        let proc = StreamProcess {
+            pid: 9012,
+            start_time: 0,
+            uid: None,
+        };
+        let tx_hello = segment(CLIENT, SERVER, 1_001, TCP_FLAG_ACK, &client_stream());
+        let rx_answer = segment(SERVER, CLIENT, 5_001, TCP_FLAG_ACK, &server_stream());
+        table.push_live_frame(
+            &PacketFrame {
+                time_ns: 10,
+                link_type: DLT_RAW,
+                wire_len: tx_hello.len(),
+                payload: tx_hello,
+                process: Some(proc),
+                outbound: Some(true),
+            },
+            &mut out,
+        );
+        table.push_live_frame(
+            &PacketFrame {
+                time_ns: 20,
+                link_type: DLT_RAW,
+                wire_len: rx_answer.len(),
+                payload: rx_answer,
+                process: None,
+                outbound: Some(false),
+            },
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        let local = out[0].local.expect("local end");
+        assert!(local.initiated);
+        assert_eq!(local.process.map(|p| p.pid), Some(9012));
+        assert_eq!(tls(&out[0]).group(), Some(0x11ec));
+
+        // A truncated packet must stop reading its direction rather than stall.
+        let full = segment(CLIENT, SERVER, 2_001, TCP_FLAG_ACK, &client_stream());
+        let cut = full[..full.len() - 10].to_vec();
+        let mut out2 = Vec::new();
+        let mut table2 = FlowTable::new(Limits::default());
+        table2.push_live_frame(
+            &PacketFrame {
+                time_ns: 30,
+                link_type: DLT_RAW,
+                wire_len: full.len(),
+                payload: cut,
+                process: None,
+                outbound: Some(true),
+            },
+            &mut out2,
+        );
+        assert_eq!(table2.stats().cut_packets, 1);
+        table2.finish(&mut out2);
+        assert_eq!(table2.stats().incomplete, 1);
     }
 }

@@ -37,6 +37,7 @@ const LAYERS: &[&[&str]] = &[
         "scanner",
         "capture",
         "netinspect",
+        "suricata",
     ],
     &["engine"],
     // Pipeline stages between the engine and artifact resolution.

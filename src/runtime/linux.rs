@@ -1,11 +1,12 @@
 use crate::config::AppConfig;
 use crate::runtime::capture::{run_capture as capture, CaptureOptions};
 use crate::runtime::live::run_live;
+use crate::runtime::netinspect::NetworkInspection;
 use crate::runtime::sensors::{
     BoxFuture, Direct, LiveSensor, Member, PlatformRuntime, RunMode, SensorSet, StartFailure,
 };
 use crate::runtime::signals::ShutdownSignals;
-use crate::sensor::linux::{EbpfSensor, JournalAuthSensor};
+use crate::sensor::linux::{EbpfSensor, JournalAuthSensor, StreamTap};
 use crate::sensor::{Platform, RawEvent, Sensor};
 use crate::state::HostState;
 use std::sync::Arc;
@@ -13,7 +14,16 @@ use tokio::runtime::Builder;
 use tokio::sync::mpsc::Sender;
 
 fn sensors(config: &AppConfig, host: &Arc<HostState>, mode: RunMode) -> SensorSet {
-    let ebpf = EbpfSensor::with_host_state(Arc::clone(host));
+    let mut ebpf = EbpfSensor::with_host_state(Arc::clone(host));
+    let inspection = &config.network_inspection;
+    let inspection = inspection.enabled.then(|| {
+        let (chunks, queue) = tokio::sync::mpsc::channel(inspection.channel_capacity);
+        ebpf.tap_streams(StreamTap {
+            chunks,
+            max_bytes: inspection.max_inspect_bytes,
+        });
+        NetworkInspection::new(inspection, host, Platform::Linux, "ebpf", queue)
+    });
     // Live and capture keep separate cursors, so a capture never moves the
     // position the agent resumes from.
     let journal = match mode {
@@ -21,14 +31,22 @@ fn sensors(config: &AppConfig, host: &Arc<HostState>, mode: RunMode) -> SensorSe
         RunMode::Capture => "journal-capture",
     };
     let journal = JournalAuthSensor::new(host, config.logging.directory.join(journal));
-    SensorSet::new(vec![
+    let mut members = vec![
         Member::required("eBPF sensor", Arc::new(Direct(Arc::new(ebpf)))),
         Member::best_effort(
             "Linux auth journal reader",
             "continuing without sshd, sudo and su authentication events",
             Arc::new(JournalLive(Arc::new(journal))),
         ),
-    ])
+    ];
+    if let Some(inspection) = inspection {
+        members.push(Member::best_effort(
+            "Network inspection",
+            "continuing without TLS and SSH handshake events",
+            Arc::new(inspection),
+        ));
+    }
+    SensorSet::new(members)
 }
 
 /// Runs the journal reader and waits, on stop, for its last cursor write.
