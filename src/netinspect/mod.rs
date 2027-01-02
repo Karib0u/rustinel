@@ -14,6 +14,7 @@ pub mod capture_file;
 pub mod event;
 pub mod flow;
 pub mod http;
+pub mod quic;
 pub mod ssh;
 pub mod tls;
 pub mod wire;

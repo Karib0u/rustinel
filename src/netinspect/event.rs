@@ -9,7 +9,7 @@ use super::flow::{Conversation, DnsMessage, Protocol};
 use super::http::Transaction;
 use super::ssh;
 use super::tls::certificate::Certificate;
-use super::tls::fingerprint::{ja3, ja3s, ja4};
+use super::tls::fingerprint::{ja3, ja3s, ja4_with_transport};
 use super::tls::{self, is_grease, names, KeyExchange};
 use super::wire::printable;
 use crate::field_availability::CAPTURE_FILE_PROVIDER;
@@ -80,7 +80,7 @@ fn tls_fields(conversation: &Conversation, handshake: &tls::Handshake) -> TlsHan
             .map(|name| printable(name))
             .collect();
         fields.ja3 = Some(ja3(client));
-        fields.ja4 = Some(ja4(client));
+        fields.ja4 = Some(ja4_with_transport(client, handshake.is_quic));
     }
     if let Some(server) = &handshake.server {
         let group = handshake.group();

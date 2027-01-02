@@ -19,6 +19,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use super::http::{RequestReader, ResponseReader, Transaction};
+use super::quic;
 use super::ssh::{self, SshReader};
 use super::tls::{self, HelloReader};
 use super::wire::Progress;
@@ -454,12 +455,14 @@ impl FlowTable {
                 payload,
             } => {
                 let ends = [(packet.src_ip, src_port), (packet.dst_ip, dst_port)];
-                match dns_conversation(time_ns, ends, payload) {
-                    Some(conversation) => {
-                        self.stats.dns += 1;
-                        out.push(conversation);
-                    }
-                    None => self.stats.ignored_packets += 1,
+                if let Some(conversation) = dns_conversation(time_ns, ends, payload) {
+                    self.stats.dns += 1;
+                    out.push(conversation);
+                } else if let Some(conversation) = quic_conversation(time_ns, ends, payload, None) {
+                    self.stats.tls += 1;
+                    out.push(conversation);
+                } else {
+                    self.stats.ignored_packets += 1;
                 }
                 return;
             }
@@ -491,16 +494,32 @@ impl FlowTable {
             self.stats.ignored_packets += 1;
             return;
         }
-        let Transport::Tcp {
-            src_port,
-            dst_port,
-            seq,
-            flags,
-            payload,
-        } = packet.transport
-        else {
-            self.stats.ignored_packets += 1;
-            return;
+        let (src_port, dst_port, seq, flags, payload) = match packet.transport {
+            Transport::Tcp {
+                src_port,
+                dst_port,
+                seq,
+                flags,
+                payload,
+            } => (src_port, dst_port, seq, flags, payload),
+            Transport::Udp {
+                src_port,
+                dst_port,
+                payload,
+            } => {
+                let ends = [(packet.src_ip, src_port), (packet.dst_ip, dst_port)];
+                let local = frame.outbound.map(|initiated| LocalEnd {
+                    process: frame.process,
+                    initiated,
+                });
+                if let Some(conversation) = quic_conversation(frame.time_ns, ends, payload, local) {
+                    self.stats.tls += 1;
+                    out.push(conversation);
+                } else {
+                    self.stats.ignored_packets += 1;
+                }
+                return;
+            }
         };
         let source = (packet.src_ip, src_port);
         let destination = (packet.dst_ip, dst_port);
@@ -863,6 +882,28 @@ impl FlowTable {
             local,
         });
     }
+}
+
+/// One QUIC Initial packet over UDP containing a decrypted TLS 1.3 ClientHello.
+pub fn quic_conversation(
+    time_ns: u64,
+    ends: [Endpoint; 2],
+    payload: &[u8],
+    local: Option<LocalEnd>,
+) -> Option<Conversation> {
+    let client_hello = quic::parse_initial_client_hello(payload)?;
+    let [client, server] = ends;
+    Some(Conversation {
+        time_ns,
+        client,
+        server,
+        protocol: Protocol::Tls(Box::new(tls::Handshake {
+            client: Some(client_hello),
+            is_quic: true,
+            ..tls::Handshake::default()
+        })),
+        local,
+    })
 }
 
 /// One DNS message over UDP, from its sender to its receiver.

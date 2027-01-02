@@ -1,4 +1,4 @@
-use crate::cli::{Cli, Commands, SigmaAction, SuricataAction};
+use crate::cli::{Cli, Commands, CryptoAction, SigmaAction, SuricataAction};
 use crate::replay::ReplayOptions;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use crate::runtime::capture::CaptureOptions;
@@ -35,6 +35,12 @@ fn run_portable_command(cli: &Cli) -> Option<anyhow::Result<()>> {
             action: SuricataAction::Doctor { json, rules },
         }) => Some(
             crate::doctor::suricata::run_cli(cli.config.clone(), rules.clone(), *json)
+                .map(|code| std::process::exit(code)),
+        ),
+        Some(Commands::Crypto {
+            action: CryptoAction::Report { recording, json },
+        }) => Some(
+            crate::replay::crypto_report::run_cli(recording, *json)
                 .map(|code| std::process::exit(code)),
         ),
         _ => None,
@@ -93,6 +99,9 @@ pub fn run() -> anyhow::Result<()> {
         Some(Commands::Suricata { .. }) => {
             unreachable!("Suricata doctor is handled before service dispatch")
         }
+        Some(Commands::Crypto { .. }) => {
+            unreachable!("Crypto report is handled before service dispatch")
+        }
         Some(Commands::Service { action }) => crate::platform::handle_service_command(action),
         Some(Commands::Rules { action }) => crate::rules::run_cli(action, cli.config),
         Some(Commands::Setup {
@@ -127,6 +136,9 @@ pub fn run() -> anyhow::Result<()> {
         }
         Some(Commands::Suricata { .. }) => {
             unreachable!("Suricata doctor is handled before platform dispatch")
+        }
+        Some(Commands::Crypto { .. }) => {
+            unreachable!("Crypto report is handled before platform dispatch")
         }
         Some(Commands::Service { action }) => crate::platform::handle_service_command(action),
         Some(Commands::Doctor { json }) => {

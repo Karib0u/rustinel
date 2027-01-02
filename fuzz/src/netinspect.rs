@@ -4,6 +4,8 @@ pub mod capture_file;
 pub mod flow;
 #[path = "../../src/netinspect/http.rs"]
 pub mod http;
+#[path = "../../src/netinspect/quic.rs"]
+pub mod quic;
 #[path = "../../src/netinspect/ssh.rs"]
 pub mod ssh;
 #[path = "../../src/netinspect/tls/mod.rs"]

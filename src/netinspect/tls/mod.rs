@@ -67,7 +67,7 @@ pub struct ClientHello {
 }
 
 impl ClientHello {
-    fn parse(body: &[u8]) -> Option<Self> {
+    pub(crate) fn parse(body: &[u8]) -> Option<Self> {
         let mut body = Reader(body);
         let mut hello = Self {
             legacy_version: body.u16()?,
@@ -247,6 +247,8 @@ pub struct Handshake {
     /// The server's own certificate, without the rest of its chain.
     pub certificate: Option<Certificate>,
     pub key_exchange: Option<KeyExchange>,
+    /// True when this ClientHello was decrypted from a QUIC Initial packet.
+    pub is_quic: bool,
 }
 
 impl Handshake {

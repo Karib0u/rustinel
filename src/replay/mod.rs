@@ -35,6 +35,7 @@
 //! Results never reach the live alert log; see [`output`].
 
 mod capture_file;
+pub mod crypto_report;
 mod output;
 mod recording;
 
