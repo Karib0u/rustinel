@@ -142,7 +142,7 @@ These count fields, not rules: a rule that references a `Never` field inside an 
 | --- | --- | ---: | ---: | ---: |
 | `sysmon` | windows | 239 | 1238 | 74 |
 | `sysmon` | linux | 160 | 232 | 66 |
-| `sysmon` | macos | 35 | 81 | 30 |
+| `sysmon` | macos | 47 | 87 | 34 |
 | `auditd` | linux | 15 | 23 | 47 |
 
 The complete machine-readable baseline is [`compatibility/field-availability.json`](https://github.com/Karib0u/rustinel/blob/main/compatibility/field-availability.json).

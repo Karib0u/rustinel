@@ -31,6 +31,7 @@ pub use provenance::{FieldFidelitySnapshot, ProvenanceCounters};
 mod snapshot;
 pub use macos::{
     BpfInterfaceSnapshot, BpfSnapshot, EsfSnapshot, MacosCollectorSnapshot, MacosCollectors,
+    MacosUdpFlowCounters, MacosUdpFlowSnapshot,
 };
 pub use probes::PipelineProbes;
 
