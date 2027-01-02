@@ -37,7 +37,7 @@ alert dns $HOME_NET any -> any 53 (msg:"RUSTINEL DNS Query to Burp Collaborator 
 
 # --- 7. Cleartext HTTP/1.x C2, Scanners & Suspicious User-Agents ---
 alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL HTTP POST C2 Checkin With Suspicious User-Agent"; http.method; content:"POST"; http.user_agent; pcre:"/(?:python-requests|Go-http-client|PowerShell|curl\/)/i"; classtype:trojan-activity; metadata:mitre_technique_id T1071_001, mitre_tactic_name Command_And_Control; priority:2; sid:990055; rev:1;)
-alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL HTTP Request to Cloud Metadata Endpoint (IMDS)"; http.host; content:"169.254.169.254"; http.uri; content:"/latest/meta-data"; startswith; classtype:attempted-recon; metadata:mitre_technique_id T1552_005, mitre_tactic_name Credential_Access; priority:1; sid:990056; rev:1;)
+alert http any any -> 169.254.169.254 any (msg:"RUSTINEL HTTP Request to Cloud Metadata Endpoint (IMDS)"; http.host; content:"169.254.169.254"; http.uri; content:"/latest/meta-data"; startswith; classtype:attempted-recon; metadata:mitre_technique_id T1552_005, mitre_tactic_name Credential_Access; priority:1; sid:990056; rev:1;)
 alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL HTTP Request With Suspicious PowerShell/Shell Stager URI"; http.method; content:"GET"; http.uri; url_decode; pcre:"/\.(?:ps1|sh|elf|exe|dll|hta)(?:\?|$)/i"; classtype:trojan-activity; metadata:mitre_technique_id T1105, mitre_tactic_name Command_And_Control; priority:2; sid:990057; rev:1;)
 
 # --- 8. Header-Only C2 / Tor Port Rules (TCP) ---
