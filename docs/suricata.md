@@ -64,7 +64,7 @@ explicitly** — never silently truncated into broader matches.
 Inspect any `.rules` file or directory before deploying it:
 
 ```bash
-rustinel suricata doctor --rules /path/to/emerging-all.rules
+rustinel suricata doctor --rules examples/suricata/rustinel-showcase.rules
 rustinel suricata doctor --rules /path/to/emerging-all.rules --json
 ```
 
