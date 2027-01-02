@@ -3,8 +3,8 @@
 use super::super::registry_paths::PathSource;
 use super::super::{field_maps, mapper, registry_value_data};
 use super::parser::{
-    filetime_to_system_time, parse_optional_u32, try_get_ip, try_get_port, try_get_string,
-    try_get_string_any, try_get_uint, try_get_uint_as_u64,
+    filetime_to_system_time, parse_optional_u32, try_get_ip, try_get_ip_addr, try_get_port,
+    try_get_port_u16, try_get_string, try_get_string_any, try_get_uint, try_get_uint_as_u64,
 };
 use super::props::{EtwHeader, EtwProperties, LiveProperties};
 use super::routing::{
@@ -20,9 +20,12 @@ use crate::models::{
     TaskCreationFields, WmiEventFields,
 };
 use crate::sensor::integrity_level::integrity_level_from_sid;
-use crate::sensor::network_events::classify_kernel_network_event;
+use crate::sensor::network_events::{
+    classify_kernel_network_event, NetworkOperation, NetworkProtocol,
+};
 use crate::sensor::windows::telemetry::{EtwDecodeFailure, EtwDecodeFailureKey};
 use crate::sensor::windows_thread::ThreadStart;
+use crate::sensor::windows_udp_flows::{UdpDirection, UdpFlowDecision, UdpFlowKey};
 use crate::sensor::{
     Platform, ProcessStartKey, RawEvent, RawPayload, RawProcessEvent, RawProcessPlatform,
     RawWindowsProcess, SensorAction,
@@ -243,7 +246,14 @@ pub(super) fn decode_routed(
                 }),
             }
         }
-        EventCategory::Network => decode_network(parser, record),
+        EventCategory::Network => match decode_network(parser, record, state) {
+            NetworkDecodeOutcome::Event(event) => Some(*event),
+            NetworkDecodeOutcome::Filtered => {
+                state.counters().etw_decode.record_filtered();
+                return None;
+            }
+            NetworkDecodeOutcome::UnsupportedLayout => None,
+        },
         EventCategory::File => unreachable!("kernel-file records are diverted above"),
         EventCategory::Registry => unreachable!("kernel-registry records are diverted above"),
         EventCategory::Dns => decode_dns(parser, record),
@@ -993,12 +1003,136 @@ pub(super) fn registry_details(parser: &impl EtwProperties) -> Option<String> {
     registry_value_data::format_value_data(value_type as u32, &captured)
 }
 
+pub(super) enum NetworkDecodeOutcome {
+    Event(Box<DecodedEtwEvent>),
+    Filtered,
+    UnsupportedLayout,
+}
+
 pub(super) fn decode_network(
     parser: &impl EtwProperties,
     record: &impl EtwHeader,
-) -> Option<DecodedEtwEvent> {
+    state: &EtwState,
+) -> NetworkDecodeOutcome {
+    let Some(route) = classify_kernel_network_event(record.event_id()) else {
+        return NetworkDecodeOutcome::UnsupportedLayout;
+    };
     let mappings = field_maps::network_connection_mappings();
-    let route = classify_kernel_network_event(record.event_id())?;
+    let Some(pid_prop) = mappings.get_etw_field("ProcessId") else {
+        return NetworkDecodeOutcome::UnsupportedLayout;
+    };
+
+    if route.protocol == NetworkProtocol::Udp {
+        state.counters().udp_flows.record_received();
+
+        let direction = match route.operation {
+            NetworkOperation::Send => UdpDirection::Send,
+            NetworkOperation::Receive => UdpDirection::Receive,
+            _ => return NetworkDecodeOutcome::UnsupportedLayout,
+        };
+
+        let dst_ip = try_get_ip_addr(parser, "daddr", route.address_family)
+            .or_else(|| try_get_ip_addr(parser, "DestinationAddress", route.address_family))
+            .or_else(|| try_get_ip_addr(parser, "RemoteAddress", route.address_family))
+            .or_else(|| try_get_ip_addr(parser, "dstaddr", route.address_family));
+        let src_ip = try_get_ip_addr(parser, "saddr", route.address_family)
+            .or_else(|| try_get_ip_addr(parser, "SourceAddress", route.address_family))
+            .or_else(|| try_get_ip_addr(parser, "LocalAddress", route.address_family))
+            .or_else(|| try_get_ip_addr(parser, "srcaddr", route.address_family));
+        let dst_port = try_get_port_u16(parser, "dport")
+            .or_else(|| try_get_port_u16(parser, "DestinationPort"))
+            .or_else(|| try_get_port_u16(parser, "RemotePort"))
+            .or_else(|| try_get_port_u16(parser, "dstport"));
+        let src_port = try_get_port_u16(parser, "sport")
+            .or_else(|| try_get_port_u16(parser, "SourcePort"))
+            .or_else(|| try_get_port_u16(parser, "LocalPort"))
+            .or_else(|| try_get_port_u16(parser, "srcport"));
+
+        // Kernel-Network UDP records carry the owning socket's PID in the
+        // payload `PID` property. On UDP receives, the ETW header PID is the
+        // interrupted/DPC thread (PID 4) or loopback sender rather than the
+        // receiver, so never fall back to `record.process_id()`.
+        let pid = parser
+            .get_u32(pid_prop)
+            .filter(|&pid| pid != 0 && pid != u32::MAX);
+
+        let key = match direction {
+            UdpDirection::Send => UdpFlowKey {
+                direction,
+                pid,
+                peer_ip: dst_ip,
+                port: dst_port,
+            },
+            UdpDirection::Receive => UdpFlowKey {
+                direction,
+                pid,
+                peer_ip: src_ip,
+                port: dst_port,
+            },
+        };
+
+        match state.udp_flows().admit(key, record.raw_timestamp()) {
+            UdpFlowDecision::Deduplicated => {
+                state.counters().udp_flows.record_deduplicated();
+                return NetworkDecodeOutcome::Filtered;
+            }
+            UdpFlowDecision::RateLimited => {
+                state.counters().udp_flows.record_rate_limited();
+                return NetworkDecodeOutcome::Filtered;
+            }
+            UdpFlowDecision::Emit {
+                tracked_flows,
+                evicted,
+            } => {
+                state
+                    .counters()
+                    .udp_flows
+                    .record_emitted(pid.is_none(), tracked_flows, evicted);
+            }
+        }
+
+        let Some(image_prop) = mappings.get_etw_field("Image") else {
+            return NetworkDecodeOutcome::UnsupportedLayout;
+        };
+        let Some(user_prop) = mappings.get_etw_field("User") else {
+            return NetworkDecodeOutcome::UnsupportedLayout;
+        };
+        let Some(hostname_prop) = mappings.get_etw_field("DestinationHostname") else {
+            return NetworkDecodeOutcome::UnsupportedLayout;
+        };
+
+        let fields = NetworkConnectionFields {
+            destination_ip: dst_ip.map(|ip| ip.to_string()),
+            source_ip: src_ip.map(|ip| ip.to_string()),
+            destination_port: dst_port.map(|port| port.to_string()),
+            source_port: src_port.map(|port| port.to_string()),
+            process_id: pid.map(|pid| pid.to_string()),
+            image: try_get_string(parser, image_prop).map(|path| convert_nt_to_dos(&path)),
+            user: try_get_string(parser, user_prop),
+            destination_hostname: try_get_string(parser, hostname_prop),
+            protocol: Some(route.protocol.as_str().to_string()),
+            // UDP datagrams do not establish a TCP-style connection; never
+            // fabricate `Initiated`.
+            initiated: route.initiated(),
+            http: None,
+        };
+
+        return NetworkDecodeOutcome::Event(Box::new(DecodedEtwEvent {
+            pid,
+            process_start_key: None,
+            payload: RawPayload::Network(fields),
+        }));
+    }
+
+    let Some(image_prop) = mappings.get_etw_field("Image") else {
+        return NetworkDecodeOutcome::UnsupportedLayout;
+    };
+    let Some(user_prop) = mappings.get_etw_field("User") else {
+        return NetworkDecodeOutcome::UnsupportedLayout;
+    };
+    let Some(hostname_prop) = mappings.get_etw_field("DestinationHostname") else {
+        return NetworkDecodeOutcome::UnsupportedLayout;
+    };
 
     let fields = NetworkConnectionFields {
         destination_ip: try_get_ip(parser, "daddr", route.address_family)
@@ -1017,29 +1151,24 @@ pub(super) fn decode_network(
             .or_else(|| try_get_port(parser, "SourcePort"))
             .or_else(|| try_get_port(parser, "LocalPort"))
             .or_else(|| try_get_port(parser, "srcport")),
-        process_id: try_get_uint(parser, mappings.get_etw_field("ProcessId")?)
+        process_id: try_get_uint(parser, pid_prop)
             .or_else(|| Some(record.process_id().to_string())),
-        image: try_get_string(parser, mappings.get_etw_field("Image")?)
-            .map(|path| convert_nt_to_dos(&path)),
-        user: try_get_string(parser, mappings.get_etw_field("User")?),
-        destination_hostname: try_get_string(
-            parser,
-            mappings.get_etw_field("DestinationHostname")?,
-        ),
+        image: try_get_string(parser, image_prop).map(|path| convert_nt_to_dos(&path)),
+        user: try_get_string(parser, user_prop),
+        destination_hostname: try_get_string(parser, hostname_prop),
         protocol: Some(route.protocol.as_str().to_string()),
         // Direction comes from the operation the event ID encodes, not from a
         // payload property: Kernel-Network has no equivalent of Sysmon's
-        // `Initiated`. Only Connect and Accept reach here, so this is `Some`
-        // in practice, but the classifier stays the single source of truth.
+        // `Initiated`. Only Connect and Accept set this to `Some`.
         initiated: route.initiated(),
         http: None,
     };
 
-    Some(DecodedEtwEvent {
+    NetworkDecodeOutcome::Event(Box::new(DecodedEtwEvent {
         pid: parse_optional_u32(fields.process_id.as_deref()).or(Some(record.process_id())),
         process_start_key: None,
         payload: RawPayload::Network(fields),
-    })
+    }))
 }
 
 pub(super) fn decode_dns(

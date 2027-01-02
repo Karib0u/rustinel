@@ -53,6 +53,27 @@ impl KernelNetworkEvent {
         }
     }
 
+    /// Bounded UDP datagram flow actions (`42`, `43`, `58`, `59`).
+    ///
+    /// Kept distinct from [`Self::connection_action`] so UDP datagrams are
+    /// never labelled as TCP-style connection establishment.
+    pub(crate) fn udp_flow_action(self) -> Option<SensorAction> {
+        if self.protocol != NetworkProtocol::Udp {
+            return None;
+        }
+        match self.operation {
+            NetworkOperation::Send => Some(SensorAction::UdpSend),
+            NetworkOperation::Receive => Some(SensorAction::UdpReceive),
+            _ => None,
+        }
+    }
+
+    /// Action routed to network telemetry, covering TCP connections and
+    /// bounded UDP datagram flows.
+    pub(crate) fn routed_action(self) -> Option<SensorAction> {
+        self.connection_action().or_else(|| self.udp_flow_action())
+    }
+
     /// Sysmon's `Initiated`: whether this host opened the connection.
     ///
     /// Only the two connection operations answer that question. Everything else
@@ -154,12 +175,32 @@ mod tests {
     }
 
     #[test]
-    fn udp_event_ids_are_classified_without_becoming_connections() {
-        for (event_id, address_family, operation) in [
-            (42, NetworkAddressFamily::Ipv4, NetworkOperation::Send),
-            (43, NetworkAddressFamily::Ipv4, NetworkOperation::Receive),
-            (58, NetworkAddressFamily::Ipv6, NetworkOperation::Send),
-            (59, NetworkAddressFamily::Ipv6, NetworkOperation::Receive),
+    fn udp_event_ids_route_as_udp_flows_without_becoming_connections() {
+        for (event_id, address_family, operation, expected_action) in [
+            (
+                42,
+                NetworkAddressFamily::Ipv4,
+                NetworkOperation::Send,
+                SensorAction::UdpSend,
+            ),
+            (
+                43,
+                NetworkAddressFamily::Ipv4,
+                NetworkOperation::Receive,
+                SensorAction::UdpReceive,
+            ),
+            (
+                58,
+                NetworkAddressFamily::Ipv6,
+                NetworkOperation::Send,
+                SensorAction::UdpSend,
+            ),
+            (
+                59,
+                NetworkAddressFamily::Ipv6,
+                NetworkOperation::Receive,
+                SensorAction::UdpReceive,
+            ),
         ] {
             let event = classify_kernel_network_event(event_id).unwrap();
             assert_eq!(event.protocol, NetworkProtocol::Udp);
@@ -167,8 +208,16 @@ mod tests {
             assert_eq!(event.address_family, address_family);
             assert_eq!(event.operation, operation);
             assert_eq!(event.connection_action(), None);
+            assert_eq!(event.udp_flow_action(), Some(expected_action));
+            assert_eq!(event.routed_action(), Some(expected_action));
             assert_eq!(event.initiated(), None, "event {event_id}");
         }
+
+        let udp_fail = classify_kernel_network_event(49).unwrap();
+        assert_eq!(udp_fail.protocol, NetworkProtocol::Udp);
+        assert_eq!(udp_fail.udp_flow_action(), None);
+        assert_eq!(udp_fail.routed_action(), None);
+        assert_eq!(udp_fail.initiated(), None);
     }
 
     #[test]

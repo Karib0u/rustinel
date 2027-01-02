@@ -128,6 +128,7 @@ fn fixtures_carry_provenance() {
         fixture!("registry_lifecycle"),
         fixture!("dns_query"),
         fixture!("network_connect"),
+        fixture!("network_udp"),
         fixture!("powershell_module_logging"),
         fixture!("powershell_script_block"),
         fixture!("powershell_core_script_block"),
@@ -614,6 +615,169 @@ fn network_connect_decodes_addresses_and_ports() {
     assert_eq!(f.source_ip.as_deref(), Some("192.168.1.28"));
     assert_eq!(f.protocol.as_deref(), Some("tcp"));
     assert_eq!(f.initiated, Some(true));
+}
+
+#[test]
+fn network_udp_fixture_decodes_ipv4_ipv6_tuples_and_provider_pids() {
+    let file = fixture!("network_udp");
+    let events = run(&file);
+    assert_eq!(events.len(), 8);
+
+    let expected = [
+        (
+            SensorAction::UdpSend,
+            crate::models::event_actions::NETWORK_UDP_SEND_CODE,
+            6276u32,
+            "127.0.0.1",
+            "44321",
+            "127.0.0.1",
+            "44301",
+        ),
+        (
+            SensorAction::UdpReceive,
+            crate::models::event_actions::NETWORK_UDP_RECEIVE_CODE,
+            3984,
+            "127.0.0.1",
+            "44321",
+            "127.0.0.1",
+            "44301",
+        ),
+        (
+            SensorAction::UdpSend,
+            crate::models::event_actions::NETWORK_UDP_SEND_CODE,
+            6276,
+            "127.0.0.1",
+            "44322",
+            "127.0.0.1",
+            "44302",
+        ),
+        (
+            SensorAction::UdpReceive,
+            crate::models::event_actions::NETWORK_UDP_RECEIVE_CODE,
+            3984,
+            "127.0.0.1",
+            "44322",
+            "127.0.0.1",
+            "44302",
+        ),
+        (
+            SensorAction::UdpSend,
+            crate::models::event_actions::NETWORK_UDP_SEND_CODE,
+            6276,
+            "::1",
+            "44323",
+            "::1",
+            "44311",
+        ),
+        (
+            SensorAction::UdpReceive,
+            crate::models::event_actions::NETWORK_UDP_RECEIVE_CODE,
+            3984,
+            "::1",
+            "44323",
+            "::1",
+            "44311",
+        ),
+        (
+            SensorAction::UdpSend,
+            crate::models::event_actions::NETWORK_UDP_SEND_CODE,
+            6276,
+            "::1",
+            "44324",
+            "::1",
+            "44312",
+        ),
+        (
+            SensorAction::UdpReceive,
+            crate::models::event_actions::NETWORK_UDP_RECEIVE_CODE,
+            3984,
+            "::1",
+            "44324",
+            "::1",
+            "44312",
+        ),
+    ];
+
+    for (index, (event, &(action, code, pid, src_ip, src_port, dst_ip, dst_port))) in
+        events.iter().zip(&expected).enumerate()
+    {
+        assert_eq!(event.action, action, "record {index}");
+        assert_eq!(event.normalization.event_id, 3, "record {index}");
+        assert_eq!(event.normalization.action_code, code, "record {index}");
+        assert_eq!(event.pid, Some(pid), "record {index} payload PID");
+        let RawPayload::Network(fields) = &event.payload else {
+            panic!("record {index} not a network payload");
+        };
+        assert_eq!(fields.protocol.as_deref(), Some("udp"), "record {index}");
+        assert_eq!(
+            fields.initiated, None,
+            "record {index} must never fabricate Initiated for UDP"
+        );
+        assert_eq!(fields.source_ip.as_deref(), Some(src_ip), "record {index}");
+        assert_eq!(
+            fields.source_port.as_deref(),
+            Some(src_port),
+            "record {index}"
+        );
+        assert_eq!(
+            fields.destination_ip.as_deref(),
+            Some(dst_ip),
+            "record {index}"
+        );
+        assert_eq!(
+            fields.destination_port.as_deref(),
+            Some(dst_port),
+            "record {index}"
+        );
+        assert_eq!(
+            fields.process_id.as_deref(),
+            Some(pid.to_string().as_str()),
+            "record {index}"
+        );
+    }
+}
+
+#[test]
+fn network_udp_does_not_fall_back_to_header_pid_and_deduplicates_repeats() {
+    use super::props::RecordedValue;
+
+    let file = fixture!("network_udp");
+    let state = state();
+
+    // First IPv4 receive record with header PID 4 (DPC) and invalid payload PID 0.
+    let mut recv = file.records[1].clone();
+    recv.header.process_id = 4;
+    recv.properties
+        .0
+        .insert("PID".to_string(), RecordedValue::U32(0));
+
+    let emitted = feed(&state, &recv).primary.expect("first flow emits");
+    assert_eq!(emitted.pid, None, "must not fall back to header PID 4");
+    let RawPayload::Network(fields) = &emitted.payload else {
+        panic!("expected network payload");
+    };
+    assert_eq!(fields.process_id, None);
+    assert_eq!(fields.initiated, None);
+
+    // Repeat of the same flow within 10 seconds is deduplicated.
+    let mut repeat = recv.clone();
+    repeat.header.timestamp += 10_000_000;
+    assert!(
+        feed(&state, &repeat).primary.is_none(),
+        "repeat within 10s window must be deduplicated"
+    );
+
+    let snapshot = state
+        .counters()
+        .udp_flows
+        .snapshot()
+        .expect("udp flow counters populated");
+    assert_eq!(snapshot.records_received, 2);
+    assert_eq!(snapshot.events_emitted, 1);
+    assert_eq!(snapshot.deduplicated, 1);
+    assert_eq!(snapshot.rate_limited, 0);
+    assert_eq!(snapshot.missing_pid, 1);
+    assert_eq!(snapshot.tracked_flows, 1);
 }
 
 #[test]

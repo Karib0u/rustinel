@@ -58,6 +58,22 @@ A loader can rewrite its own child this way without ever attaching to it.
 The same source, target, operation and result are reported once a minute.
 See [Limitations](limitations.md) for what is not reported.
 
+## Windows UDP flow actions
+
+Windows ETW (`Microsoft-Windows-Kernel-Network`) reports bounded IPv4 and IPv6 UDP datagram flows under `product: windows`, `category: network_connection` (Event ID 3) with `Protocol: udp`.
+
+| `Action` | Event IDs | Fields |
+| --- | --- | --- |
+| `network-udp-send` | 42 (IPv4), 58 (IPv6) | `SourceIp`, `SourcePort`, `DestinationIp`, `DestinationPort`, and `Protocol: udp` describe a transmitted datagram from a connected or unconnected socket. |
+| `network-udp-receive` | 43 (IPv4), 59 (IPv6) | `SourceIp` and `SourcePort` name the remote sender, while `DestinationIp` and `DestinationPort` name the local receiver. |
+
+`Initiated` is always absent for UDP datagrams because they do not establish a TCP-style connection.
+ECS alerts emit `event.type: ["protocol"]` and set `network.direction` to `egress` for sends and `ingress` for receives.
+`ProcessId` comes only from the provider payload `PID` property and never falls back to the ETW header PID, which on UDP receives names the interrupted DPC thread or loopback sender.
+DNS lookups sent over UDP also appear as `dns_query` records from `Microsoft-Windows-DNS-Client`, so both collectors can observe the same lookup.
+Optional Windows Security 5156 connection auditing is evaluated separately under `service: security` and is not represented as native ETW coverage.
+The `windows_udp_flows` telemetry snapshot reports received records, emitted events, deduplication, rate-limit drops, missing PIDs, state evictions, and tracked flow counts.
+
 ## Linux socket actions
 
 Linux eBPF reports three additional actions under `product: linux`, `category: network_connection` (Event ID 3).
@@ -222,6 +238,7 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | windows | `file_event` | `11 / create, 2 / set, 23 / delete, 65 / modify, 71 / rename` | `Microsoft-Windows-Kernel-File` | `PreviousCreationUtcTime` | Kernel-File reports the information class, not the old timestamp |
 | `sysmon` | windows | `file_event` | `11 / create, 2 / set, 23 / delete, 65 / modify, 71 / rename` | `Microsoft-Windows-Kernel-File` | `SourceFilename` | Kernel-File does not provide the old name on emitted rename events |
 | `sysmon` | windows | `image_load` | `7 / load` | `Microsoft-Windows-Kernel-Process` | `User` | Kernel-Process image-load events contain no user identity |
+| `sysmon` | windows | `network_connection` | `3 / udpreceive, 3 / udpsend` | `Microsoft-Windows-Kernel-Network` | `Initiated` | UDP datagrams do not establish a TCP-style connection; use Action to distinguish send and receive |
 | `sysmon` | windows | `network_connection` | `3 / connect` | `capture file replay` | `Channel` | a capture file is not an event log channel |
 | `sysmon` | windows | `network_connection` | `3 / connect` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
 | `sysmon` | windows | `network_connection` | `3 / connect` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |

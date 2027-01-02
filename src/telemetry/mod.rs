@@ -79,7 +79,8 @@ pub use snapshot::{
     LinuxActivityProcessSnapshot, LinuxActivitySnapshot, LinuxEbpfFamilySnapshot,
     LinuxEbpfFeatureSnapshot, LinuxEbpfSnapshot, ProcessAccessSnapshot, ProcessCommandLineSnapshot,
     RegistrySnapshot, SelfResourceSnapshot, SensorEventCategorySnapshot, SensorTelemetry,
-    SnapshotRead, StageTimingSnapshot, TelemetrySnapshot, ThreadStartSnapshot, SNAPSHOT_FILE_NAME,
+    SnapshotRead, StageTimingSnapshot, TelemetrySnapshot, ThreadStartSnapshot,
+    WindowsUdpFlowSnapshot, SNAPSHOT_FILE_NAME,
 };
 pub(crate) use snapshot::{spawn_reporter, write_final_snapshot};
 

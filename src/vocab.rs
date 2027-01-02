@@ -45,6 +45,7 @@ pub enum SensorAction {
     Accept,
     Listen,
     UdpSend,
+    UdpReceive,
     RawSocket,
     Query,
     Set,

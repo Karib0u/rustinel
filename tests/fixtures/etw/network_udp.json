@@ -1,0 +1,226 @@
+{
+ "provenance": {
+  "windows_build": "Windows 11 25H2 (10.0.26200)",
+  "recorded": "2027-01-02",
+  "host": "lab-windows",
+  "scenario": "Kernel-Network UDP events 42/43 (IPv4 send/receive) and 58/59 (IPv6 send/receive) across unconnected and connected sockets between client PID 6276 and server PID 3984."
+ },
+ "records": [
+  {
+   "header": {
+    "provider": "7dd42a49-5329-4832-8dfd-43d979153a88",
+    "event_id": 42,
+    "opcode": 42,
+    "version": 0,
+    "process_id": 6276,
+    "timestamp": 134433843217872922
+   },
+   "properties": {
+    "PID": {
+     "u32": 6276
+    },
+    "daddr": {
+     "u32": 16777343
+    },
+    "dport": {
+     "u16": 3501
+    },
+    "saddr": {
+     "u32": 16777343
+    },
+    "sport": {
+     "u16": 8621
+    }
+   }
+  },
+  {
+   "header": {
+    "provider": "7dd42a49-5329-4832-8dfd-43d979153a88",
+    "event_id": 43,
+    "opcode": 43,
+    "version": 0,
+    "process_id": 6276,
+    "timestamp": 134433843217874776
+   },
+   "properties": {
+    "PID": {
+     "u32": 3984
+    },
+    "daddr": {
+     "u32": 16777343
+    },
+    "dport": {
+     "u16": 3501
+    },
+    "saddr": {
+     "u32": 16777343
+    },
+    "sport": {
+     "u16": 8621
+    }
+   }
+  },
+  {
+   "header": {
+    "provider": "7dd42a49-5329-4832-8dfd-43d979153a88",
+    "event_id": 42,
+    "opcode": 42,
+    "version": 0,
+    "process_id": 6276,
+    "timestamp": 134433843217878042
+   },
+   "properties": {
+    "PID": {
+     "u32": 6276
+    },
+    "daddr": {
+     "u32": 16777343
+    },
+    "dport": {
+     "u16": 3757
+    },
+    "saddr": {
+     "u32": 16777343
+    },
+    "sport": {
+     "u16": 8877
+    }
+   }
+  },
+  {
+   "header": {
+    "provider": "7dd42a49-5329-4832-8dfd-43d979153a88",
+    "event_id": 43,
+    "opcode": 43,
+    "version": 0,
+    "process_id": 6276,
+    "timestamp": 134433843217879074
+   },
+   "properties": {
+    "PID": {
+     "u32": 3984
+    },
+    "daddr": {
+     "u32": 16777343
+    },
+    "dport": {
+     "u16": 3757
+    },
+    "saddr": {
+     "u32": 16777343
+    },
+    "sport": {
+     "u16": 8877
+    }
+   }
+  },
+  {
+   "header": {
+    "provider": "7dd42a49-5329-4832-8dfd-43d979153a88",
+    "event_id": 58,
+    "opcode": 42,
+    "version": 0,
+    "process_id": 6276,
+    "timestamp": 134433843217884280
+   },
+   "properties": {
+    "PID": {
+     "u32": 6276
+    },
+    "daddr": {
+     "ip": "::1"
+    },
+    "dport": {
+     "u16": 6061
+    },
+    "saddr": {
+     "ip": "::1"
+    },
+    "sport": {
+     "u16": 9133
+    }
+   }
+  },
+  {
+   "header": {
+    "provider": "7dd42a49-5329-4832-8dfd-43d979153a88",
+    "event_id": 59,
+    "opcode": 43,
+    "version": 0,
+    "process_id": 6276,
+    "timestamp": 134433843217885547
+   },
+   "properties": {
+    "PID": {
+     "u32": 3984
+    },
+    "daddr": {
+     "ip": "::1"
+    },
+    "dport": {
+     "u16": 6061
+    },
+    "saddr": {
+     "ip": "::1"
+    },
+    "sport": {
+     "u16": 9133
+    }
+   }
+  },
+  {
+   "header": {
+    "provider": "7dd42a49-5329-4832-8dfd-43d979153a88",
+    "event_id": 58,
+    "opcode": 42,
+    "version": 0,
+    "process_id": 6276,
+    "timestamp": 134433843217887074
+   },
+   "properties": {
+    "PID": {
+     "u32": 6276
+    },
+    "daddr": {
+     "ip": "::1"
+    },
+    "dport": {
+     "u16": 6317
+    },
+    "saddr": {
+     "ip": "::1"
+    },
+    "sport": {
+     "u16": 9389
+    }
+   }
+  },
+  {
+   "header": {
+    "provider": "7dd42a49-5329-4832-8dfd-43d979153a88",
+    "event_id": 59,
+    "opcode": 43,
+    "version": 0,
+    "process_id": 6276,
+    "timestamp": 134433843217887962
+   },
+   "properties": {
+    "PID": {
+     "u32": 3984
+    },
+    "daddr": {
+     "ip": "::1"
+    },
+    "dport": {
+     "u16": 6317
+    },
+    "saddr": {
+     "ip": "::1"
+    },
+    "sport": {
+     "u16": 9389
+    }
+   }
+  }
+ ]
+}

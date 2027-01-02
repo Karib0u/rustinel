@@ -13,6 +13,7 @@ use super::registry_paths::PathSource;
 use crate::telemetry::{
     EtwDecodeFailureSnapshot, EtwDecodeSnapshot, FileAttributionSnapshot, FileRundownSnapshot,
     ProcessAccessSnapshot, RegistrySnapshot, SensorTelemetry, ThreadStartSnapshot,
+    WindowsUdpFlowSnapshot,
 };
 
 /// Every Windows counter set, one per runtime.
@@ -23,6 +24,7 @@ pub(crate) struct WindowsCounters {
     pub(crate) etw_decode: EtwDecodeCounters,
     pub(crate) process_access: ProcessAccessCounters,
     pub(crate) thread_starts: ThreadStartCounters,
+    pub(crate) udp_flows: UdpFlowCounters,
     pub(super) loss: std::sync::Arc<super::loss::LossCounters>,
     pub(crate) provider_watch: std::sync::Arc<super::provider_watch::ProviderWatchCounters>,
     pub(crate) event_log: std::sync::Arc<crate::telemetry::EventLogHealth>,
@@ -35,9 +37,66 @@ impl WindowsCounters {
         out.etw_decode = self.etw_decode.snapshot();
         out.windows_process_access = self.process_access.snapshot();
         out.windows_thread_starts = self.thread_starts.snapshot(self.loss.process_total());
+        out.windows_udp_flows = self.udp_flows.snapshot();
         out.windows_etw_events_lost = self.loss.total();
         out.etw_provider_watch = self.provider_watch.snapshot();
         out.windows_event_log = self.event_log.snapshot();
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct UdpFlowCounters {
+    records_received: AtomicU64,
+    events_emitted: AtomicU64,
+    deduplicated: AtomicU64,
+    rate_limited: AtomicU64,
+    missing_pid: AtomicU64,
+    state_evictions: AtomicU64,
+    tracked_flows: AtomicUsize,
+    max_tracked_flows: AtomicUsize,
+}
+
+impl UdpFlowCounters {
+    pub(crate) fn record_received(&self) {
+        self.records_received.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_deduplicated(&self) {
+        self.deduplicated.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_rate_limited(&self) {
+        self.rate_limited.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_emitted(&self, missing_pid: bool, tracked_flows: usize, evicted: u64) {
+        self.events_emitted.fetch_add(1, Ordering::Relaxed);
+        if missing_pid {
+            self.missing_pid.fetch_add(1, Ordering::Relaxed);
+        }
+        if evicted > 0 {
+            self.state_evictions.fetch_add(evicted, Ordering::Relaxed);
+        }
+        self.tracked_flows.store(tracked_flows, Ordering::Relaxed);
+        self.max_tracked_flows
+            .fetch_max(tracked_flows, Ordering::Relaxed);
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<WindowsUdpFlowSnapshot> {
+        let records_received = self.records_received.load(Ordering::Relaxed);
+        if records_received == 0 {
+            return None;
+        }
+        Some(WindowsUdpFlowSnapshot {
+            records_received,
+            events_emitted: self.events_emitted.load(Ordering::Relaxed),
+            deduplicated: self.deduplicated.load(Ordering::Relaxed),
+            rate_limited: self.rate_limited.load(Ordering::Relaxed),
+            missing_pid: self.missing_pid.load(Ordering::Relaxed),
+            state_evictions: self.state_evictions.load(Ordering::Relaxed),
+            tracked_flows: self.tracked_flows.load(Ordering::Relaxed),
+            max_tracked_flows: self.max_tracked_flows.load(Ordering::Relaxed),
+        })
     }
 }
 

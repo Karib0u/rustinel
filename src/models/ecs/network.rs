@@ -3,7 +3,9 @@ use std::net::IpAddr;
 pub(super) fn network_transport_from_opcode(opcode: u8) -> Option<String> {
     match opcode {
         12 => Some("tcp".to_string()),
-        15 => Some("udp".to_string()),
+        15
+        | crate::models::event_actions::NETWORK_UDP_SEND_CODE
+        | crate::models::event_actions::NETWORK_UDP_RECEIVE_CODE => Some("udp".to_string()),
         _ => None,
     }
 }

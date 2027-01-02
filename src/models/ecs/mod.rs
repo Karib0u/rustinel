@@ -597,7 +597,18 @@ impl From<&Alert> for EcsAlert {
                 if let Some(ip) = ecs.source_ip.as_deref().or(ecs.destination_ip.as_deref()) {
                     ecs.network_type = network_type_from_ip(ip);
                 }
-                ecs.network_direction = f.initiated.map(network_direction_from_initiated);
+                ecs.network_direction =
+                    f.initiated
+                        .map(network_direction_from_initiated)
+                        .or_else(|| match opcode {
+                            super::event_actions::NETWORK_UDP_SEND_CODE => {
+                                Some("egress".to_string())
+                            }
+                            super::event_actions::NETWORK_UDP_RECEIVE_CODE => {
+                                Some("ingress".to_string())
+                            }
+                            _ => None,
+                        });
                 apply_user_fields(&mut ecs, f.user.as_deref());
                 if let Some(http) = f.http.as_deref() {
                     ecs.http = Some(Box::new(EcsHttp {
@@ -1713,5 +1724,69 @@ mod tests {
             match_obj.get("summary").unwrap(),
             "condition matched: selection1"
         );
+    }
+
+    #[test]
+    fn test_ecs_windows_udp_send_and_receive() {
+        for (opcode, expected_action, expected_direction) in [
+            (
+                super::super::event_actions::NETWORK_UDP_SEND_CODE,
+                "network-udp-send",
+                "egress",
+            ),
+            (
+                super::super::event_actions::NETWORK_UDP_RECEIVE_CODE,
+                "network-udp-receive",
+                "ingress",
+            ),
+        ] {
+            let event = NormalizedEvent {
+                timestamp: "2027-01-02T17:00:00Z".to_string(),
+                source_seq: None,
+                ingest_seq: 1,
+                platform: Platform::Windows,
+                provider: "etw".to_string(),
+                category: EventCategory::Network,
+                event_id: 3,
+                event_id_string: "3".to_string(),
+                opcode,
+                fields: EventFields::NetworkConnection(crate::models::NetworkConnectionFields {
+                    destination_ip: Some("127.0.0.1".to_string()),
+                    source_ip: Some("127.0.0.1".to_string()),
+                    destination_port: Some("44301".to_string()),
+                    source_port: Some("44321".to_string()),
+                    process_id: Some("6276".to_string()),
+                    image: None,
+                    user: None,
+                    destination_hostname: None,
+                    protocol: Some("udp".to_string()),
+                    initiated: None,
+                    http: None,
+                }),
+                process_name: None,
+                provenance: Default::default(),
+                process_context: None,
+            };
+
+            assert_eq!(event.get_field("Action"), Some(expected_action));
+            assert_eq!(event.get_field("Initiated"), None);
+
+            let alert = Alert {
+                severity: AlertSeverity::Low,
+                rule_name: "Windows UDP Flow".to_string(),
+                rule_description: None,
+                rule_id: None,
+                sigma_metadata: None,
+                engine: DetectionEngine::Sigma,
+                event,
+                match_details: None,
+            };
+
+            let ecs = EcsAlert::from(&alert);
+            assert_eq!(ecs.event_action.as_deref(), Some(expected_action));
+            assert_eq!(ecs.event_type, vec!["protocol".to_string()]);
+            assert_eq!(ecs.network_transport.as_deref(), Some("udp"));
+            assert_eq!(ecs.network_direction.as_deref(), Some(expected_direction));
+        }
     }
 }
