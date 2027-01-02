@@ -39,6 +39,8 @@ pub const NET_CHUNK_SENT: u8 = 1;
 pub const NET_CHUNK_RECEIVED: u8 = 2;
 /// [`NetChunkHeader::kind`]: the socket was closed. There is no payload.
 pub const NET_CHUNK_CLOSED: u8 = 3;
+/// [`NetChunkHeader::kind`]: a single outbound UDP datagram (e.g. QUIC Initial).
+pub const NET_CHUNK_UDP_DATAGRAM: u8 = 4;
 
 /// What every record starts with. The payload follows it.
 #[repr(C)]
@@ -118,6 +120,16 @@ pub fn opens_encrypted_record(start: [u8; 4], length: u64) -> bool {
         && start[3] <= 0x41
 }
 
+/// Whether a UDP datagram begins with a QUIC v1 (RFC 9001) or QUIC v2
+/// (RFC 9369) Initial long-header packet.
+#[inline(always)]
+pub fn is_quic_initial_start(start: [u8; 5]) -> bool {
+    let form_and_type = start[0] & 0xf0;
+    let version = u32::from_be_bytes([start[1], start[2], start[3], start[4]]);
+    (form_and_type == 0xc0 && version == 0x0000_0001)
+        || (form_and_type == 0xd0 && version == 0x6b33_43cf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +158,19 @@ mod tests {
         assert!(!opens_encrypted_record([0x17, 3, 3, 0x40], 3));
         assert!(!opens_encrypted_record([0x16, 3, 3, 0], 4));
         assert!(!opens_encrypted_record([0x17, 3, 3, 0x50], 4));
+    }
+
+    #[test]
+    fn only_quic_v1_and_v2_initial_datagrams_are_copied() {
+        // QUIC v1 Initial (long header 0x80 | fixed 0x40 | type 0x00 | pn_len bits)
+        assert!(is_quic_initial_start([0xc3, 0x00, 0x00, 0x00, 0x01]));
+        // QUIC v2 Initial (long header 0x80 | fixed 0x40 | type 0x10 | pn_len bits)
+        assert!(is_quic_initial_start([0xd1, 0x6b, 0x33, 0x43, 0xcf]));
+        // Wrong packet types / versions / short headers / non-QUIC UDP
+        assert!(!is_quic_initial_start([0xd0, 0x00, 0x00, 0x00, 0x01]));
+        assert!(!is_quic_initial_start([0xc0, 0x6b, 0x33, 0x43, 0xcf]));
+        assert!(!is_quic_initial_start([0x40, 0x00, 0x00, 0x00, 0x01]));
+        assert!(!is_quic_initial_start([0x00, 0x00, 0x00, 0x00, 0x01]));
     }
 }
 

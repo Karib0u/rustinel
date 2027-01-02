@@ -9,6 +9,7 @@ use tokio::sync::mpsc::{error::TrySendError, Sender};
 
 use super::super::net_inspect_abi::{
     NetChunkHeader, NetInspectConfig, NET_CHUNK_CLOSED, NET_CHUNK_RECEIVED, NET_CHUNK_SENT,
+    NET_CHUNK_UDP_DATAGRAM,
 };
 use super::super::socket_tuple_abi::{AF_INET, AF_INET6};
 use super::super::task_btf::NetInspectLayout;
@@ -105,6 +106,30 @@ fn try_attach(bpf: &mut LoadedEbpf, tap: &StreamTap) -> Result<RingBuf<MapData>>
     for (name, ..) in programs {
         record_network_hook(bpf, FEATURE, name, Ok(()));
     }
+    // Optional UDP QUIC Initial capture: best-effort so kernels without UDP BTF
+    // or IPv6 keep full TCP TLS/SSH/HTTP inspection.
+    for (enabled, name, target) in [
+        (layout.udp4, "handle_udp4_quic_send", "udp_sendmsg"),
+        (layout.udp6, "handle_udp6_quic_send", "udpv6_sendmsg"),
+    ] {
+        if !enabled {
+            continue;
+        }
+        let attach_udp = (|| -> Result<()> {
+            let program: &mut FEntry = bpf
+                .program_mut(name)
+                .with_context(|| format!("missing program {name}"))?
+                .try_into()?;
+            program
+                .load(target, &btf)
+                .with_context(|| format!("load {target}"))?;
+            program
+                .attach()
+                .with_context(|| format!("attach {target}"))?;
+            Ok(())
+        })();
+        record_network_hook(bpf, FEATURE, name, attach_udp);
+    }
     Ok(RingBuf::try_from(
         bpf.take_map("NET_INSPECT_RING")
             .context("NET_INSPECT_RING map not found in eBPF object")?,
@@ -151,6 +176,7 @@ fn decode(record: &[u8], clock: BootTimeConverter) -> Option<StreamChunk> {
             offset: header.offset,
         },
         NET_CHUNK_CLOSED => StreamAction::Closed,
+        NET_CHUNK_UDP_DATAGRAM => StreamAction::UdpDatagram,
         _ => return None,
     };
     let payload = record.get(HEADER_BYTES..)?;
@@ -231,6 +257,13 @@ mod tests {
         }
         let closed = decode(&record(NET_CHUNK_CLOSED, AF_INET, b""), clock).unwrap();
         assert_eq!(closed.action, StreamAction::Closed);
+        let udp = decode(
+            &record(NET_CHUNK_UDP_DATAGRAM, AF_INET, b"\xc3\x00\x00\x00\x01"),
+            clock,
+        )
+        .unwrap();
+        assert_eq!(udp.action, StreamAction::UdpDatagram);
+        assert_eq!(udp.payload, b"\xc3\x00\x00\x00\x01");
     }
 
     #[test]

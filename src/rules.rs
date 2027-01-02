@@ -54,6 +54,8 @@ pub struct CatalogPack {
 struct CatalogEngine {
     sigma_rules_path: String,
     yara_rules_path: String,
+    #[serde(default)]
+    suricata_rules_path: Option<String>,
     hashes_path: String,
     ips_path: String,
     domains_path: String,
@@ -468,14 +470,18 @@ fn validate_catalog_pack(pack: &CatalogPack) -> Result<()> {
 }
 
 fn validate_engine_paths(pack_id: &str, engine: &CatalogEngine) -> Result<()> {
-    for (value, suffix) in [
+    let mut checks: Vec<(&str, &[&str])> = vec![
         (&engine.sigma_rules_path, &["sigma"][..]),
         (&engine.yara_rules_path, &["yara"][..]),
         (&engine.hashes_path, &["ioc", "hashes.txt"][..]),
         (&engine.ips_path, &["ioc", "ips.txt"][..]),
         (&engine.domains_path, &["ioc", "domains.txt"][..]),
         (&engine.paths_regex_path, &["ioc", "paths_regex.txt"][..]),
-    ] {
+    ];
+    if let Some(suricata_rules_path) = &engine.suricata_rules_path {
+        checks.push((suricata_rules_path, &["suricata"][..]));
+    }
+    for (value, suffix) in checks {
         let path = safe_catalog_path(value)
             .with_context(|| format!("catalog pack {pack_id} has unsafe engine path {value}"))?;
         let components = path
@@ -660,6 +666,18 @@ fn validate_extracted_pack(extracted_dir: &Path, pack: &CatalogPack) -> Result<(
             bail!("pack is missing expected IOC file {}", path.display());
         }
     }
+    if pack
+        .engine
+        .as_ref()
+        .and_then(|engine| engine.suricata_rules_path.as_ref())
+        .is_some()
+        && !rules_root.join("suricata").is_dir()
+    {
+        bail!(
+            "pack is missing expected directory {}",
+            rules_root.join("suricata").display()
+        );
+    }
     Ok(())
 }
 
@@ -732,6 +750,10 @@ fn prepare_current_dir(extracted_dir: &Path, next_current: &Path) -> Result<()> 
     )?;
     for dir in ["sigma", "yara", "ioc"] {
         fs::rename(rules_root.join(dir), next_current.join(dir))?;
+    }
+    let suricata = rules_root.join("suricata");
+    if suricata.is_dir() {
+        fs::rename(suricata, next_current.join("suricata"))?;
     }
     Ok(())
 }

@@ -603,11 +603,28 @@ impl FlowTable {
     /// conversation to `out`.
     pub fn push_chunk(&mut self, chunk: &StreamChunk, out: &mut Vec<Conversation>) {
         self.stats.packets += 1;
+        if chunk.action == StreamAction::UdpDatagram {
+            let ends = [chunk.local, chunk.remote];
+            let local = Some(LocalEnd {
+                process: Some(chunk.process),
+                initiated: true,
+            });
+            if let Some(conversation) =
+                quic_conversation(chunk.time_ns, ends, &chunk.payload, local)
+            {
+                self.stats.tls += 1;
+                out.push(conversation);
+            } else {
+                self.stats.ignored_packets += 1;
+            }
+            return;
+        }
         let key = FlowKey::Socket(chunk.socket);
         let (side, offset) = match chunk.action {
             StreamAction::Sent { offset } => (LOCAL, offset),
             StreamAction::Received { offset } => (1 - LOCAL, offset),
             StreamAction::Closed => return self.close(key, out),
+            StreamAction::UdpDatagram => unreachable!(),
         };
         if matches!(self.flows.get(&key), Some(Flow::Bypassed(_))) {
             return;
@@ -1332,5 +1349,49 @@ mod tests {
         assert_eq!(table2.stats().cut_packets, 1);
         table2.finish(&mut out2);
         assert_eq!(table2.stats().incomplete, 1);
+    }
+
+    #[test]
+    fn udp_datagram_chunk_decodes_quic_initial_with_process_attribution() {
+        let mut table = FlowTable::new(Limits::default());
+        let mut out = Vec::new();
+        let proc = StreamProcess {
+            pid: 4242,
+            start_time: 77,
+            uid: Some(1000),
+        };
+        let payload = crate::netinspect::quic::tests::test_quic_v1_initial_packet();
+        table.push_chunk(
+            &StreamChunk {
+                socket: SocketId {
+                    address: 0xffff_8880_0000_2000,
+                    generation: 1,
+                },
+                time_ns: 99,
+                local: CLIENT,
+                remote: SERVER,
+                process: proc,
+                action: StreamAction::UdpDatagram,
+                payload,
+            },
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        let local = out[0].local.expect("local end");
+        assert!(local.initiated);
+        assert_eq!(local.process, Some(proc));
+        let handshake = tls(&out[0]);
+        assert!(handshake.is_quic);
+        let client = handshake.client.as_ref().expect("client hello");
+        assert_eq!(
+            client.server_name.as_deref(),
+            Some(&b"quic.example.test"[..])
+        );
+        assert_eq!(client.alpn, vec![b"h3".to_vec()]);
+        assert!(client.groups.contains(&0x11ec));
+        assert!(
+            super::super::tls::fingerprint::ja4_with_transport(client, handshake.is_quic)
+                .starts_with("q13d0204h3_")
+        );
     }
 }
