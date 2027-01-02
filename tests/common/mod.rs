@@ -277,6 +277,7 @@ pub fn network_connect_event(platform: Platform) -> RawEvent {
             destination_hostname: None,
             protocol: Some("tcp".to_string()),
             initiated: Some(true),
+            http: None,
         }),
     }
 }

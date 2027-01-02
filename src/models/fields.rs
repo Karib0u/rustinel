@@ -511,6 +511,64 @@ pub struct NetworkConnectionFields {
     /// it is a JSON boolean on the wire.
     #[serde(rename = "Initiated", skip_serializing_if = "Option::is_none")]
     pub initiated: Option<bool>,
+
+    /// Cleartext HTTP/1.x request/response metadata when network inspection
+    /// parsed an HTTP header exchange on this connection.
+    #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<Box<HttpTransactionFields>>,
+}
+
+/// Cleartext HTTP/1.x header metadata carried on [`NetworkConnectionFields`].
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpTransactionFields {
+    #[serde(rename = "HttpMethod", skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+
+    #[serde(rename = "HttpUri", skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+
+    #[serde(rename = "HttpVersion", skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+
+    #[serde(rename = "HttpRequestLine", skip_serializing_if = "Option::is_none")]
+    pub request_line: Option<String>,
+
+    #[serde(rename = "HttpHost", skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+
+    #[serde(rename = "HttpUserAgent", skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+
+    #[serde(rename = "HttpStatusCode", skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+
+    #[serde(rename = "HttpStatusMsg", skip_serializing_if = "Option::is_none")]
+    pub status_msg: Option<String>,
+
+    /// Bounded raw request headers for inline Suricata `http.header` matching.
+    #[serde(skip)]
+    pub headers: Option<String>,
+
+    /// Bounded Suricata-formatted `\r\nName\r\n` header names (`http.header_names`).
+    #[serde(skip)]
+    pub header_names: Option<String>,
+
+    /// Bounded raw response headers for inline Suricata `http.header` matching.
+    #[serde(skip)]
+    pub response_headers: Option<String>,
+
+    /// Bounded response status line (`HTTP/1.1 200 OK`) for `http.response_line`.
+    #[serde(skip)]
+    pub response_line: Option<String>,
+
+    #[serde(skip)]
+    pub content_type: Option<String>,
+
+    #[serde(skip)]
+    pub cookie: Option<String>,
+
+    #[serde(skip)]
+    pub referer: Option<String>,
 }
 
 /// The unencrypted part of one TLS handshake (Sigma: tls_handshake).
@@ -648,6 +706,10 @@ pub struct TlsCertificateFields {
     /// Whether the subject and the issuer are the same name.
     #[serde(rename = "TlsCertSelfSigned")]
     pub self_signed: bool,
+
+    /// Raw leaf certificate DER bytes for inline Suricata `tls.certs` rules.
+    #[serde(skip)]
+    pub raw_der: Vec<u8>,
 }
 
 /// The unencrypted part of one SSH handshake (Sigma: ssh_handshake).

@@ -1363,6 +1363,7 @@ detection:
                 destination_hostname: None,
                 protocol: Some("tcp".to_string()),
                 initiated: Some(true),
+                http: None,
             }),
             process_name: None,
             provenance: Default::default(),

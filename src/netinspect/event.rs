@@ -6,7 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use chrono::{DateTime, SecondsFormat, Utc};
 
 use super::flow::{Conversation, DnsMessage, Protocol};
-use super::http::Request;
+use super::http::Transaction;
 use super::ssh;
 use super::tls::certificate::Certificate;
 use super::tls::fingerprint::{ja3, ja3s, ja4};
@@ -14,8 +14,8 @@ use super::tls::{self, is_grease, names, KeyExchange};
 use super::wire::printable;
 use crate::field_availability::CAPTURE_FILE_PROVIDER;
 use crate::models::{
-    DnsQueryFields, EventCategory, EventFields, NetworkConnectionFields, NormalizedEvent,
-    SshHandshakeFields, TlsCertificateFields, TlsHandshakeFields,
+    DnsQueryFields, EventCategory, EventFields, HttpTransactionFields, NetworkConnectionFields,
+    NormalizedEvent, SshHandshakeFields, TlsCertificateFields, TlsHandshakeFields,
 };
 use crate::sensor::{RawEvent, RawPayload, SensorNormalization};
 use crate::vocab::{Platform, ProcessStartKey, SensorAction};
@@ -138,6 +138,7 @@ fn certificate_fields(certificate: &Certificate, time_ns: u64) -> TlsCertificate
         key_bits: certificate.key_bits.map(|bits| bits as u64),
         expired: certificate.not_after < presented,
         self_signed: certificate.self_signed,
+        raw_der: certificate.raw_der.clone(),
     }
 }
 
@@ -181,20 +182,73 @@ fn ssh_fields(conversation: &Conversation, handshake: &ssh::Handshake) -> SshHan
     }
 }
 
-fn http_fields(conversation: &Conversation, request: &Request) -> NetworkConnectionFields {
+fn http_fields(conversation: &Conversation, tx: &Transaction) -> NetworkConnectionFields {
     let [source_ip, source_port, destination_ip, destination_port] = endpoints(conversation);
+    let destination_hostname = tx
+        .request
+        .as_ref()
+        .and_then(|req| req.host.as_deref())
+        .map(printable)
+        .filter(|host| host.parse::<IpAddr>().is_err());
+
+    let mut http = HttpTransactionFields::default();
+    if let Some(req) = &tx.request {
+        if !req.method.is_empty() {
+            http.method = Some(printable(&req.method));
+        }
+        if !req.uri.is_empty() {
+            http.uri = Some(printable(&req.uri));
+        }
+        if !req.version.is_empty() {
+            http.version = Some(printable(&req.version));
+        }
+        if !req.request_line.is_empty() {
+            http.request_line = Some(printable(&req.request_line));
+        }
+        http.host = req
+            .raw_host
+            .as_deref()
+            .or(req.host.as_deref())
+            .map(printable);
+        http.user_agent = req.user_agent.as_deref().map(printable);
+        http.content_type = req.content_type.as_deref().map(printable);
+        http.cookie = req.cookie.as_deref().map(printable);
+        http.referer = req.referer.as_deref().map(printable);
+        if !req.headers.is_empty() {
+            http.headers = Some(String::from_utf8_lossy(&req.headers).into_owned());
+        }
+        if !req.header_names.is_empty() {
+            http.header_names = Some(String::from_utf8_lossy(&req.header_names).into_owned());
+        }
+    }
+    if let Some(resp) = &tx.response {
+        http.status_code = Some(resp.status_code);
+        if !resp.status_msg.is_empty() {
+            http.status_msg = Some(printable(&resp.status_msg));
+        }
+        if http.version.is_none() && !resp.version.is_empty() {
+            http.version = Some(printable(&resp.version));
+        }
+        if !resp.headers.is_empty() {
+            http.response_headers = Some(String::from_utf8_lossy(&resp.headers).into_owned());
+        }
+        if !resp.response_line.is_empty() {
+            http.response_line = Some(printable(&resp.response_line));
+        }
+    }
+
     NetworkConnectionFields {
         source_ip,
         source_port,
         destination_ip,
         destination_port,
+        initiated: conversation.local.map(|local| local.initiated),
+        process_id: process_id(conversation),
+        user: user(conversation),
         // An address is not a name, and the event already has the real one.
-        destination_hostname: request
-            .host
-            .as_deref()
-            .map(printable)
-            .filter(|host| host.parse::<IpAddr>().is_err()),
+        destination_hostname,
         protocol: Some("tcp".to_string()),
+        http: Some(Box::new(http)),
         ..NetworkConnectionFields::default()
     }
 }
@@ -228,7 +282,8 @@ pub fn live_event(
     let payload = match &conversation.protocol {
         Protocol::Tls(handshake) => RawPayload::TlsHandshake(tls_fields(conversation, handshake)),
         Protocol::Ssh(handshake) => RawPayload::SshHandshake(ssh_fields(conversation, handshake)),
-        Protocol::Http(_) | Protocol::Dns(_) => return None,
+        Protocol::Http(tx) => RawPayload::Network(http_fields(conversation, tx)),
+        Protocol::Dns(_) => return None,
     };
     let process = conversation.local.and_then(|local| local.process);
     Some(RawEvent {
@@ -272,10 +327,10 @@ pub fn capture_file_event(
             0,
             EventFields::SshHandshake(ssh_fields(conversation, handshake)),
         ),
-        Protocol::Http(request) => (
+        Protocol::Http(tx) => (
             EventCategory::Network,
             EVENT_ID_NETWORK_CONNECT,
-            EventFields::NetworkConnection(http_fields(conversation, request)),
+            EventFields::NetworkConnection(http_fields(conversation, tx)),
         ),
         Protocol::Dns(message) => (
             EventCategory::Dns,

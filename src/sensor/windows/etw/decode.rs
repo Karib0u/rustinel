@@ -1032,6 +1032,7 @@ pub(super) fn decode_network(
         // `Initiated`. Only Connect and Accept reach here, so this is `Some`
         // in practice, but the classifier stays the single source of truth.
         initiated: route.initiated(),
+        http: None,
     };
 
     Some(DecodedEtwEvent {

@@ -323,6 +323,7 @@ fn ecs_category_coverage_maps_event_contract_fields() {
                     destination_hostname: Some("example.test".to_string()),
                     protocol: Some("tcp".to_string()),
                     initiated: Some(true),
+                    http: None,
                 }),
             ),
             "edr.network",
@@ -965,4 +966,80 @@ fn suricata_tls_alert_maps_engine_dataset_and_tls_fields() {
     );
     assert_ecs_field_eq(&json, "edr.tls.post_quantum", true);
     assert_ecs_field_eq(&json, "process.executable", "/usr/bin/curl");
+}
+
+#[test]
+fn suricata_http_alert_maps_http_ecs_fields_references_and_mitre_attack() {
+    let event = NormalizedEvent {
+        timestamp: "2027-01-02T10:00:00Z".to_string(),
+        source_seq: None,
+        ingest_seq: 0,
+        platform: Platform::Linux,
+        provider: "ebpf".to_string(),
+        category: EventCategory::Network,
+        event_id: 3,
+        event_id_string: "3".to_string(),
+        opcode: 12,
+        fields: EventFields::NetworkConnection(NetworkConnectionFields {
+            image: Some("/tmp/beacon".to_string()),
+            user: Some("theo".to_string()),
+            process_id: Some("9001".to_string()),
+            source_ip: Some("10.0.0.5".to_string()),
+            source_port: Some("52000".to_string()),
+            destination_ip: Some("198.51.100.12".to_string()),
+            destination_port: Some("80".to_string()),
+            destination_hostname: Some("c2.example.test".to_string()),
+            protocol: Some("tcp".to_string()),
+            initiated: Some(true),
+            http: Some(Box::new(rustinel::models::HttpTransactionFields {
+                method: Some("POST".to_string()),
+                uri: Some("/gate.php?id=1".to_string()),
+                version: Some("HTTP/1.1".to_string()),
+                request_line: Some("POST /gate.php?id=1 HTTP/1.1".to_string()),
+                host: Some("c2.example.test".to_string()),
+                user_agent: Some("EvilBot/1.0".to_string()),
+                status_code: Some(200),
+                status_msg: Some("OK".to_string()),
+                ..Default::default()
+            })),
+        }),
+        process_name: None,
+        provenance: Default::default(),
+        process_context: None,
+    };
+    let alert = Alert {
+        severity: AlertSeverity::High,
+        rule_name: "ET MALWARE Test HTTP Checkin".to_string(),
+        rule_description: Some("Suricata sid:900101".to_string()),
+        rule_id: Some("sid:900101".to_string()),
+        sigma_metadata: Some(rustinel::models::SigmaRuleMetadata {
+            tags: vec![
+                "attack.t1071.001".to_string(),
+                "attack.command_and_control".to_string(),
+            ],
+            references: vec!["https://example.test/report".to_string()],
+            ..Default::default()
+        }),
+        engine: DetectionEngine::Suricata,
+        event,
+        match_details: None,
+    };
+    let json = ecs_json(&alert);
+    assert_ecs_field_eq(&json, "edr.rule.engine", "Suricata");
+    assert_ecs_field_eq(&json, "http.request.method", "POST");
+    assert_ecs_field_eq(&json, "url.original", "/gate.php?id=1");
+    assert_ecs_field_eq(&json, "user_agent.original", "EvilBot/1.0");
+    assert_ecs_field_eq(&json, "http.response.status_code", 200);
+    assert_ecs_field_eq(
+        &json,
+        "rule.reference",
+        json!(["https://example.test/report"]),
+    );
+    assert_ecs_field_eq(&json, "threat.technique.id", json!(["T1071"]));
+    assert_ecs_field_eq(
+        &json,
+        "threat.technique.subtechnique.id",
+        json!(["T1071.001"]),
+    );
+    assert!(json.get("edr.sigma.level").is_none());
 }

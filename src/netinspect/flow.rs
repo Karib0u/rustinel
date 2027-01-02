@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::time::Duration;
 
-use super::http::{Request, RequestReader};
+use super::http::{RequestReader, ResponseReader, Transaction};
 use super::ssh::{self, SshReader};
 use super::tls::{self, HelloReader};
 use super::wire::Progress;
@@ -88,7 +88,7 @@ pub struct DnsMessage {
 pub enum Protocol {
     Tls(Box<tls::Handshake>),
     Ssh(Box<ssh::Handshake>),
-    Http(Request),
+    Http(Box<Transaction>),
     Dns(DnsMessage),
 }
 
@@ -118,12 +118,12 @@ struct Observed {
     tls: tls::Handshake,
     /// By side of [`Active::ends`]: the role is not always known yet.
     ssh: [ssh::Side; 2],
-    http: Option<Request>,
+    http: Transaction,
 }
 
 impl Observed {
     fn is_empty(&self) -> bool {
-        self.tls.is_empty() && self.ssh.iter().all(ssh::Side::is_empty) && self.http.is_none()
+        self.tls.is_empty() && self.ssh.iter().all(ssh::Side::is_empty) && self.http.is_empty()
     }
 }
 
@@ -132,9 +132,8 @@ enum Reader {
     Undecided(Vec<u8>),
     Tls(HelloReader),
     Ssh(SshReader),
-    Http(RequestReader),
-    /// An HTTP response, which nothing reads.
-    Skipped,
+    HttpRequest(RequestReader),
+    HttpResponse(ResponseReader),
 }
 
 impl Default for Reader {
@@ -173,10 +172,10 @@ impl Reader {
             return Some(Ok(Self::Ssh(SshReader::default())));
         }
         if is(b"HTTP/1.") {
-            return Some(Ok(Self::Skipped));
+            return Some(Ok(Self::HttpResponse(ResponseReader::default())));
         }
         if HTTP_METHODS.iter().any(|method| is(method)) {
-            return Some(Ok(Self::Http(RequestReader::default())));
+            return Some(Ok(Self::HttpRequest(RequestReader::default())));
         }
         (!undecided).then_some(Err(Progress::Unrecognized))
     }
@@ -186,8 +185,8 @@ impl Reader {
             Self::Undecided(start) => start.len(),
             Self::Tls(reader) => reader.buffered(),
             Self::Ssh(reader) => reader.buffered(),
-            Self::Http(reader) => reader.buffered(),
-            Self::Skipped => 0,
+            Self::HttpRequest(reader) => reader.buffered(),
+            Self::HttpResponse(reader) => reader.buffered(),
         }
     }
 
@@ -208,8 +207,9 @@ impl Reader {
         match self {
             Self::Tls(reader) => reader.push(data, &mut observed.tls),
             Self::Ssh(reader) => reader.push(data, &mut observed.ssh[side]),
-            Self::Http(reader) => reader.push(data, &mut observed.http),
-            Self::Undecided(_) | Self::Skipped => Progress::Done,
+            Self::HttpRequest(reader) => reader.push(data, &mut observed.http),
+            Self::HttpResponse(reader) => reader.push(data, &mut observed.http),
+            Self::Undecided(_) => Progress::Done,
         }
     }
 }
@@ -250,11 +250,11 @@ impl Stream {
     /// Whether a known protocol was started and its first message was lost.
     fn is_incomplete(&self, ssh: &ssh::Side) -> bool {
         match self.reader {
-            Reader::Undecided(_) | Reader::Skipped => false,
+            Reader::Undecided(_) => false,
             // An SSH reader goes on after the algorithms, for a prime that
             // most key exchanges do not send.
             Reader::Ssh(_) => ssh.kexinit.is_none(),
-            Reader::Tls(_) | Reader::Http(_) => {
+            Reader::Tls(_) | Reader::HttpRequest(_) | Reader::HttpResponse(_) => {
                 self.over_limit || self.progress == Some(Progress::NeedMore)
             }
         }
@@ -368,9 +368,7 @@ impl Active {
     /// Whether nothing more is worth waiting for.
     fn is_settled(&self) -> bool {
         let unrecognized = |stream: &Stream| stream.progress == Some(Progress::Unrecognized);
-        self.observed.http.is_some()
-            || self.streams.iter().any(unrecognized)
-            || self.streams.iter().all(|stream| !stream.is_open())
+        self.streams.iter().any(unrecognized) || self.streams.iter().all(|stream| !stream.is_open())
     }
 
     /// The client's side of [`Active::ends`].
@@ -725,6 +723,7 @@ impl FlowTable {
         let before = active.buffered();
         let had_server = active.observed.tls.server.is_some();
         let had_client = active.observed.tls.client.is_some();
+        let had_http_req = active.observed.http.request.is_some();
         active.streams[side].push(
             seq,
             payload,
@@ -733,7 +732,9 @@ impl FlowTable {
             &mut active.observed,
         );
         // What a side says outranks who opened the connection.
-        if (!had_client && active.observed.tls.client.is_some()) || active.observed.http.is_some() {
+        if (!had_client && active.observed.tls.client.is_some())
+            || (!had_http_req && active.observed.http.request.is_some())
+        {
             active.client = Some(side);
         } else if !had_server && !had_client && active.observed.tls.server.is_some() {
             active.client = Some(1 - side);
@@ -848,9 +849,9 @@ impl FlowTable {
                 (second, first)
             };
             Protocol::Ssh(Box::new(ssh::Handshake { client, server }))
-        } else if let Some(request) = http {
+        } else if !http.is_empty() {
             self.stats.http += 1;
-            Protocol::Http(request)
+            Protocol::Http(Box::new(http))
         } else {
             return;
         };
@@ -1062,10 +1063,21 @@ mod tests {
         for (at, byte) in request.iter().enumerate() {
             flow.send(CLIENT, SERVER, 1_001 + at as u32, TCP_FLAG_ACK, &[*byte]);
         }
-        let Protocol::Http(request) = &flow.out[0].protocol else {
+        flow.send(
+            SERVER,
+            CLIENT,
+            5_001,
+            TCP_FLAG_ACK,
+            b"HTTP/1.1 200 OK\r\n\r\n",
+        );
+        let Protocol::Http(tx) = &flow.out[0].protocol else {
             panic!("not HTTP");
         };
-        assert_eq!(request.host.as_deref(), Some(&b"bad.example.test"[..]));
+        let req = tx.request.as_ref().expect("HTTP request");
+        assert_eq!(req.host.as_deref(), Some(&b"bad.example.test"[..]));
+        assert_eq!(req.method, b"POST");
+        assert_eq!(req.uri, b"/x");
+        assert_eq!(tx.response.as_ref().map(|r| r.status_code), Some(200));
         assert_eq!(flow.table.stats().http, 1);
         assert_eq!(flow.table.buffered(), 0);
     }

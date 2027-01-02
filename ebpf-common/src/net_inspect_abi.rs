@@ -80,19 +80,29 @@ const _: () = assert!(
 );
 
 /// Whether a stream that starts with these bytes is worth copying: a TLS
-/// record that opens or refuses a handshake, or an SSH version line.
+/// record that opens or refuses a handshake, an SSH version line, or a
+/// cleartext HTTP/1.x request/response header.
 ///
 /// `length` is how many of the four bytes are valid. Fewer than four are judged
 /// on what there is.
 #[inline(always)]
 pub fn recognized_start(start: [u8; 4], length: u64) -> bool {
+    let matches_prefix = |p: [u8; 4]| -> bool {
+        (length < 1 || start[0] == p[0])
+            && (length < 2 || start[1] == p[1])
+            && (length < 3 || start[2] == p[2])
+            && (length < 4 || start[3] == p[3])
+    };
     match start[0] {
         0x15 | 0x16 => length < 2 || start[1] == 3,
-        b'S' => {
-            (length < 2 || start[1] == b'S')
-                && (length < 3 || start[2] == b'H')
-                && (length < 4 || start[3] == b'-')
-        }
+        b'S' => matches_prefix(*b"SSH-"),
+        b'G' => matches_prefix(*b"GET "),
+        b'P' => matches_prefix(*b"POST") || matches_prefix(*b"PUT ") || matches_prefix(*b"PATC"),
+        b'H' => matches_prefix(*b"HEAD") || matches_prefix(*b"HTTP"),
+        b'D' => matches_prefix(*b"DELE"),
+        b'O' => matches_prefix(*b"OPTI"),
+        b'C' => matches_prefix(*b"CONN"),
+        b'T' => matches_prefix(*b"TRAC"),
         _ => false,
     }
 }
@@ -113,13 +123,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_tls_and_ssh_openings_are_copied() {
+    fn only_tls_ssh_and_http_openings_are_copied() {
         assert!(recognized_start([0x16, 3, 1, 2], 4));
         assert!(recognized_start([0x15, 3, 3, 0], 4));
         assert!(recognized_start(*b"SSH-", 4));
+        assert!(recognized_start(*b"GET ", 4));
+        assert!(recognized_start(*b"POST", 4));
+        assert!(recognized_start(*b"HTTP", 4));
         assert!(recognized_start([0x16, 0, 0, 0], 1), "one byte so far");
         assert!(recognized_start([b'S', b'S', 0, 0], 2));
-        for start in [*b"GET ", *b"SMTP", [0x16, 2, 0, 0], [0x17, 3, 3, 0], [0; 4]] {
+        for start in [*b"SMTP", [0x16, 2, 0, 0], [0x17, 3, 3, 0], [0; 4]] {
             assert!(!recognized_start(start, 4), "{start:?}");
         }
     }

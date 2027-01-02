@@ -1442,6 +1442,7 @@ fn build_network_event(packet: &ParsedPacket, event_time: SystemTime) -> Option<
             // which. Guessing `true` would make every inbound connection to a
             // local listener match an `Initiated: 'true'` rule.
             initiated: None,
+            http: None,
         }),
     })
 }

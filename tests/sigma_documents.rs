@@ -87,6 +87,7 @@ fn network_event(timestamp: &str, user: &str) -> NormalizedEvent {
             destination_hostname: None,
             protocol: Some("tcp".to_string()),
             initiated: Some(true),
+            http: None,
         }),
         process_name: None,
         provenance: Default::default(),

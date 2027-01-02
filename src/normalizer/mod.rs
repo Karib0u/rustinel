@@ -1589,6 +1589,7 @@ mod tests {
                 destination_hostname: None,
                 protocol: Some("tcp".to_string()),
                 initiated: (platform != Platform::MacOS).then_some(true),
+                http: None,
             }),
         }
     }
@@ -1783,6 +1784,7 @@ mod tests {
                 destination_hostname: None,
                 protocol: Some("tcp".to_string()),
                 initiated: Some(true),
+                http: None,
             }),
         };
 
