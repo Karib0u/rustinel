@@ -611,6 +611,9 @@ pub struct TelemetrySnapshot {
     /// Bounded Kernel-Network UDP flow accounting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_udp_flows: Option<WindowsUdpFlowSnapshot>,
+    /// Bounded macOS `/dev/bpf` UDP flow accounting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos_udp_flows: Option<super::MacosUdpFlowSnapshot>,
     /// ETW provider enablement checks. Absent on platforms without the ETW
     /// sensor, and before the first check has run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -681,6 +684,7 @@ impl TelemetrySnapshot {
             etw_decode: sensors.etw_decode,
             windows_thread_starts: sensors.windows_thread_starts,
             windows_udp_flows: sensors.windows_udp_flows,
+            macos_udp_flows: sensors.macos_udp_flows,
             etw_provider_watch: sensors.etw_provider_watch,
             alert_webhooks: probes.webhook_snapshots(),
             windows_etw_events_lost: sensors.windows_etw_events_lost,
@@ -727,6 +731,9 @@ impl TelemetrySnapshot {
         };
         total = total.saturating_add(etw_lost);
         if let Some(udp) = &self.windows_udp_flows {
+            total = total.saturating_add(udp.rate_limited);
+        }
+        if let Some(udp) = &self.macos_udp_flows {
             total = total.saturating_add(udp.rate_limited);
         }
 
@@ -924,6 +931,7 @@ pub struct SensorTelemetry {
     pub etw_decode: Option<EtwDecodeSnapshot>,
     pub windows_thread_starts: Option<ThreadStartSnapshot>,
     pub windows_udp_flows: Option<WindowsUdpFlowSnapshot>,
+    pub macos_udp_flows: Option<super::MacosUdpFlowSnapshot>,
     pub etw_provider_watch: Option<EtwProviderWatchSnapshot>,
     pub windows_process_access: Option<ProcessAccessSnapshot>,
     pub process_correlation: super::ProcessCorrelationSnapshot,
@@ -1090,6 +1098,7 @@ mod tests {
             etw_decode: None,
             windows_thread_starts: None,
             windows_udp_flows: None,
+            macos_udp_flows: None,
             etw_provider_watch: None,
             alert_webhooks: Vec::new(),
             windows_etw_events_lost: 0,

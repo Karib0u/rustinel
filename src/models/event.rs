@@ -700,7 +700,8 @@ impl NormalizedEvent {
             EventFields::NetworkConnection(f) => match key {
                 Field::Action
                     if (self.platform == Platform::Linux && self.provider == "ebpf")
-                        || (self.platform == Platform::Windows && self.provider == "etw") =>
+                        || (self.platform == Platform::Windows && self.provider == "etw")
+                        || (self.platform == Platform::MacOS && self.provider == "bpf") =>
                 {
                     super::event_actions::row_for_code(EventCategory::Network, self.opcode)
                         .map(|row| Value::String(row.ecs_action))

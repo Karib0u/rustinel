@@ -333,6 +333,7 @@ fn pipeline_results(snapshot: TelemetrySnapshot) -> Vec<DiagnosticResult> {
     results.extend(host_state_results(&snapshot));
     results.extend(artifact_resolver_results(&snapshot));
     results.extend(macos_collector_results(&snapshot));
+    results.extend(macos_udp_flow_results(&snapshot));
     results.extend(registry_results(&snapshot));
     results.extend(file_attribution_results(&snapshot));
     results.extend(etw_decode_results(&snapshot));
@@ -695,6 +696,34 @@ fn macos_collector_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult
         }
     }
     results
+}
+
+fn macos_udp_flow_results(snapshot: &TelemetrySnapshot) -> Option<DiagnosticResult> {
+    let udp = snapshot.macos_udp_flows.as_ref()?;
+    let detail = format!(
+        "packets_received={}, events_emitted={}, deduplicated={}, rate_limited={}, \
+         unmatched_direction={}, state_evictions={}, tracked_flows={}/{}",
+        udp.packets_received,
+        udp.events_emitted,
+        udp.deduplicated,
+        udp.rate_limited,
+        udp.unmatched_direction,
+        udp.state_evictions,
+        udp.tracked_flows,
+        udp.max_tracked_flows,
+    );
+    if udp.rate_limited > 0 {
+        Some(DiagnosticResult::warn(
+            "macos_udp_flows",
+            format!(
+                "macOS BPF UDP flow limiter dropped {} novel flows above the per-second cap",
+                udp.rate_limited
+            ),
+            detail,
+        ))
+    } else {
+        Some(DiagnosticResult::pass("macos_udp_flows", detail))
+    }
 }
 
 fn etw_provider_watch_results(snapshot: &TelemetrySnapshot) -> Vec<DiagnosticResult> {
@@ -1471,6 +1500,7 @@ mod tests {
             etw_decode: None,
             windows_thread_starts: None,
             windows_udp_flows: None,
+            macos_udp_flows: None,
             etw_provider_watch: None,
             alert_webhooks: Vec::new(),
             windows_etw_events_lost: 0,

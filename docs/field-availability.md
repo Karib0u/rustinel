@@ -74,6 +74,23 @@ DNS lookups sent over UDP also appear as `dns_query` records from `Microsoft-Win
 Optional Windows Security 5156 connection auditing is evaluated separately under `service: security` and is not represented as native ETW coverage.
 The `windows_udp_flows` telemetry snapshot reports received records, emitted events, deduplication, rate-limit drops, missing PIDs, state evictions, and tracked flow counts.
 
+## macOS UDP flow actions
+
+macOS `/dev/bpf` reports bounded IPv4 and IPv6 UDP datagram flows under `product: macos`, `category: network_connection` (Event ID 3) with `Protocol: udp`.
+
+| `Action` | Direction | Fields |
+| --- | --- | --- |
+| `network-udp-send` | `egress` | `SourceIp`, `SourcePort`, `DestinationIp`, `DestinationPort`, and `Protocol: udp` describe a datagram sent from a local interface address (including loopback). |
+| `network-udp-receive` | `ingress` | `SourceIp` and `SourcePort` name the remote sender, while `DestinationIp` and `DestinationPort` name the local interface address and port. |
+
+`Initiated` is always absent for UDP datagrams because they do not establish a TCP-style connection.
+ECS alerts emit `event.type: ["protocol"]` and set `network.direction` to `egress` for sends and `ingress` for receives.
+Direction is classified against local interface addresses refreshed from `getifaddrs` every 5 seconds, and neighbor broadcast or multicast packets whose source and destination do not match a local address are ignored.
+Repeated datagrams for the same direction and 4-tuple are deduplicated for 10 seconds before socket attribution runs, novel flows are capped at 128 events/s, and tracked flow state is bounded to 4,096 entries with FIFO eviction.
+`ProcessId` and `Image` are populated best-effort on admitted flows from the bounded `libproc` socket inventory, while `User` is never populated from BPF packets.
+DNS lookups sent over UDP also appear as `dns_query` records from `/dev/bpf`, so both paths can observe the same lookup.
+The `macos_udp_flows` telemetry snapshot reports received packets, emitted events, deduplication, rate-limit drops, unmatched-direction drops, state evictions, and tracked flow counts.
+
 ## Linux socket actions
 
 Linux eBPF reports three additional actions under `product: linux`, `category: network_connection` (Event ID 3).
@@ -180,8 +197,9 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | macos | `file_event` | `create, delete, modify, rename` | `Endpoint Security file notifications` | `CreationUtcTime` | ESF file notifications do not carry file timestamps |
 | `sysmon` | macos | `file_event` | `create, delete, modify, rename` | `Endpoint Security file notifications` | `PathTruncated` | ESF paths are not copied through a fixed Rustinel buffer |
 | `sysmon` | macos | `file_event` | `create, delete, modify, rename` | `Endpoint Security file notifications` | `PreviousCreationUtcTime` | ESF file notifications do not carry file timestamps |
+| `sysmon` | macos | `network_connection` | `3 / udpreceive, 3 / udpsend` | `/dev/bpf` | `Initiated` | UDP datagrams do not establish a TCP-style connection; use Action to distinguish send and receive |
 | `sysmon` | macos | `network_connection` | `3 / connect` | `/dev/bpf` | `Initiated` | a wire capture cannot determine whether the local host initiated the flow |
-| `sysmon` | macos | `network_connection` | `3 / connect` | `/dev/bpf` | `User` | BPF packets do not carry process user identity |
+| `sysmon` | macos | `network_connection` | `3 / connect, 3 / udpreceive, 3 / udpsend` | `/dev/bpf` | `User` | BPF packets do not carry process user identity |
 | `sysmon` | macos | `network_connection` | `3 / connect` | `capture file replay` | `Channel` | a capture file is not an event log channel |
 | `sysmon` | macos | `network_connection` | `3 / connect` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
 | `sysmon` | macos | `network_connection` | `3 / connect` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |

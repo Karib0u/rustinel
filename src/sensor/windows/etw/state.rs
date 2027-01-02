@@ -187,7 +187,7 @@ pub(super) struct EtwState {
     host: std::sync::Arc<crate::state::HostState>,
     modules: Mutex<ModuleIndex>,
     pub(super) pending_registry_events: Mutex<PendingRegistryEvents>,
-    udp_flows: Mutex<crate::sensor::windows_udp_flows::UdpFlowLimiter>,
+    udp_flows: Mutex<crate::sensor::udp_flows::UdpFlowLimiter>,
 }
 
 impl EtwState {
@@ -213,7 +213,7 @@ impl EtwState {
             host,
             modules: Mutex::new(ModuleIndex::new(MODULE_INDEX_CAPACITY)),
             pending_registry_events: Mutex::new(PendingRegistryEvents::new()),
-            udp_flows: Mutex::new(crate::sensor::windows_udp_flows::UdpFlowLimiter::default()),
+            udp_flows: Mutex::new(crate::sensor::udp_flows::UdpFlowLimiter::default()),
         }
     }
 
@@ -300,9 +300,7 @@ impl EtwState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(super) fn udp_flows(
-        &self,
-    ) -> MutexGuard<'_, crate::sensor::windows_udp_flows::UdpFlowLimiter> {
+    pub(super) fn udp_flows(&self) -> MutexGuard<'_, crate::sensor::udp_flows::UdpFlowLimiter> {
         self.udp_flows
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

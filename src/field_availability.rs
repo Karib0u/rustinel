@@ -76,6 +76,7 @@ const SINCE_CAPTURE_FILE: Option<&str> = Some(UNRELEASED);
 const SINCE_NETWORK_INSPECTION: Option<&str> = Some(UNRELEASED);
 /// Bounded Windows Kernel-Network UDP flow telemetry (#743).
 const SINCE_WINDOWS_UDP_FLOW: Option<&str> = Some(UNRELEASED);
+const SINCE_MACOS_UDP_FLOW: Option<&str> = Some(UNRELEASED);
 
 /// Whether a field can be present for one precise sensor event shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -3249,6 +3250,47 @@ const MACOS_NETWORK: &[FieldContract] = &[
     ),
 ];
 
+macro_rules! macos_udp_flow_fields {
+    ($action:literal) => {
+        &[
+            always_value("Action", SINCE_MACOS_UDP_FLOW, $action),
+            always("DestinationIp", SINCE_MACOS_UDP_FLOW),
+            always("SourceIp", SINCE_MACOS_UDP_FLOW),
+            always("DestinationPort", SINCE_MACOS_UDP_FLOW),
+            always("SourcePort", SINCE_MACOS_UDP_FLOW),
+            always_value("Protocol", SINCE_MACOS_UDP_FLOW, "udp"),
+            conditional(
+                "ProcessId",
+                SINCE_MACOS_UDP_FLOW,
+                "bounded socket-inventory attribution finds the owner",
+            ),
+            conditional(
+                "Image",
+                SINCE_MACOS_UDP_FLOW,
+                "bounded socket-inventory attribution finds the owner",
+            ),
+            conditional(
+                "DestinationHostname",
+                SINCE_MACOS_UDP_FLOW,
+                "a preceding observed DNS answer resolves the destination",
+            ),
+            never(
+                "User",
+                SINCE_MACOS_UDP_FLOW,
+                "BPF packets do not carry process user identity",
+            ),
+            never(
+                "Initiated",
+                SINCE_MACOS_UDP_FLOW,
+                "UDP datagrams do not establish a TCP-style connection; use Action to distinguish send and receive",
+            ),
+        ]
+    };
+}
+
+const MACOS_UDP_SEND: &[FieldContract] = macos_udp_flow_fields!("network-udp-send");
+const MACOS_UDP_RECEIVE: &[FieldContract] = macos_udp_flow_fields!("network-udp-receive");
+
 const MACOS_DNS: &[FieldContract] = &[
     never(
         "QueryTruncated",
@@ -4793,6 +4835,24 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
         "bpf",
         "/dev/bpf",
         MACOS_NETWORK
+    ),
+    contract!(
+        MacOS,
+        "network_connection",
+        Some(3),
+        UdpSend,
+        "bpf",
+        "/dev/bpf",
+        MACOS_UDP_SEND
+    ),
+    contract!(
+        MacOS,
+        "network_connection",
+        Some(3),
+        UdpReceive,
+        "bpf",
+        "/dev/bpf",
+        MACOS_UDP_RECEIVE
     ),
     contract!(
         MacOS,

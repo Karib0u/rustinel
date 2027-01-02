@@ -17,6 +17,8 @@ mod network_events;
 pub(crate) mod packet;
 mod process;
 pub mod stream;
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) mod udp_flows;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(any(windows, test))]
@@ -26,9 +28,6 @@ mod windows_process_access;
 mod windows_process_identity;
 #[cfg(any(windows, test))]
 mod windows_thread;
-#[cfg(any(windows, test))]
-#[path = "windows/etw/udp_flows.rs"]
-mod windows_udp_flows;
 
 pub use crate::models::event_actions::{self, SensorNormalization};
 pub use crate::vocab::{Platform, ProcessStartKey, SensorAction};
