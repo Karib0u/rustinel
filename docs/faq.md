@@ -43,6 +43,11 @@ It writes files.
 A shipper such as Filebeat forwards them, see [Forward alerts](siem-demos.md).
 Rustinel can also POST each alert to an HTTP endpoint, see [Webhooks](output.md#webhooks).
 
+### Can I use Suricata rules?
+
+Yes, a subset that works on TLS, SSH, HTTP, and DNS metadata, off by default.
+See [Suricata support](suricata.md).
+
 ### Can I use SigmaHQ rules?
 
 Yes, but many are written for Windows telemetry.

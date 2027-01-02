@@ -55,10 +55,10 @@ Pick a new name or remove the old report yourself.
 
 ## Replay a packet capture
 
-Replay also reads `pcap` and `pcapng` files:
+Replay also reads `pcap` and `pcapng` files, in releases after 1.14.0:
 
 ```bash
-sudo tcpdump -i any -s 0 -w traffic.pcap 'tcp or udp port 53'
+sudo tcpdump -i any -s 0 -w traffic.pcap 'tcp or udp port 53 or udp port 443'
 rustinel replay traffic.pcap
 ```
 
@@ -66,7 +66,7 @@ Keep `-s 0`: a shorter capture length cuts post-quantum handshakes, and replay w
 
 | In the capture | Sigma logsource |
 | --- | --- |
-| TLS handshakes | `category: tls_handshake` |
+| TLS handshakes, and the client side of QUIC | `category: tls_handshake` |
 | SSH handshakes | `category: ssh_handshake` |
 | Cleartext HTTP/1.x requests, with the `Host` header as `DestinationHostname` | `category: network_connection` |
 | DNS over UDP, queries and responses | `category: dns_query` |

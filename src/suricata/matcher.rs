@@ -417,7 +417,7 @@ impl SuricataEngine {
                     severity: rule.severity,
                     rule_name: rule.msg.clone(),
                     rule_description: Some(format!("Suricata sid:{}", rule.sid)),
-                    rule_id: Some(format!("sid:{}", rule.sid)),
+                    rule_id: Some(format!("suricata::{}", rule.sid)),
                     sigma_metadata: rule.metadata.clone(),
                     engine: DetectionEngine::Suricata,
                     event: event.normalized().clone(),
@@ -956,17 +956,11 @@ fn compile_rule(rule: ParsedRule) -> Result<CompiledRule, SkipReason> {
                 sid = opt.value.as_deref().and_then(|v| v.trim().parse().ok());
             }
             "priority" => {
-                severity = match opt
+                severity = opt
                     .value
                     .as_deref()
-                    .and_then(|v| v.trim().parse::<u8>().ok())
-                {
-                    Some(1) => Some(AlertSeverity::Critical),
-                    Some(2) => Some(AlertSeverity::High),
-                    Some(3) => Some(AlertSeverity::Medium),
-                    Some(4) => Some(AlertSeverity::Low),
-                    _ => None,
-                };
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .and_then(severity_from_priority);
             }
             "classtype" => {
                 if let Some(v) = opt.value {
@@ -1337,6 +1331,19 @@ fn normalize_tls_version(raw: &str) -> String {
     }
 }
 
+/// Priority 1 is Suricata's most severe level. It maps to `high`, never to
+/// `critical`, so a third-party ruleset cannot reach the default
+/// `response.min_severity` on its own.
+fn severity_from_priority(priority: u32) -> Option<AlertSeverity> {
+    match priority {
+        0 => None,
+        1 => Some(AlertSeverity::High),
+        2 => Some(AlertSeverity::Medium),
+        3 => Some(AlertSeverity::Low),
+        _ => Some(AlertSeverity::Informational),
+    }
+}
+
 fn severity_from_classtype(classtype: Option<&str>) -> AlertSeverity {
     match classtype {
         Some(
@@ -1401,6 +1408,40 @@ mod tests {
     }
 
     #[test]
+    fn severity_follows_priority_then_classtype() {
+        for (options, expected) in [
+            ("priority:1;", AlertSeverity::High),
+            ("priority:2;", AlertSeverity::Medium),
+            ("priority:3;", AlertSeverity::Low),
+            ("priority:4;", AlertSeverity::Informational),
+            ("priority:255;", AlertSeverity::Informational),
+            ("priority:300;", AlertSeverity::Informational),
+            // `priority` wins over `classtype`, whichever comes first.
+            ("classtype:trojan-activity; priority:3;", AlertSeverity::Low),
+            ("priority:3; classtype:trojan-activity;", AlertSeverity::Low),
+            // An unusable priority falls back to `classtype`.
+            (
+                "priority:0; classtype:trojan-activity;",
+                AlertSeverity::High,
+            ),
+            (
+                "priority:x; classtype:policy-violation;",
+                AlertSeverity::Low,
+            ),
+            ("", AlertSeverity::Medium),
+        ] {
+            let text = format!(
+                "alert tcp any any -> any any (msg:\"Severity\"; {options} sid:900200; rev:1;)\n"
+            );
+            let (parsed, errs) = parse_rules(&text);
+            assert!(errs.is_empty(), "{options}: {errs:?}");
+            let engine = SuricataEngine::compile(parsed, 0, 1, default_home_net(), true);
+            assert_eq!(engine.rules.len(), 1, "{options}");
+            assert_eq!(engine.rules[0].severity, expected, "{options}");
+        }
+    }
+
+    #[test]
     fn matches_tls_sni_version_ja4_ssh_and_dns_rules() {
         let text = r#"
 alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"Deprecated TLS 1.0"; tls.version:1.0; sid:900001; rev:1; priority:2;)
@@ -1431,7 +1472,10 @@ alert smb any any -> any 445 (msg:"Unsupported SMB skipped"; content:"SMB"; sid:
         );
         let alerts = engine.evaluate_event(&tls_ev);
         let sids: Vec<_> = alerts.iter().filter_map(|a| a.rule_id.as_deref()).collect();
-        assert_eq!(sids, vec!["sid:900001", "sid:900002", "sid:900003"]);
+        assert_eq!(
+            sids,
+            vec!["suricata::900001", "suricata::900002", "suricata::900003"]
+        );
         assert_eq!(alerts[0].engine, DetectionEngine::Suricata);
 
         let ssh_ev = canonical(
@@ -1447,7 +1491,7 @@ alert smb any any -> any 445 (msg:"Unsupported SMB skipped"; content:"SMB"; sid:
         );
         let alerts = engine.evaluate_event(&ssh_ev);
         assert_eq!(alerts.len(), 1);
-        assert_eq!(alerts[0].rule_id.as_deref(), Some("sid:900004"));
+        assert_eq!(alerts[0].rule_id.as_deref(), Some("suricata::900004"));
 
         let dns_ev = canonical(
             EventCategory::Dns,
@@ -1464,7 +1508,7 @@ alert smb any any -> any 445 (msg:"Unsupported SMB skipped"; content:"SMB"; sid:
         );
         let alerts = engine.evaluate_event(&dns_ev);
         assert_eq!(alerts.len(), 1);
-        assert_eq!(alerts[0].rule_id.as_deref(), Some("sid:900005"));
+        assert_eq!(alerts[0].rule_id.as_deref(), Some("suricata::900005"));
     }
 
     #[test]
@@ -1545,6 +1589,6 @@ alert tls any any -> any any (msg:"Havoc DER cert pattern"; tls.certs; content:"
         );
         let cert_alerts = engine.evaluate_event(&cert_ev);
         assert_eq!(cert_alerts.len(), 1);
-        assert_eq!(cert_alerts[0].rule_id.as_deref(), Some("sid:900103"));
+        assert_eq!(cert_alerts[0].rule_id.as_deref(), Some("suricata::900103"));
     }
 }

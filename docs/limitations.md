@@ -249,6 +249,7 @@ Live, on Linux (eBPF):
 - **Silent: Multipath TCP connections are not read**, nor data a process sends without copying it from its own memory, such as `sendfile`.
 - **A connection handed to another process** is attributed to the process that sent or received its first bytes.
 - **Handshakes give way to other events.**
+  Under a storm of connections they are delayed, then dropped and counted, before process and file events are.
 
 Live, on Windows (`PktMon` ETW):
 
@@ -273,11 +274,10 @@ Cryptographic compliance rules:
 
 - **NIST Dec-2026 safe-prime FFDH:** safe-prime finite-field Diffie-Hellman groups of 2,048 bits or more (all TLS 1.3 `ffdhe*` groups and SSH `diffie-hellman-group14+`) remain acceptable through 2028; only `< 2048`-bit DH and FIPS 186-type parameters are disallowed now.
 - **Policy interpretations:** NIST explicitly lists curves under 384 bits (such as `P-256` and `Ed25519`), while standalone `X25519` and SSH algorithm mappings are Rustinel policy interpretations rather than explicitly named lines in the NIST transition tables.
-  Under a storm of connections they are delayed, then dropped and counted, before process and file events are.
 
 In a packet capture:
 
-- **Silent: only TLS and SSH over TCP, HTTP/1.x, and DNS over UDP are read.**
+- **Silent: only TLS and SSH over TCP, QUIC client hellos, HTTP/1.x, and DNS over UDP are read.**
   Cleartext HTTP/2 and DNS over TCP produce no event.
 - **No process.**
   Packets do not name one, so `Image`, `ProcessId`, and `User` are never present.

@@ -36,6 +36,7 @@ Then follow the [Quickstart](getting-started.md) to trigger your first alert.
 
 - **Your rules.**
   Sigma for behavior, YARA for executables and process memory, and IOC lists for hashes, IPs, domains, and paths.
+  An optional engine runs a subset of [Suricata rules](suricata.md).
   Rules reload without a restart.
 - **One event model.**
   The same Sysmon-style field names on all three platforms.

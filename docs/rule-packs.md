@@ -68,7 +68,7 @@ A failed update leaves the previous pack in place.
 
 ```text
 rules/
-├── current/      active pack: pack.yml, sigma/, yara/, ioc/
+├── current/      active pack: pack.yml, sigma/, yara/, ioc/, and suricata/ if the pack has one
 ├── staging/      downloads being verified
 └── state.json    active pack ID and version
 ```
@@ -106,7 +106,7 @@ Rules without an `id` never collide.
 `rustinel doctor` lists every directory with its rule count (`sigma_rules_dirs`, `yara_rules_dirs`) and reports collisions (`sigma_rules_collision`, `yara_rules_collision`).
 
 Local directories apply to Sigma and YARA only.
-IOC files keep a single path.
+IOC files and Suricata rules keep a single path.
 
 ## Manual installation
 

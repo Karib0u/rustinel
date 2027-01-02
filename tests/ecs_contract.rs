@@ -1011,7 +1011,7 @@ fn suricata_http_alert_maps_http_ecs_fields_references_and_mitre_attack() {
         severity: AlertSeverity::High,
         rule_name: "ET MALWARE Test HTTP Checkin".to_string(),
         rule_description: Some("Suricata sid:900101".to_string()),
-        rule_id: Some("sid:900101".to_string()),
+        rule_id: Some("suricata::900101".to_string()),
         sigma_metadata: Some(rustinel::models::SigmaRuleMetadata {
             tags: vec![
                 "attack.t1071.001".to_string(),

@@ -6,6 +6,7 @@ rustinel [COMMAND] [OPTIONS]
 
 With no command, `rustinel` runs the agent in the foreground, like `rustinel run`.
 Commands that read telemetry (`run`, `capture`, `doctor` for some checks) need Administrator on Windows and root on Linux and macOS.
+The `suricata` and `crypto` commands need a release after 1.14.0.
 
 <!-- BEGIN GENERATED CLI REFERENCE -->
 <!-- Generated from the clap definitions in src/cli/mod.rs. Edit those and run `cargo run --bin generate-docs`. -->
@@ -272,6 +273,8 @@ rustinel rules install <PACK> [--catalog-url <URL>] [--rules-dir <PATH>]
 | --- | --- | --- |
 | `doctor` | `0`, `1`, `2` | All checks passed, a warning, a failure |
 | `sigma doctor` | `0`, `1`, `2` | Full compatibility, a coverage gap, a parse or compile failure |
+| `suricata doctor` | `0`, `1`, `2` | Every rule active, some rules skipped, a parse error |
+| `crypto report` | `0`, `1` | No disallowed cryptography found, at least one finding or an error |
 | every other command | `0`, `1` | Success, error |
 
 ## Environment variables
