@@ -57,7 +57,7 @@ pub struct Alert {
     /// Rule ID
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule_id: Option<String>,
-    /// Sigma-specific rule metadata. Absent for IOC and YARA alerts.
+    /// Rule metadata (ATT&CK tags, references, and Sigma-specific fields).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sigma_metadata: Option<SigmaRuleMetadata>,
     /// Detection engine type

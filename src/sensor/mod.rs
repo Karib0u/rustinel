@@ -315,6 +315,7 @@ mod tests {
             destination_hostname: None,
             protocol: Some("tcp".to_string()),
             initiated: Some(true),
+            http: None,
         });
 
         let event = RawEvent {

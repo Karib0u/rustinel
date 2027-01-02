@@ -23,6 +23,8 @@ pub struct Certificate {
     pub not_before: i64,
     pub not_after: i64,
     pub self_signed: bool,
+    /// Raw DER bytes of the leaf certificate (capped at 16 KiB) for `tls.certs` rules.
+    pub raw_der: Vec<u8>,
 }
 
 impl Certificate {
@@ -67,6 +69,7 @@ impl Certificate {
             not_before: certificate.validity().not_before.timestamp(),
             not_after: certificate.validity().not_after.timestamp(),
             self_signed: certificate.subject().as_raw() == certificate.issuer().as_raw(),
+            raw_der: der[..der.len().min(16_384)].to_vec(),
         })
     }
 }

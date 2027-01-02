@@ -14,7 +14,7 @@ mod user;
 
 pub use alert::{
     AccessActor, AgentAccess, AgentLifecycle, AgentLoss, AgentTamper, DnsAnswer,
-    DuplicateInstanceInfo, EcsAlert, EcsServerCertificate, EcsSsh, EcsTls, LifecycleActor,
+    DuplicateInstanceInfo, EcsAlert, EcsHttp, EcsServerCertificate, EcsSsh, EcsTls, LifecycleActor,
     LifecycleKind, ReplayProvenance,
 };
 
@@ -496,6 +496,7 @@ impl From<&Alert> for EcsAlert {
             edr_auth_log: None,
             tls: None,
             ssh: None,
+            http: None,
             related_ip: None,
             related_user: None,
             edr_match: alert.match_details.clone(),
@@ -598,6 +599,17 @@ impl From<&Alert> for EcsAlert {
                 }
                 ecs.network_direction = f.initiated.map(network_direction_from_initiated);
                 apply_user_fields(&mut ecs, f.user.as_deref());
+                if let Some(http) = f.http.as_deref() {
+                    ecs.http = Some(Box::new(EcsHttp {
+                        method: http.method.clone(),
+                        uri: http.uri.clone(),
+                        version: http.version.clone(),
+                        user_agent: http.user_agent.clone(),
+                        status_code: http.status_code,
+                        request_line: http.request_line.clone(),
+                        host: http.host.clone(),
+                    }));
+                }
             }
             EventFields::FileEvent(f) => {
                 ecs.file_path = f.target_filename.clone();
@@ -1421,6 +1433,7 @@ mod tests {
                     destination_hostname: None,
                     protocol: Some("tcp".to_string()),
                     initiated,
+                    http: None,
                 }),
                 process_name: None,
                 provenance: Default::default(),

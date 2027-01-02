@@ -70,6 +70,7 @@ fn network_event(destination_ip: &str) -> CanonicalEvent {
             destination_hostname: None,
             protocol: None,
             initiated: None,
+            http: None,
         }),
         process_name: None,
         provenance: Default::default(),

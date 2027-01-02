@@ -758,6 +758,10 @@ pub struct EcsAlert {
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<Box<EcsSsh>>,
 
+    /// Present only on HTTP/1.x-enriched network alerts.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub http: Option<Box<EcsHttp>>,
+
     // ========================================================================
     // Related Fields
     // ========================================================================
@@ -962,6 +966,37 @@ pub struct EcsSsh {
     pub server_ciphers: Vec<String>,
     #[serde(rename = "edr.ssh.server.macs", skip_serializing_if = "Vec::is_empty")]
     pub server_macs: Vec<String>,
+}
+
+/// Cleartext HTTP/1.x metadata mapped to ECS `http.*`, `url.*`, and `user_agent.*`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EcsHttp {
+    #[serde(
+        rename = "http.request.method",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub method: Option<String>,
+    #[serde(rename = "url.original", skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(rename = "http.version", skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(
+        rename = "user_agent.original",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user_agent: Option<String>,
+    #[serde(
+        rename = "http.response.status_code",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_code: Option<u16>,
+    #[serde(
+        rename = "edr.http.request_line",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub request_line: Option<String>,
+    #[serde(rename = "edr.http.host", skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// Another process reached for the agent's eBPF objects or its memory.

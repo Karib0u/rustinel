@@ -32,6 +32,7 @@ Rustinel implements a focused, panic-free, zero-`unsafe` subset of Suricata 7.x 
 
 - `tls`: evaluated against `tls_handshake` events (`[network_inspection] enabled = true` or PCAP replay)
 - `ssh`: evaluated against `ssh_handshake` events
+- `http`: evaluated against cleartext HTTP/1.x header metadata on `network_connection` events (`[network_inspection] enabled = true` or PCAP replay)
 - `dns`: evaluated against `dns_query` events
 - `tcp`, `udp`, `ip`: header-only rules (CIDR, port ranges, `$HOME_NET`, `$EXTERNAL_NET`) evaluated against `network_connection` events
 
@@ -39,14 +40,15 @@ Rustinel implements a focused, panic-free, zero-`unsafe` subset of Suricata 7.x 
 
 | Category | Supported keywords |
 | --- | --- |
-| TLS | `tls.sni`, `tls_sni`, `tls.version`, `tls.cert_subject`, `tls.cert_issuer`, `tls.cert_serial`, `tls.cert_fingerprint`, `tls.alpn`, `ja3.hash`, `ja3s.hash`, `ja4.hash` |
+| TLS | `tls.sni`, `tls_sni`, `tls.version`, `tls.cert_subject`, `tls.cert_issuer`, `tls.cert_serial`, `tls.cert_fingerprint`, `tls.certs`, `tls.alpn`, `ja3.hash`, `ja3s.hash`, `ja4.hash` |
+| HTTP | `http.method`, `http.uri`, `http.uri.raw`, `http.host`, `http.host.raw`, `http.user_agent`, `http.stat_code`, `http.stat_msg`, `http.request_line`, `http.response_line`, `http.protocol`, `http.header`, `http.header.raw`, `http.header_names`, `http.content_type`, `http.cookie`, `http.referer`, `urilen`, plus legacy `http_*` modifiers and `uricontent` |
 | SSH | `ssh.proto`, `ssh.software`, `ssh.hassh`, `ssh.hassh.server` |
 | DNS | `dns.query`, `dns_query` |
-| Matching | `content` (including `|hex|` blocks and `!` negation), `nocase`, `startswith`, `endswith`, `dotprefix`, `to_lowercase`, `bsize`, `fast_pattern` |
+| Matching | `content` (including `|hex|` blocks and `!` negation), `nocase`, `startswith`, `endswith`, `dotprefix`, `to_lowercase`, `url_decode`, `bsize`, `depth`, `offset`, `distance`, `within`, `fast_pattern` |
 | Regex | `pcre` (compiled lazily with Rust's linear-time `regex::bytes` engine; lookarounds and backreferences are skipped explicitly rather than risking catastrophic backtracking) |
-| Metadata | `msg`, `sid`, `rev`, `classtype`, `priority`, `reference`, `metadata`, `flow`, `app-layer-protocol` |
+| Metadata | `msg`, `sid`, `rev`, `classtype`, `priority`, `reference` (mapped to ECS `rule.reference`), `metadata` (`mitre_technique_id` and `mitre_tactic_name` mapped to ECS `threat.*`), `flow`, `app-layer-protocol` |
 
-Rules that use raw payload inspection (`http.uri`, `http.user_agent`, `file.data`, `flowbits`, `dsize`, etc.) or unsupported protocols are **skipped explicitly**, never silently truncated into broader matches.
+Rules that inspect message bodies or stateful cross-packet flags (`http.request_body`, `http.response_body`, `file.data`, `flowbits`, `dsize`, etc.) or unsupported protocols are **skipped explicitly**, never silently truncated into broader matches.
 
 ## Compatibility diagnostics (`suricata doctor`)
 

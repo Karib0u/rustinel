@@ -434,6 +434,7 @@ pub mod mapping {
                 destination_hostname: None,
                 protocol: event.transport().map(str::to_string),
                 initiated: Some(event.tuple_flags & super::super::socket_tuple_abi::INBOUND == 0),
+                http: None,
             }),
         }
     }

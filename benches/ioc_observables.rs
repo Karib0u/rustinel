@@ -164,6 +164,7 @@ fn connection(destination_ip: &str) -> CanonicalEvent {
             destination_hostname: Some("api.example.org".to_string()),
             protocol: None,
             initiated: None,
+            http: None,
         }),
     )
 }

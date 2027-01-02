@@ -712,6 +712,46 @@ impl NormalizedEvent {
                 Field::Protocol => f.protocol.as_deref().map(Value::String),
                 Field::ProcessId => f.process_id.as_deref().map(Value::String),
                 Field::Initiated => f.initiated.map(Value::Bool),
+                Field::HttpMethod => f
+                    .http
+                    .as_deref()
+                    .and_then(|h| h.method.as_deref())
+                    .map(Value::String),
+                Field::HttpUri => f
+                    .http
+                    .as_deref()
+                    .and_then(|h| h.uri.as_deref())
+                    .map(Value::String),
+                Field::HttpVersion => f
+                    .http
+                    .as_deref()
+                    .and_then(|h| h.version.as_deref())
+                    .map(Value::String),
+                Field::HttpRequestLine => f
+                    .http
+                    .as_deref()
+                    .and_then(|h| h.request_line.as_deref())
+                    .map(Value::String),
+                Field::HttpHost => f
+                    .http
+                    .as_deref()
+                    .and_then(|h| h.host.as_deref())
+                    .map(Value::String),
+                Field::HttpUserAgent => f
+                    .http
+                    .as_deref()
+                    .and_then(|h| h.user_agent.as_deref())
+                    .map(Value::String),
+                Field::HttpStatusCode => f
+                    .http
+                    .as_deref()
+                    .and_then(|h| h.status_code)
+                    .map(|code| Value::U64(u64::from(code))),
+                Field::HttpStatusMsg => f
+                    .http
+                    .as_deref()
+                    .and_then(|h| h.status_msg.as_deref())
+                    .map(Value::String),
                 _ => None,
             },
             EventFields::RegistryEvent(f) => match key {
@@ -1372,6 +1412,7 @@ mod round_trip_tests {
                 destination_hostname: None,
                 protocol: Some("tcp".to_string()),
                 initiated,
+                http: None,
             }),
             process_name: None,
             provenance: Default::default(),
