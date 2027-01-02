@@ -1,13 +1,8 @@
 # Suricata support
 
-Rustinel includes an optional Suricata-lite detection engine that evaluates
-standard `.rules` files (such as Emerging Threats Open) directly against
-Rustinel's normalized TLS handshake, SSH handshake, DNS query, and network
-connection events.
+Rustinel includes an optional Suricata-lite detection engine that evaluates standard `.rules` files (such as Emerging Threats Open) directly against Rustinel's normalized TLS handshake, SSH handshake, DNS query, and network connection events.
 
-It runs inline alongside Sigma, YARA, and IOC detection with process context
-(`Image`, `User`, `ProcessId`) attached to every alert, with no separate NIDS
-process and no raw packet payload recording.
+It runs inline alongside Sigma, YARA, and IOC detection with process context (`Image`, `User`, `ProcessId`) attached to every alert, with no separate NIDS process and no raw packet payload recording.
 
 ## Configuration
 
@@ -24,25 +19,21 @@ suricata_rules_path = "rules/current/suricata"
 # suricata_home_net = ["10.0.0.0/8", "192.168.0.0/16"]
 ```
 
-`suricata_rules_path` accepts either a single `.rules` file or a directory
-scanned recursively for `*.rules` files.
+`suricata_rules_path` accepts either a single `.rules` file or a directory scanned recursively for `*.rules` files.
 
-When `[reload] enabled = true`, changes to `suricata_rules_path` trigger an
-atomic hot reload of the Suricata engine. If all discovered `.rules` files fail
-to parse or fail rule-input trust checks, the reload is rejected and the
-previous active engine remains in place.
+When `[reload] enabled = true`, changes to `suricata_rules_path` trigger an atomic hot reload of the Suricata engine.
+If all discovered `.rules` files fail to parse or fail rule-input trust checks, the reload is rejected and the previous active engine remains in place.
 
 ## Supported rule surface
 
-Rustinel implements a focused, panic-free, zero-`unsafe` subset of Suricata
-7.x syntax designed for endpoint handshake and DNS metadata:
+Rustinel implements a focused, panic-free, zero-`unsafe` subset of Suricata 7.x syntax designed for endpoint handshake and DNS metadata:
 
 ### Protocols
 
-- `tls` — evaluated against `tls_handshake` events (`[network_inspection] enabled = true` or PCAP replay)
-- `ssh` — evaluated against `ssh_handshake` events
-- `dns` — evaluated against `dns_query` events
-- `tcp`, `udp`, `ip` — header-only rules (CIDR, port ranges, `$HOME_NET`, `$EXTERNAL_NET`) evaluated against `network_connection` events
+- `tls`: evaluated against `tls_handshake` events (`[network_inspection] enabled = true` or PCAP replay)
+- `ssh`: evaluated against `ssh_handshake` events
+- `dns`: evaluated against `dns_query` events
+- `tcp`, `udp`, `ip`: header-only rules (CIDR, port ranges, `$HOME_NET`, `$EXTERNAL_NET`) evaluated against `network_connection` events
 
 ### Sticky buffers and keywords
 
@@ -55,9 +46,7 @@ Rustinel implements a focused, panic-free, zero-`unsafe` subset of Suricata
 | Regex | `pcre` (compiled lazily with Rust's linear-time `regex::bytes` engine; lookarounds and backreferences are skipped explicitly rather than risking catastrophic backtracking) |
 | Metadata | `msg`, `sid`, `rev`, `classtype`, `priority`, `reference`, `metadata`, `flow`, `app-layer-protocol` |
 
-Rules that use raw payload inspection (`http.uri`, `http.user_agent`,
-`file.data`, `flowbits`, `dsize`, etc.) or unsupported protocols are **skipped
-explicitly** — never silently truncated into broader matches.
+Rules that use raw payload inspection (`http.uri`, `http.user_agent`, `file.data`, `flowbits`, `dsize`, etc.) or unsupported protocols are **skipped explicitly**, never silently truncated into broader matches.
 
 ## Compatibility diagnostics (`suricata doctor`)
 
@@ -77,12 +66,9 @@ rustinel suricata doctor --rules /path/to/emerging-all.rules --json
 
 ## Replay and alerts
 
-`rustinel replay` evaluates enabled Suricata rules over both recorded event
-captures and PCAP files (when `[scanner] suricata_enabled = true` in the active
-config).
+`rustinel replay` evaluates enabled Suricata rules over both recorded event captures and PCAP files (when `[scanner] suricata_enabled = true` in the active config).
 
-Suricata alerts are emitted in the same ECS NDJSON format as Sigma, YARA, and
-IOC alerts:
+Suricata alerts are emitted in the same ECS NDJSON format as Sigma, YARA, and IOC alerts:
 
 - `edr.rule.engine`: `"Suricata"`
 - `rule.id`: `"suricata::<sid>"`
@@ -92,10 +78,9 @@ IOC alerts:
 
 ## Performance
 
-Active rules are indexed per sticky buffer using SIMD Aho-Corasick
-(`aho-corasick`) prefiltering. Events that do not match any indexed literal in
-an active buffer exit without running regex or per-rule checks. Measure locally
-with:
+Active rules are indexed per sticky buffer using SIMD Aho-Corasick (`aho-corasick`) prefiltering.
+Events that do not match any indexed literal in an active buffer exit without running regex or per-rule checks.
+Measure locally with:
 
 ```bash
 cargo bench --bench suricata_engine

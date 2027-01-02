@@ -252,7 +252,8 @@ Live, on Linux (eBPF):
 Live, on Windows (`PktMon` ETW):
 
 - **Single OS-wide `PktMon` filter state.**
-  Rustinel configures the built-in Windows Packet Monitor (`pktmon start --etw --comp nics --pkt-size 0`) with no `.etl` file on disk. Running another `pktmon` session at the same time on the same host interferes with capture.
+  Rustinel configures the built-in Windows Packet Monitor (`pktmon start --etw --comp nics --pkt-size 0`) with no `.etl` file on disk.
+  Running another `pktmon` session at the same time on the same host interferes with capture.
 - **Silent: loopback connections are not captured.**
   Filtering to `--comp nics` keeps host overhead low but excludes local loopback traffic.
 - **Process attribution differs by direction.**
