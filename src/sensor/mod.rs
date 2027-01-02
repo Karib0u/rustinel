@@ -5,7 +5,6 @@
 //! process is the first payload category migrated to typed raw fields.
 
 pub mod auth_log;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod dns;
 #[cfg(any(windows, test))]
 mod integrity_level;
@@ -15,7 +14,9 @@ pub mod linux;
 pub mod macos;
 #[cfg(any(windows, test))]
 mod network_events;
+pub(crate) mod packet;
 mod process;
+pub mod stream;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(any(windows, test))]
@@ -43,8 +44,8 @@ use crate::models::{
     ApplicationEventFields, AuthLogFields, DnsQueryFields, EventCategory, EventFields,
     FileEventFields, ImageLoadFields, NetworkConnectionFields, PowerShellClassicStartFields,
     PowerShellModuleFields, PowerShellScriptFields, ProcessAccessFields, RegistryEventFields,
-    RemoteThreadFields, SecurityAuditFields, ServiceCreationFields, TaskCreationFields,
-    WmiEventFields,
+    RemoteThreadFields, SecurityAuditFields, ServiceCreationFields, SshHandshakeFields,
+    TaskCreationFields, TlsHandshakeFields, WmiEventFields,
 };
 
 /// Cross-platform sensor interface.
@@ -153,6 +154,8 @@ pub enum RawPayload {
     Defender(SecurityAuditFields),
     Application(ApplicationEventFields),
     AuthLog(AuthLogFields),
+    TlsHandshake(TlsHandshakeFields),
+    SshHandshake(SshHandshakeFields),
 }
 
 /// Access facts plus the lifetime of the target, if the sensor could resolve it.
@@ -186,6 +189,8 @@ impl RawPayload {
             Self::Defender(_) => EventCategory::Defender,
             Self::Application(_) => EventCategory::Application,
             Self::AuthLog(_) => EventCategory::AuthLog,
+            Self::TlsHandshake(_) => EventCategory::TlsHandshake,
+            Self::SshHandshake(_) => EventCategory::SshHandshake,
         }
     }
 
@@ -211,6 +216,8 @@ impl RawPayload {
             Self::Defender(fields) => EventFields::SecurityAudit(fields),
             Self::Application(fields) => EventFields::ApplicationEvent(fields),
             Self::AuthLog(fields) => EventFields::AuthLog(fields),
+            Self::TlsHandshake(fields) => EventFields::TlsHandshake(fields),
+            Self::SshHandshake(fields) => EventFields::SshHandshake(fields),
         }
     }
 }
@@ -239,6 +246,8 @@ impl TryFrom<EventFields> for RawPayload {
             EventFields::SecurityAudit(fields) => Ok(Self::Security(fields)),
             EventFields::ApplicationEvent(fields) => Ok(Self::Application(fields)),
             EventFields::AuthLog(fields) => Ok(Self::AuthLog(fields)),
+            EventFields::TlsHandshake(fields) => Ok(Self::TlsHandshake(fields)),
+            EventFields::SshHandshake(fields) => Ok(Self::SshHandshake(fields)),
             other => Err(other),
         }
     }

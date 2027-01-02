@@ -14,7 +14,8 @@ mod user;
 
 pub use alert::{
     AccessActor, AgentAccess, AgentLifecycle, AgentLoss, AgentTamper, DnsAnswer,
-    DuplicateInstanceInfo, EcsAlert, LifecycleActor, LifecycleKind, ReplayProvenance,
+    DuplicateInstanceInfo, EcsAlert, EcsServerCertificate, EcsSsh, EcsTls, LifecycleActor,
+    LifecycleKind, ReplayProvenance,
 };
 
 use crate::models::{
@@ -493,6 +494,8 @@ impl From<&Alert> for EcsAlert {
             edr_process_access: None,
             edr_security: None,
             edr_auth_log: None,
+            tls: None,
+            ssh: None,
             related_ip: None,
             related_user: None,
             edr_match: alert.match_details.clone(),
@@ -821,6 +824,88 @@ impl From<&Alert> for EcsAlert {
                 ecs.service_name = f.get("Service").map(str::to_string);
                 ecs.edr_auth_log = Some(f.fields.clone());
             }
+            EventFields::TlsHandshake(f) => {
+                ecs.process_executable = f.image.clone();
+                ecs.process_pid = parse_u64(&f.process_id);
+                ecs.network_direction = f.initiated.map(network_direction_from_initiated);
+                apply_user_fields(&mut ecs, f.user.as_deref());
+                ecs.source_ip = f.source_ip.clone();
+                ecs.source_port = parse_u16(&f.source_port);
+                ecs.destination_ip = f.destination_ip.clone();
+                ecs.destination_port = parse_u16(&f.destination_port);
+                ecs.network_transport = Some("tcp".to_string());
+                ecs.network_protocol = Some("tls".to_string());
+                ecs.network_type = f.source_ip.as_deref().and_then(network_type_from_ip);
+                let (protocol, version) = f
+                    .version
+                    .as_deref()
+                    .and_then(|version| version.split_once(' '))
+                    .unzip();
+                ecs.tls = Some(Box::new(EcsTls {
+                    version: version.map(str::to_string),
+                    version_protocol: protocol.map(str::to_lowercase),
+                    cipher: f.cipher.clone(),
+                    curve: f.group.clone(),
+                    client_server_name: f.server_name.clone(),
+                    client_ja3: f.ja3.clone(),
+                    server_ja3s: f.ja3s.clone(),
+                    client_ja4: f.ja4.clone(),
+                    client_version: f.client_version.clone(),
+                    client_alpn: f.alpn.clone(),
+                    client_offered_groups: f.offered_groups.clone(),
+                    client_key_share_groups: f.key_share_groups.clone(),
+                    dh_bits: f.dh_bits,
+                    post_quantum: f.post_quantum,
+                    server_certificate: f.certificate.as_deref().map(|certificate| {
+                        EcsServerCertificate {
+                            subject: certificate.subject.clone(),
+                            issuer: certificate.issuer.clone(),
+                            serial: certificate.serial.clone(),
+                            sha256: certificate.sha256.clone(),
+                            key_algorithm: certificate.key_algorithm.clone(),
+                            signature_algorithm: certificate.signature_algorithm.clone(),
+                            not_before: certificate.not_before.clone(),
+                            not_after: certificate.not_after.clone(),
+                            key_curve: certificate.key_curve.clone(),
+                            key_bits: certificate.key_bits,
+                            expired: certificate.expired,
+                            self_signed: certificate.self_signed,
+                        }
+                    }),
+                }));
+            }
+            EventFields::SshHandshake(f) => {
+                ecs.process_executable = f.image.clone();
+                ecs.process_pid = parse_u64(&f.process_id);
+                ecs.network_direction = f.initiated.map(network_direction_from_initiated);
+                apply_user_fields(&mut ecs, f.user.as_deref());
+                ecs.source_ip = f.source_ip.clone();
+                ecs.source_port = parse_u16(&f.source_port);
+                ecs.destination_ip = f.destination_ip.clone();
+                ecs.destination_port = parse_u16(&f.destination_port);
+                ecs.network_transport = Some("tcp".to_string());
+                ecs.network_protocol = Some("ssh".to_string());
+                ecs.network_type = f.source_ip.as_deref().and_then(network_type_from_ip);
+                ecs.ssh = Some(Box::new(EcsSsh {
+                    client_software: f.client_software.clone(),
+                    server_software: f.server_software.clone(),
+                    client_protocol: f.client_protocol.clone(),
+                    server_protocol: f.server_protocol.clone(),
+                    kex: f.kex.clone(),
+                    host_key: f.host_key.clone(),
+                    cipher: f.cipher.clone(),
+                    mac: f.mac.clone(),
+                    hassh: f.hassh.clone(),
+                    hassh_server: f.hassh_server.clone(),
+                    client_kex_algorithms: f.client_kex_algorithms.clone(),
+                    server_kex_algorithms: f.server_kex_algorithms.clone(),
+                    server_host_key_algorithms: f.server_host_key_algorithms.clone(),
+                    server_ciphers: f.server_ciphers.clone(),
+                    server_macs: f.server_macs.clone(),
+                    dh_bits: f.dh_bits,
+                    post_quantum: f.post_quantum,
+                }));
+            }
             EventFields::Generic(_) => {
                 // Generic events don't have structured field mapping
             }
@@ -838,7 +923,10 @@ impl From<&Alert> for EcsAlert {
             ecs.process_parent_name = ecs.process_parent_executable.as_deref().and_then(basename);
         }
 
-        if ecs.network_direction.is_none() {
+        // A capture file does not say which end was the captured host.
+        if ecs.network_direction.is_none()
+            && alert.event.provider != crate::field_availability::CAPTURE_FILE_PROVIDER
+        {
             ecs.network_direction = network_direction_from_category(alert.event.category);
         }
 

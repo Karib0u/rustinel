@@ -2,12 +2,14 @@ use crate::config::AppConfig;
 use crate::runtime::capture::{run_capture as capture, CaptureOptions};
 use crate::runtime::live::run_live;
 use crate::runtime::logging::TARGET_CONSOLE;
+use crate::runtime::netinspect::NetworkInspection;
 use crate::runtime::sensors::{
     BoxFuture, LiveSensor, Member, PlatformRuntime, RunMode, SensorSet, ShutdownFuture,
     ShutdownTrigger, StartFailure,
 };
+use crate::sensor::windows::pktmon::PktMonSensor;
 use crate::sensor::windows::EtwSensor;
-use crate::sensor::{RawEvent, Sensor};
+use crate::sensor::{Platform, RawEvent, Sensor};
 use crate::state::HostState;
 use std::sync::Arc;
 use tokio::runtime::Builder;
@@ -300,6 +302,68 @@ impl LiveSensor for EtwLive {
     }
 }
 
+struct PktMonLive {
+    sensor: Arc<PktMonSensor>,
+    trace: tokio::sync::Mutex<Trace>,
+}
+
+impl PktMonLive {
+    fn new(sensor: PktMonSensor) -> Self {
+        Self {
+            sensor: Arc::new(sensor),
+            trace: tokio::sync::Mutex::new(Trace::NotStarted),
+        }
+    }
+}
+
+impl LiveSensor for PktMonLive {
+    fn start(&self, _tx: mpsc::Sender<RawEvent>) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            let sensor = Arc::clone(&self.sensor);
+            let (readiness_tx, readiness_rx) = oneshot::channel();
+            let mut handle = tokio::task::spawn_blocking(move || sensor.run_blocking(readiness_tx));
+
+            let (failure, trace_finished) = tokio::select! {
+                result = &mut handle => (
+                    Some(format!("{} during startup", describe_trace_end(result))),
+                    true,
+                ),
+                readiness = readiness_rx => match readiness {
+                    Ok(Ok(())) => (None, false),
+                    Ok(Err(err)) => (Some(format!("PktMon startup failed: {err}")), false),
+                    Err(_) => (
+                        Some("PktMon sensor stopped before reporting readiness".to_string()),
+                        false,
+                    ),
+                },
+            };
+
+            if let Some(reason) = failure {
+                if !trace_finished {
+                    let _ = (&mut handle).await;
+                }
+                return Err(anyhow::anyhow!(reason));
+            }
+            *self.trace.lock().await = Trace::Running(handle);
+            Ok(())
+        })
+    }
+
+    fn shutdown(&self) {
+        self.sensor.shutdown();
+    }
+
+    fn stopped(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let mut trace = self.trace.lock().await;
+            if let Trace::Running(handle) = &mut *trace {
+                let _ = handle.await;
+            }
+            *trace = Trace::Finished;
+        })
+    }
+}
+
 fn sensors(config: &AppConfig, host: &Arc<HostState>, mode: RunMode) -> SensorSet {
     let event_log = match mode {
         RunMode::Live => "event-log",
@@ -317,10 +381,30 @@ fn sensors(config: &AppConfig, host: &Arc<HostState>, mode: RunMode) -> SensorSe
     )
     .with_security_long_tail_events(config.windows.security_long_tail_events)
     .with_security_domain_controller_events(config.windows.security_domain_controller_events);
-    SensorSet::new(vec![Member::required(
-        "ETW sensor",
-        Arc::new(EtwLive::new(etw)),
-    )])
+
+    let mut members = vec![Member::required("ETW sensor", Arc::new(EtwLive::new(etw)))];
+    if config.network_inspection.enabled {
+        let (frames, queue) = mpsc::channel(config.network_inspection.channel_capacity);
+        let pktmon = PktMonSensor::new(frames, Arc::clone(host));
+        let inspection = NetworkInspection::new(
+            &config.network_inspection,
+            host,
+            Platform::Windows,
+            "pktmon",
+            queue,
+        );
+        members.push(Member::best_effort(
+            "Windows PktMon capture",
+            "continuing without live TLS and SSH handshake events",
+            Arc::new(PktMonLive::new(pktmon)),
+        ));
+        members.push(Member::best_effort(
+            "Network inspection",
+            "continuing without live TLS and SSH handshake events",
+            Arc::new(inspection),
+        ));
+    }
+    SensorSet::new(members)
 }
 
 /// Cold start: seed the process cache so early events resolve parents.

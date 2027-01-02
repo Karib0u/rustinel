@@ -74,3 +74,5 @@ __pycache__/
 # Endpoint Security messages recorded on a real Mac, read by the decoder tests
 # in src/sensor/macos/esf/fixture_tests.rs. See docs/development.md.
 !tests/fixtures/esf/**
+# Real TLS handshakes read by tests/replay_capture_file.rs, and their generator.
+!tests/fixtures/netinspect/**

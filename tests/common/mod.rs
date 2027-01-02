@@ -800,6 +800,8 @@ pub fn event_fields_from_payload(event: RawEvent) -> EventFields {
         RawPayload::Defender(fields) => EventFields::SecurityAudit(fields),
         RawPayload::Application(fields) => EventFields::ApplicationEvent(fields),
         RawPayload::AuthLog(fields) => EventFields::AuthLog(fields),
+        RawPayload::TlsHandshake(fields) => EventFields::TlsHandshake(fields),
+        RawPayload::SshHandshake(fields) => EventFields::SshHandshake(fields),
     }
 }
 

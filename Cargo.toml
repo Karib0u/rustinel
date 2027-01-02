@@ -32,6 +32,7 @@ rsigma-parser = "0.31"
 rsigma-eval = "0.31"
 
 regex = "1.10"
+aho-corasick = "1.1.4"
 
 # Network and encoding utilities
 ipnetwork = "0.21.1"
@@ -41,6 +42,8 @@ md-5 = "0.11"
 sha1 = "0.11"
 sha2 = "0.11"
 hmac = "0.13"
+# Certificates in captured TLS handshakes. YARA-X already uses it.
+x509-parser = "0.18"
 
 # Async runtime
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "net"] }
@@ -152,4 +155,14 @@ harness = false
 # Field availability lookup cost, measured with `cargo bench --bench field_lookup`.
 [[bench]]
 name = "field_lookup"
+harness = false
+
+# Packet capture parsing, measured with `cargo bench --bench netinspect`.
+[[bench]]
+name = "netinspect"
+harness = false
+
+# Suricata-lite rule matching, measured with `cargo bench --bench suricata_engine`.
+[[bench]]
+name = "suricata_engine"
 harness = false

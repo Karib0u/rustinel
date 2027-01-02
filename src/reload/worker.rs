@@ -48,6 +48,7 @@ pub fn spawn_reload_worker(
     ioc_cfg: IocConfig,
     reload_cfg: ReloadConfig,
     match_debug: MatchDebugLevel,
+    network_inspection: bool,
     rule_trust: Option<crate::utils::trust::RuleTrust>,
     config_path: Option<PathBuf>,
     response_config: Arc<ArcSwap<crate::config::ResponseConfig>>,
@@ -100,8 +101,9 @@ pub fn spawn_reload_worker(
             targets.sort_by_key(|t| match t {
                 ReloadTarget::Sigma => 0_u8,
                 ReloadTarget::Yara => 1_u8,
-                ReloadTarget::Ioc => 2_u8,
-                ReloadTarget::Config => 3_u8,
+                ReloadTarget::Suricata => 2_u8,
+                ReloadTarget::Ioc => 3_u8,
+                ReloadTarget::Config => 4_u8,
             });
 
             for target in targets {
@@ -113,7 +115,8 @@ pub fn spawn_reload_worker(
 
                         let started = Instant::now();
                         let mut engine = Engine::new_with_match_debug(match_debug)
-                            .with_sigma_match_mode(scanner_cfg.sigma_match_mode);
+                            .with_sigma_match_mode(scanner_cfg.sigma_match_mode)
+                            .with_network_inspection(network_inspection);
 
                         match engine.load_rule_dirs_with_trust(
                             &scanner_cfg.sigma_rules_path,
@@ -222,6 +225,56 @@ pub fn spawn_reload_worker(
                                     path = ?scanner_cfg.yara_rules_path,
                                     error = format!("{err:#}"),
                                     "YARA reload failed; keeping previous scanner"
+                                );
+                            }
+                        }
+                    }
+                    ReloadTarget::Suricata => {
+                        if !scanner_cfg.suricata_enabled {
+                            continue;
+                        }
+
+                        let started = Instant::now();
+                        match crate::suricata::load_rules_with_trust(
+                            &scanner_cfg.suricata_rules_path,
+                            &scanner_cfg.suricata_home_net,
+                            true,
+                            rule_trust.as_ref(),
+                        ) {
+                            Ok(engine) => {
+                                let report = engine.report();
+                                if report.rules_files_found > 0
+                                    && report.active_rules == 0
+                                    && report.parse_errors > 0
+                                {
+                                    warn!(
+                                        target: "reload",
+                                        component = "suricata",
+                                        path = ?scanner_cfg.suricata_rules_path,
+                                        parse_errors = report.parse_errors,
+                                        "Rejected Suricata reload: all found rule files failed to parse"
+                                    );
+                                    continue;
+                                }
+                                let active_rules = report.active_rules;
+                                let parse_errors = report.parse_errors;
+                                store.swap_suricata(Arc::new(engine));
+                                info!(
+                                    target: "reload",
+                                    component = "suricata",
+                                    active_rules,
+                                    parse_errors,
+                                    elapsed_ms = started.elapsed().as_millis() as u64,
+                                    "Suricata rules hot-reloaded"
+                                );
+                            }
+                            Err(err) => {
+                                warn!(
+                                    target: "reload",
+                                    component = "suricata",
+                                    path = ?scanner_cfg.suricata_rules_path,
+                                    error = format!("{err:#}"),
+                                    "Suricata reload failed; keeping previous engine"
                                 );
                             }
                         }

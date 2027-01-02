@@ -20,10 +20,17 @@ pub enum LinuxEbpfFamily {
     Network,
     File,
     Dns,
+    NetworkInspection,
 }
 
 impl LinuxEbpfFamily {
-    pub const ALL: [Self; 4] = [Self::Process, Self::Network, Self::File, Self::Dns];
+    pub const ALL: [Self; 5] = [
+        Self::Process,
+        Self::Network,
+        Self::File,
+        Self::Dns,
+        Self::NetworkInspection,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -31,6 +38,7 @@ impl LinuxEbpfFamily {
             Self::Network => "network",
             Self::File => "file",
             Self::Dns => "dns",
+            Self::NetworkInspection => "network_inspection",
         }
     }
 
@@ -40,6 +48,7 @@ impl LinuxEbpfFamily {
             Self::Network => 1,
             Self::File => 2,
             Self::Dns => 3,
+            Self::NetworkInspection => 4,
         }
     }
 }
@@ -102,7 +111,7 @@ impl LinuxEbpfFamilyCounters {
 #[derive(Debug)]
 pub struct LinuxEbpfCounters {
     active: AtomicBool,
-    families: [LinuxEbpfFamilyCounters; 4],
+    families: [LinuxEbpfFamilyCounters; 5],
     features: Mutex<Vec<LinuxEbpfFeatureSnapshot>>,
     activity: Mutex<Vec<LinuxActivitySnapshot>>,
 }
@@ -112,6 +121,7 @@ impl LinuxEbpfCounters {
         Self {
             active: AtomicBool::new(false),
             families: [
+                LinuxEbpfFamilyCounters::new(),
                 LinuxEbpfFamilyCounters::new(),
                 LinuxEbpfFamilyCounters::new(),
                 LinuxEbpfFamilyCounters::new(),
@@ -322,6 +332,8 @@ fn linux_feature_is_active(feature: &LinuxEbpfFeatureSnapshot) -> bool {
             attached("handle_ptrace_access") && attached("handle_ptrace_access_exit")
         }
         "network_listen" => attached("handle_listen"),
+        // Attached last, and only when the rest of the tap is.
+        "network_inspection" => attached("handle_tcp_recv") || attached("handle_tcp_recv_nonblock"),
         "network_udp_send" => attached("handle_udp4_send") || attached("handle_udp6_send"),
         "network_raw_socket" => attached("handle_raw_socket") && attached("handle_raw_socket_exit"),
         "dns" => ["handle_sendto", "handle_sendmsg", "handle_sendmmsg"]

@@ -95,6 +95,9 @@ Sigma and YARA rules, YARA scan limits, and optional memory scanning.
 | `yara_memory_include_private` | `true` | Scan private (anonymous) memory. On Linux, includes unnamed anonymous mappings, `[heap]`, and `[stack]`; other bracket-named mappings such as `[vdso]`, `[vvar]`, and `[vsyscall]` are excluded. On macOS, the dyld shared cache counts as library memory and is scanned under the image and mapped options instead. On Windows, committed `MEM_PRIVATE` regions are scanned. |
 | `yara_memory_include_image` | `false` | Scan memory backed by executables and libraries. Linux memfd executions include memfd image mappings even when this is disabled. |
 | `yara_memory_include_mapped` | `false` | Scan memory-mapped files. On Windows, a committed region is scanned when its base protection is readable (read-only, read-write, write-copy, execute-read, execute-read-write, or execute-write-copy), whatever modifier bits such as `PAGE_NOCACHE` or `PAGE_WRITECOMBINE` accompany it. `PAGE_GUARD`, `PAGE_NOACCESS`, and execute-only regions are never read, and reserved and free regions are not scanned. At debug level the `scanner` target logs one region summary per process, separating `excluded_protection` and `excluded_kind` (never read) from `read_failed` (eligible but the read failed). |
+| `suricata_enabled` | `false` | Enable Suricata-lite `.rules` evaluation over normalized TLS, SSH, DNS, and network events. |
+| `suricata_rules_path` | `"rules/current/suricata"` | Directory or `.rules` file loaded when `scanner.suricata_enabled` is true. |
+| `suricata_home_net` | RFC1918 + fc00::/7 | CIDR ranges matched by `$HOME_NET` (and negated by `$EXTERNAL_NET`) in Suricata rules. |
 
 ### `[allowlist]`
 
@@ -183,6 +186,18 @@ The process cache used for parent and context enrichment.
 | Option | Default | Description |
 | --- | --- | --- |
 | `max_entries` | `65536` | Process records kept. The oldest are evicted first. |
+
+### `[network_inspection]`
+
+Live reading of TLS and SSH handshakes. Linux only, off by default.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `enabled` | `false` | Read the start of TLS and SSH connections and report their handshakes. Loopback connections are not read. |
+| `max_flows` | `16384` | Connections followed at once. The least recently active is given up first. |
+| `max_inspect_bytes` | `16384` | Bytes read per direction of a connection, from 1024 to 65536. |
+| `flow_idle_timeout_secs` | `60` | Seconds without traffic after which a connection is reported with what was read. |
+| `channel_capacity` | `4096` | Pieces of connections queued for reading. When the queue is full, handshakes are lost and counted. |
 
 ### `[capture]`
 

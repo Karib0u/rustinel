@@ -17,6 +17,7 @@ use std::sync::Arc;
 use crate::engine::{DetectionPass, DetectorStore};
 use crate::ioc::IocEngine;
 use crate::models::{Alert, CanonicalEvent};
+use crate::suricata::SuricataEngine;
 use crate::vocab::ProcessStartKey;
 
 pub(crate) struct EventAlert {
@@ -31,11 +32,21 @@ pub(crate) struct EventAlert {
 pub struct EventDetectors {
     sigma: Arc<crate::engine::Engine>,
     ioc: Arc<IocEngine>,
+    suricata: Arc<SuricataEngine>,
 }
 
 impl EventDetectors {
     pub fn new(sigma: Arc<crate::engine::Engine>, ioc: Arc<IocEngine>) -> Self {
-        Self { sigma, ioc }
+        Self {
+            sigma,
+            ioc,
+            suricata: Arc::new(SuricataEngine::disabled()),
+        }
+    }
+
+    pub fn with_suricata(mut self, suricata: Arc<SuricataEngine>) -> Self {
+        self.suricata = suricata;
+        self
     }
 
     /// Snapshot the currently loaded detectors from a hot-reloadable store.
@@ -43,6 +54,7 @@ impl EventDetectors {
         Self {
             sigma: Arc::clone(&store.sigma()),
             ioc: Arc::clone(&store.ioc()),
+            suricata: Arc::clone(&store.suricata()),
         }
     }
 
@@ -86,6 +98,12 @@ impl EventDetectors {
             for ioc_match in self.ioc.check_event(event) {
                 alerts.push(EventAlert {
                     alert: self.ioc.build_alert_for_match(&ioc_match, event),
+                    process_start_key: event.process_start_key,
+                });
+            }
+            for alert in self.suricata.evaluate_event(event) {
+                alerts.push(EventAlert {
+                    alert,
                     process_start_key: event.process_start_key,
                 });
             }

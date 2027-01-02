@@ -271,6 +271,9 @@ pub(super) fn decode_routed(
         }
         EventCategory::Task => decode_task(parser, record),
         EventCategory::AuthLog => unreachable!("auth log records come from the Linux journal"),
+        EventCategory::TlsHandshake | EventCategory::SshHandshake => {
+            unreachable!("handshakes come from packets")
+        }
     };
 
     // A payload the template could not fill is a template this build does not

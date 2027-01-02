@@ -481,4 +481,35 @@ mod tests {
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].kind, IocKind::Md5);
     }
+
+    #[test]
+    fn test_tls_server_name_matches_domain_ioc() {
+        let engine = suffix_engine(&[("evil.example", 42)]);
+        let event = CanonicalEvent::from_normalized(NormalizedEvent {
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            source_seq: None,
+            ingest_seq: 0,
+            platform: Platform::Linux,
+            provider: "ebpf".to_string(),
+            category: EventCategory::TlsHandshake,
+            event_id: 29,
+            event_id_string: "29".to_string(),
+            opcode: 0,
+            fields: EventFields::TlsHandshake(crate::models::TlsHandshakeFields {
+                server_name: Some("c2.evil.example".to_string()),
+                destination_ip: Some("203.0.113.10".to_string()),
+                destination_port: Some("443".to_string()),
+                ..Default::default()
+            }),
+            process_name: None,
+            provenance: Default::default(),
+            process_context: None,
+        });
+
+        let matches = engine.check_event(&event);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].kind, IocKind::Domain);
+        assert_eq!(matches[0].indicator, ".evil.example");
+        assert_eq!(matches[0].observed, "c2.evil.example");
+    }
 }

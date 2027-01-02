@@ -31,6 +31,8 @@ pub enum EventFields {
     SecurityAudit(SecurityAuditFields),
     ApplicationEvent(ApplicationEventFields),
     AuthLog(AuthLogFields),
+    TlsHandshake(TlsHandshakeFields),
+    SshHandshake(SshHandshakeFields),
     Generic(HashMap<String, String>),
 }
 
@@ -80,6 +82,8 @@ impl EventFields {
                 serde_json::from_value(payload).map(Self::ApplicationEvent)
             }
             EventCategory::AuthLog => serde_json::from_value(payload).map(Self::AuthLog),
+            EventCategory::TlsHandshake => serde_json::from_value(payload).map(Self::TlsHandshake),
+            EventCategory::SshHandshake => serde_json::from_value(payload).map(Self::SshHandshake),
         }
     }
 }
@@ -507,6 +511,254 @@ pub struct NetworkConnectionFields {
     /// it is a JSON boolean on the wire.
     #[serde(rename = "Initiated", skip_serializing_if = "Option::is_none")]
     pub initiated: Option<bool>,
+}
+
+/// The unencrypted part of one TLS handshake (Sigma: tls_handshake).
+///
+/// `Source` is the client and `Destination` is the server.
+/// A field that depends on the server's answer is absent when no ServerHello
+/// was seen, such as when the server refused the connection.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlsHandshakeFields {
+    /// Whether this host opened the connection. Absent for a capture file,
+    /// which does not say which end was this host.
+    #[serde(rename = "Initiated", skip_serializing_if = "Option::is_none")]
+    pub initiated: Option<bool>,
+
+    #[serde(rename = "ProcessId", skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+
+    #[serde(rename = "Image", skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+
+    #[serde(rename = "User", skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+
+    #[serde(rename = "SourceIp", skip_serializing_if = "Option::is_none")]
+    pub source_ip: Option<String>,
+
+    #[serde(rename = "SourcePort", skip_serializing_if = "Option::is_none")]
+    pub source_port: Option<String>,
+
+    #[serde(rename = "DestinationIp", skip_serializing_if = "Option::is_none")]
+    pub destination_ip: Option<String>,
+
+    #[serde(rename = "DestinationPort", skip_serializing_if = "Option::is_none")]
+    pub destination_port: Option<String>,
+
+    /// The host name the client asked for. The client chooses it freely.
+    #[serde(rename = "ServerName", skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
+
+    /// The negotiated version, such as `TLS 1.2`.
+    #[serde(rename = "TlsVersion", skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+
+    /// The newest version the client offered.
+    #[serde(rename = "TlsClientVersion", skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
+
+    /// The IANA name of the negotiated cipher suite.
+    #[serde(rename = "TlsCipher", skip_serializing_if = "Option::is_none")]
+    pub cipher: Option<String>,
+
+    /// The IANA name of the negotiated key exchange group.
+    #[serde(rename = "TlsGroup", skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+
+    /// Size of the finite-field prime a TLS 1.2 or older server sent.
+    #[serde(rename = "TlsDhBits", skip_serializing_if = "Option::is_none")]
+    pub dh_bits: Option<u64>,
+
+    /// Whether the negotiated key exchange includes a post-quantum algorithm.
+    #[serde(rename = "TlsPostQuantum", skip_serializing_if = "Option::is_none")]
+    pub post_quantum: Option<bool>,
+
+    #[serde(
+        rename = "TlsOfferedGroups",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub offered_groups: Vec<String>,
+
+    #[serde(
+        rename = "TlsKeyShareGroups",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub key_share_groups: Vec<String>,
+
+    /// Application protocols the client offered, in its order of preference.
+    #[serde(rename = "TlsAlpn", default, skip_serializing_if = "Vec::is_empty")]
+    pub alpn: Vec<String>,
+
+    #[serde(rename = "Ja3", skip_serializing_if = "Option::is_none")]
+    pub ja3: Option<String>,
+
+    #[serde(rename = "Ja3s", skip_serializing_if = "Option::is_none")]
+    pub ja3s: Option<String>,
+
+    #[serde(rename = "Ja4", skip_serializing_if = "Option::is_none")]
+    pub ja4: Option<String>,
+
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<Box<TlsCertificateFields>>,
+}
+
+/// The certificate of a TLS 1.2 or older server. TLS 1.3 encrypts it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlsCertificateFields {
+    #[serde(rename = "TlsCertSubject")]
+    pub subject: String,
+
+    #[serde(rename = "TlsCertIssuer")]
+    pub issuer: String,
+
+    /// Upper case hexadecimal.
+    #[serde(rename = "TlsCertSerial")]
+    pub serial: String,
+
+    /// SHA-256 of the whole certificate, in upper case.
+    #[serde(rename = "TlsCertSha256")]
+    pub sha256: String,
+
+    /// `RSA`, `ECDSA`, `Ed25519`, or an object identifier.
+    #[serde(rename = "TlsCertKeyAlgorithm")]
+    pub key_algorithm: String,
+
+    #[serde(rename = "TlsCertSignatureAlgorithm")]
+    pub signature_algorithm: String,
+
+    #[serde(rename = "TlsCertNotBefore")]
+    pub not_before: String,
+
+    #[serde(rename = "TlsCertNotAfter")]
+    pub not_after: String,
+
+    #[serde(rename = "TlsCertKeyCurve", skip_serializing_if = "Option::is_none")]
+    pub key_curve: Option<String>,
+
+    #[serde(rename = "TlsCertKeyBits", skip_serializing_if = "Option::is_none")]
+    pub key_bits: Option<u64>,
+
+    /// Whether the certificate had expired when the server presented it.
+    #[serde(rename = "TlsCertExpired")]
+    pub expired: bool,
+
+    /// Whether the subject and the issuer are the same name.
+    #[serde(rename = "TlsCertSelfSigned")]
+    pub self_signed: bool,
+}
+
+/// The unencrypted part of one SSH handshake (Sigma: ssh_handshake).
+///
+/// `Source` is the client and `Destination` is the server.
+/// A negotiated field is absent unless both sides sent their algorithms.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshHandshakeFields {
+    /// Whether this host opened the connection. Absent for a capture file,
+    /// which does not say which end was this host.
+    #[serde(rename = "Initiated", skip_serializing_if = "Option::is_none")]
+    pub initiated: Option<bool>,
+
+    #[serde(rename = "ProcessId", skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+
+    #[serde(rename = "Image", skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+
+    #[serde(rename = "User", skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+
+    #[serde(rename = "SourceIp", skip_serializing_if = "Option::is_none")]
+    pub source_ip: Option<String>,
+
+    #[serde(rename = "SourcePort", skip_serializing_if = "Option::is_none")]
+    pub source_port: Option<String>,
+
+    #[serde(rename = "DestinationIp", skip_serializing_if = "Option::is_none")]
+    pub destination_ip: Option<String>,
+
+    #[serde(rename = "DestinationPort", skip_serializing_if = "Option::is_none")]
+    pub destination_port: Option<String>,
+
+    /// What the client calls itself, such as `OpenSSH_9.6p1 Ubuntu-3`.
+    #[serde(rename = "SshClientSoftware", skip_serializing_if = "Option::is_none")]
+    pub client_software: Option<String>,
+
+    #[serde(rename = "SshServerSoftware", skip_serializing_if = "Option::is_none")]
+    pub server_software: Option<String>,
+
+    #[serde(rename = "SshClientProtocol", skip_serializing_if = "Option::is_none")]
+    pub client_protocol: Option<String>,
+
+    #[serde(rename = "SshServerProtocol", skip_serializing_if = "Option::is_none")]
+    pub server_protocol: Option<String>,
+
+    /// The negotiated key exchange.
+    #[serde(rename = "SshKex", skip_serializing_if = "Option::is_none")]
+    pub kex: Option<String>,
+
+    /// The negotiated host key algorithm.
+    #[serde(rename = "SshHostKey", skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<String>,
+
+    /// The negotiated cipher from the server to the client.
+    #[serde(rename = "SshCipher", skip_serializing_if = "Option::is_none")]
+    pub cipher: Option<String>,
+
+    /// The negotiated MAC, absent when the cipher authenticates by itself.
+    #[serde(rename = "SshMac", skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+
+    #[serde(rename = "Hassh", skip_serializing_if = "Option::is_none")]
+    pub hassh: Option<String>,
+
+    #[serde(rename = "HasshServer", skip_serializing_if = "Option::is_none")]
+    pub hassh_server: Option<String>,
+
+    /// Size of the prime of a finite-field key exchange.
+    #[serde(rename = "SshDhBits", skip_serializing_if = "Option::is_none")]
+    pub dh_bits: Option<u64>,
+
+    /// Whether the negotiated key exchange includes a post-quantum algorithm.
+    #[serde(rename = "SshPostQuantum", skip_serializing_if = "Option::is_none")]
+    pub post_quantum: Option<bool>,
+
+    #[serde(
+        rename = "SshClientKexAlgorithms",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub client_kex_algorithms: Vec<String>,
+
+    #[serde(
+        rename = "SshServerKexAlgorithms",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub server_kex_algorithms: Vec<String>,
+
+    #[serde(
+        rename = "SshServerHostKeyAlgorithms",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub server_host_key_algorithms: Vec<String>,
+
+    #[serde(
+        rename = "SshServerCiphers",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub server_ciphers: Vec<String>,
+
+    #[serde(
+        rename = "SshServerMacs",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub server_macs: Vec<String>,
 }
 
 /// DNS query event fields (Sigma: dns_query)

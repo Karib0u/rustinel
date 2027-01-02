@@ -112,6 +112,15 @@ impl PipelineProbes {
                 }
             }
         }
+        if let Some(inspection) = &sensors.network_inspection {
+            if inspection.lost() > 0 {
+                totals.push(super::LossTotal::new(
+                    "network_inspection",
+                    "handshakes",
+                    inspection.lost(),
+                ));
+            }
+        }
         if let Some(macos) = &sensors.macos_collectors {
             if let Some(esf) = macos.esf.as_ref().filter(|esf| esf.kernel_dropped > 0) {
                 totals.push(super::LossTotal::new(

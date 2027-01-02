@@ -67,6 +67,8 @@ pub type Observables<'a> = SmallVec<[Observable<'a>; 8]>;
 /// | Registry | Absolute paths, hosts, and IPs in `Details` |
 /// | Network | `DestinationIp`, `SourceIp`, `DestinationHostname` |
 /// | DNS | `QueryName`; hosts and IPs in `QueryResults` |
+/// | TLS handshake | `DestinationIp`, `SourceIp`, `ServerName` |
+/// | SSH handshake | `DestinationIp`, `SourceIp` |
 /// | Image load | `ImageLoaded` |
 /// | PowerShell script | `Path`; absolute paths, hosts, and IPs in `ScriptBlockText` |
 /// | WMI | `DestinationHostname`; absolute paths, hosts, and IPs in `Query` |
@@ -153,6 +155,15 @@ pub fn extract(event: &NormalizedEvent) -> Observables<'_> {
         }
         EventFields::AuthLog(f) => {
             push_ip(&mut out, f.get("SourceIp"));
+        }
+        EventFields::TlsHandshake(f) => {
+            push_ip(&mut out, f.destination_ip.as_deref());
+            push_ip(&mut out, f.source_ip.as_deref());
+            push_domain(&mut out, f.server_name.as_deref());
+        }
+        EventFields::SshHandshake(f) => {
+            push_ip(&mut out, f.destination_ip.as_deref());
+            push_ip(&mut out, f.source_ip.as_deref());
         }
         EventFields::RemoteThread(_)
         | EventFields::PowerShellModule(_)

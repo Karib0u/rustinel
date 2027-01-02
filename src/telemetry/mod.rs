@@ -18,9 +18,12 @@ pub(crate) mod macos;
 pub use event_log::EventLogHealth;
 pub use event_log::EventLogSnapshot;
 pub(crate) mod journal;
+pub(crate) mod network_inspection;
 #[cfg(target_os = "linux")]
 pub use journal::JournalHealth;
 pub use journal::LinuxJournalSnapshot;
+pub use network_inspection::NetworkInspectionHealth;
+pub use network_inspection::NetworkInspectionSnapshot;
 mod probes;
 mod process_correlation;
 pub(crate) mod provenance;
@@ -361,7 +364,9 @@ impl SensorEventCategoryCounters {
 
 /// Static for the same reason as [`CHANNELS`]: `try_send_sensor_event` is
 /// called from sensor callbacks that hold no pipeline handle.
-static SENSOR_EVENT_CATEGORIES: [SensorEventCategoryCounters; 19] = [
+static SENSOR_EVENT_CATEGORIES: [SensorEventCategoryCounters; 21] = [
+    SensorEventCategoryCounters::new(),
+    SensorEventCategoryCounters::new(),
     SensorEventCategoryCounters::new(),
     SensorEventCategoryCounters::new(),
     SensorEventCategoryCounters::new(),
@@ -404,10 +409,12 @@ fn sensor_event_category(category: EventCategory) -> (usize, &'static str) {
         EventCategory::AuthLog => (16, "auth_log"),
         EventCategory::RemoteThread => (17, "create_remote_thread"),
         EventCategory::ProcessAccess => (18, "process_access"),
+        EventCategory::TlsHandshake => (19, "tls_handshake"),
+        EventCategory::SshHandshake => (20, "ssh_handshake"),
     }
 }
 
-const ALL_EVENT_CATEGORIES: [EventCategory; 19] = [
+const ALL_EVENT_CATEGORIES: [EventCategory; 21] = [
     EventCategory::Process,
     EventCategory::Network,
     EventCategory::File,
@@ -427,6 +434,8 @@ const ALL_EVENT_CATEGORIES: [EventCategory; 19] = [
     EventCategory::AuthLog,
     EventCategory::RemoteThread,
     EventCategory::ProcessAccess,
+    EventCategory::TlsHandshake,
+    EventCategory::SshHandshake,
 ];
 
 fn sensor_event_category_snapshots() -> Vec<SensorEventCategorySnapshot> {

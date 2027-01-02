@@ -1,4 +1,4 @@
-//! Pure packet parsing for the macOS `/dev/bpf` sensor.
+//! Pure packet parsing, shared by the macOS `/dev/bpf` sensor and `netinspect`.
 //!
 //! Parses a captured link-layer frame down to its transport header. The parser
 //! is deliberately defensive: it consumes untrusted bytes off the wire, never
@@ -7,10 +7,13 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Link-layer header types reported by `BIOCGDLT`.
-pub(super) const DLT_NULL: u32 = 0;
-pub(super) const DLT_RAW: u32 = 12;
-pub(super) const DLT_LOOP: u32 = 108;
-pub(super) const DLT_EN10MB: u32 = 1;
+pub(crate) const DLT_NULL: u32 = 0;
+pub(crate) const DLT_RAW: u32 = 12;
+pub(crate) const DLT_LOOP: u32 = 108;
+pub(crate) const DLT_EN10MB: u32 = 1;
+/// Linux cooked captures, which `tcpdump -i any` writes. Capture files only.
+pub(crate) const DLT_LINUX_SLL: u32 = 113;
+pub(crate) const DLT_LINUX_SLL2: u32 = 276;
 
 const ETHERTYPE_IPV4: u16 = 0x0800;
 const ETHERTYPE_IPV6: u16 = 0x86dd;
@@ -19,18 +22,23 @@ const ETHERTYPE_VLAN: u16 = 0x8100;
 const IPPROTO_TCP: u8 = 6;
 const IPPROTO_UDP: u8 = 17;
 
-/// TCP control-flag bits used to detect connection initiations.
-pub(super) const TCP_FLAG_SYN: u8 = 0x02;
-pub(super) const TCP_FLAG_ACK: u8 = 0x10;
+/// TCP control-flag bits used to follow a connection.
+pub(crate) const TCP_FLAG_FIN: u8 = 0x01;
+pub(crate) const TCP_FLAG_SYN: u8 = 0x02;
+pub(crate) const TCP_FLAG_RST: u8 = 0x04;
+pub(crate) const TCP_FLAG_ACK: u8 = 0x10;
 
 /// Parsed transport header for a captured packet.
-pub(super) enum Transport<'a> {
+pub(crate) enum Transport<'a> {
     Tcp {
         src_port: u16,
         dst_port: u16,
+        seq: u32,
         flags: u8,
         payload: &'a [u8],
     },
+    /// Only the live macOS sensor reads these.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Udp {
         src_port: u16,
         dst_port: u16,
@@ -39,19 +47,21 @@ pub(super) enum Transport<'a> {
 }
 
 /// A captured packet parsed down to its transport layer.
-pub(super) struct ParsedPacket<'a> {
+pub(crate) struct ParsedPacket<'a> {
     pub src_ip: IpAddr,
     pub dst_ip: IpAddr,
     pub transport: Transport<'a>,
 }
 
 /// Parse a captured link-layer frame into a [`ParsedPacket`].
-pub(super) fn parse(link_type: u32, frame: &[u8]) -> Option<ParsedPacket<'_>> {
+pub(crate) fn parse(link_type: u32, frame: &[u8]) -> Option<ParsedPacket<'_>> {
     let l3 = strip_link_layer(link_type, frame)?;
     parse_ip(l3)
 }
 
-pub(super) fn supports_link_type(link_type: u32) -> bool {
+/// Whether the live `/dev/bpf` sensor can open a device with this link type.
+#[cfg(target_os = "macos")]
+pub(crate) fn supports_link_type(link_type: u32) -> bool {
     matches!(link_type, DLT_NULL | DLT_LOOP | DLT_RAW | DLT_EN10MB)
 }
 
@@ -76,7 +86,30 @@ fn strip_link_layer(link_type: u32, frame: &[u8]) -> Option<&[u8]> {
                 _ => None,
             }
         }
+        DLT_LINUX_SLL => cooked_payload(frame, 14, 16),
+        DLT_LINUX_SLL2 => cooked_payload(frame, 0, 20),
         _ => None,
+    }
+}
+
+/// The L3 bytes of a Linux cooked frame, whose protocol field sits at
+/// `protocol_at` inside a `header_len` byte header.
+fn cooked_payload(frame: &[u8], protocol_at: usize, header_len: usize) -> Option<&[u8]> {
+    let protocol = u16::from_be_bytes([*frame.get(protocol_at)?, *frame.get(protocol_at + 1)?]);
+    matches!(protocol, ETHERTYPE_IPV4 | ETHERTYPE_IPV6)
+        .then(|| frame.get(header_len..))
+        .flatten()
+}
+
+/// Drop the link-layer padding after an IP packet of `length` bytes.
+///
+/// Ethernet pads short frames, and those zeros are not payload. A length of
+/// zero means the length is not known yet: segmentation offload hands the
+/// capture point a packet before the network card has filled it in.
+fn trim_padding(l3: &[u8], length: usize) -> &[u8] {
+    match length {
+        0 => l3,
+        length => l3.get(..length).unwrap_or(l3),
     }
 }
 
@@ -96,7 +129,15 @@ fn parse_ipv4(l3: &[u8]) -> Option<ParsedPacket<'_>> {
     if ihl < 20 || l3.len() < ihl {
         return None;
     }
-    let protocol = l3[9];
+    // Only the first fragment carries the transport header.
+    if u16::from_be_bytes([l3[6], l3[7]]) & 0x1fff != 0 {
+        return None;
+    }
+    let l3 = trim_padding(l3, usize::from(u16::from_be_bytes([l3[2], l3[3]])));
+    let protocol = *l3.get(9)?;
+    if l3.len() < 20 {
+        return None;
+    }
     let src = Ipv4Addr::new(l3[12], l3[13], l3[14], l3[15]);
     let dst = Ipv4Addr::new(l3[16], l3[17], l3[18], l3[19]);
     let transport = parse_transport(protocol, l3.get(ihl..)?)?;
@@ -117,6 +158,15 @@ fn parse_ipv6(l3: &[u8]) -> Option<ParsedPacket<'_>> {
     if l3.len() < 40 {
         return None;
     }
+    let payload_len = usize::from(u16::from_be_bytes([l3[4], l3[5]]));
+    let l3 = trim_padding(
+        l3,
+        if payload_len == 0 {
+            0
+        } else {
+            40 + payload_len
+        },
+    );
     let mut next_header = l3[6];
     let mut src = [0u8; 16];
     src.copy_from_slice(&l3[8..24]);
@@ -171,6 +221,7 @@ fn parse_transport(protocol: u8, l4: &[u8]) -> Option<Transport<'_>> {
             Some(Transport::Tcp {
                 src_port,
                 dst_port,
+                seq: u32::from_be_bytes([l4[4], l4[5], l4[6], l4[7]]),
                 flags: l4[13],
                 payload: l4.get(data_offset..).unwrap_or(&[]),
             })
@@ -329,5 +380,48 @@ mod tests {
         }
         assert!(parse(DLT_RAW, &[]).is_none());
         assert!(parse(DLT_RAW, &[0xff; 64]).is_none());
+    }
+
+    fn payload_len(frame: &[u8]) -> Option<usize> {
+        match parse(DLT_EN10MB, frame)?.transport {
+            Transport::Tcp { payload, .. } | Transport::Udp { payload, .. } => Some(payload.len()),
+        }
+    }
+
+    #[test]
+    fn ethernet_padding_is_not_payload_and_an_offloaded_length_is_unknown() {
+        let mut frame = ethernet_ipv4_tcp([10, 0, 0, 5], [192, 0, 2, 1], 51000, 443, TCP_FLAG_ACK);
+        frame[16..18].copy_from_slice(&43u16.to_be_bytes());
+        frame.extend([1, 2, 3, 0, 0, 0]);
+        assert_eq!(payload_len(&frame), Some(3));
+        // Segmentation offload leaves the length for the network card to fill.
+        frame[16..18].copy_from_slice(&[0, 0]);
+        assert_eq!(payload_len(&frame), Some(6));
+        // A capture that kept less than the packet yields what it kept.
+        frame[16..18].copy_from_slice(&1_500u16.to_be_bytes());
+        assert_eq!(payload_len(&frame), Some(6));
+    }
+
+    #[test]
+    fn a_later_ipv4_fragment_has_no_ports_to_read() {
+        let mut frame = ethernet_ipv4_tcp([10, 0, 0, 5], [192, 0, 2, 1], 51000, 443, TCP_FLAG_SYN);
+        frame[20..22].copy_from_slice(&0x2000u16.to_be_bytes());
+        assert!(parse(DLT_EN10MB, &frame).is_some(), "the first fragment");
+        frame[20..22].copy_from_slice(&0x0010u16.to_be_bytes());
+        assert!(parse(DLT_EN10MB, &frame).is_none());
+    }
+
+    #[test]
+    fn linux_cooked_frames_parse() {
+        let ethernet = ethernet_ipv4_tcp([10, 0, 0, 5], [192, 0, 2, 1], 51000, 443, TCP_FLAG_SYN);
+        for (link_type, protocol_at, header_len) in
+            [(DLT_LINUX_SLL, 14, 16), (DLT_LINUX_SLL2, 0, 20)]
+        {
+            let mut frame = vec![0u8; header_len];
+            frame[protocol_at..protocol_at + 2].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+            frame.extend_from_slice(&ethernet[14..]);
+            assert!(parse(link_type, &frame).is_some());
+            assert!(parse(link_type, &frame[..header_len - 1]).is_none());
+        }
     }
 }

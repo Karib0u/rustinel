@@ -89,7 +89,7 @@ rustinel replay <RECORDING> [--output <PATH>]
 
 | Option | Description |
 | --- | --- |
-| `<RECORDING>` | Recording to replay, as written by `rustinel capture`. Its manifest sidecar must sit next to it. |
+| `<RECORDING>` | Recording to replay, as written by `rustinel capture`, with its manifest sidecar next to it, or a `pcap` or `pcapng` file. |
 | `--output <PATH>` | Write ECS NDJSON alerts here instead of a console alert list. Refuses an existing file, and the recording itself. |
 
 ## `rustinel doctor`
@@ -125,6 +125,25 @@ rustinel sigma doctor [--json] [--platform <PLATFORM>] [--rules <PATH>]
 | `--json` | Emit the stable, versioned JSON report. |
 | `--platform <PLATFORM>` | Platform whose collectors and field availability should be checked. One of `windows`, `linux`, `macos`. |
 | `--rules <PATH>` | Sigma rules directory; defaults to scanner.sigma_rules_path. |
+
+## `rustinel suricata`
+
+Inspect Suricata rule compatibility.
+
+### `rustinel suricata doctor`
+
+Explain which Suricata rules can fire in Rustinel's Suricata-lite engine.
+
+Exits 0 when every rule is active, 1 when rules are skipped for unsupported protocols, keywords, or PCRE constructs, and 2 on parse errors.
+
+```text
+rustinel suricata doctor [--json] [--rules <PATH>]
+```
+
+| Option | Description |
+| --- | --- |
+| `--json` | Emit structured JSON output. |
+| `--rules <PATH>` | Suricata rules directory or `.rules` file; defaults to scanner.suricata_rules_path. |
 
 ## `rustinel service`
 

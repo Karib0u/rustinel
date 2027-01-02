@@ -135,7 +135,7 @@ fn a_windows_recording_replays_on_a_non_windows_host() {
     let replay = Replay::prepare(&options(&config_path)).expect("replay prepares");
 
     assert_eq!(
-        replay.recording().manifest().platform,
+        replay.platform(),
         Platform::Windows,
         "the fixture is a Windows recording"
     );
