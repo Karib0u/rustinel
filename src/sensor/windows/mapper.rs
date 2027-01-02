@@ -44,7 +44,8 @@ fn action_code_for_record(
             SensorAction::Connect => 12,
             SensorAction::Disconnect => 13,
             SensorAction::Accept => 15,
-            _ => 0,
+            other => event_actions::row_for_action(EventCategory::Network, other)
+                .map_or(0, |row| row.action_code),
         },
         // The manifest-based Kernel-File provider emits events with opcode 0,
         // so the action code comes from the routed action, not the opcode.
@@ -145,7 +146,9 @@ pub fn map_to_sysmon_id(category: EventCategory, action_code: u8, raw_event_id: 
         }
         EventCategory::Network => match action_code {
             12 | 15 => 3,
-            _ => raw_event_id,
+            code => {
+                event_actions::row_for_code(category, code).map_or(raw_event_id, |row| row.event_id)
+            }
         },
         EventCategory::Dns
         | EventCategory::ProcessAccess

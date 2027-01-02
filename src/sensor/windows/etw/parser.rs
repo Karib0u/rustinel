@@ -67,14 +67,48 @@ pub(super) fn try_get_uint_as_u64(parser: &impl EtwProperties, property_name: &s
     None
 }
 
-pub(super) fn try_get_port(parser: &impl EtwProperties, property_name: &str) -> Option<String> {
+pub(super) fn try_get_port_u16(parser: &impl EtwProperties, property_name: &str) -> Option<u16> {
     if let Some(value) = parser.get_u16(property_name) {
-        return Some(decode_etw_port(value).to_string());
+        return Some(decode_etw_port(value));
     }
     if let Some(value) = parser.get_u32(property_name) {
-        return Some(decode_etw_port(value as u16).to_string());
+        return Some(decode_etw_port(value as u16));
     }
     None
+}
+
+pub(super) fn try_get_port(parser: &impl EtwProperties, property_name: &str) -> Option<String> {
+    try_get_port_u16(parser, property_name).map(|port| port.to_string())
+}
+
+pub(super) fn try_get_ip_addr(
+    parser: &impl EtwProperties,
+    property_name: &str,
+    address_family: NetworkAddressFamily,
+) -> Option<IpAddr> {
+    match address_family {
+        NetworkAddressFamily::Ipv4 => {
+            if let Some(addr) = parser.get_u32(property_name) {
+                return Some(IpAddr::V4(decode_etw_ipv4(addr)));
+            }
+        }
+        NetworkAddressFamily::Ipv6 => {
+            if let Some(IpAddr::V6(addr)) = parser.get_ip(property_name) {
+                return Some(IpAddr::V6(addr));
+            }
+            if let Some(bytes) = parser.get_bytes(property_name) {
+                if let Ok(octets) = <[u8; 16]>::try_from(bytes.as_slice()) {
+                    return Some(IpAddr::V6(std::net::Ipv6Addr::from(octets)));
+                }
+            }
+        }
+        NetworkAddressFamily::Unspecified => {
+            if let Some(ip) = parser.get_ip(property_name) {
+                return Some(ip);
+            }
+        }
+    }
+    try_get_string(parser, property_name).and_then(|s| s.parse::<IpAddr>().ok())
 }
 
 pub(super) fn try_get_ip(
@@ -82,22 +116,8 @@ pub(super) fn try_get_ip(
     property_name: &str,
     address_family: NetworkAddressFamily,
 ) -> Option<String> {
-    match address_family {
-        NetworkAddressFamily::Ipv4 => {
-            if let Some(addr) = parser.get_u32(property_name) {
-                return Some(decode_etw_ipv4(addr).to_string());
-            }
-        }
-        NetworkAddressFamily::Ipv6 => {
-            if let Some(IpAddr::V6(addr)) = parser.get_ip(property_name) {
-                return Some(addr.to_string());
-            }
-        }
-        NetworkAddressFamily::Unspecified => {
-            if let Some(ip) = parser.get_ip(property_name) {
-                return Some(ip.to_string());
-            }
-        }
+    if let Some(ip) = try_get_ip_addr(parser, property_name, address_family) {
+        return Some(ip.to_string());
     }
     try_get_string(parser, property_name)
 }

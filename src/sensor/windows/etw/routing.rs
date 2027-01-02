@@ -403,7 +403,7 @@ impl EtwRouting {
         let category = *self.guid_to_category.get(&provider_guid)?;
         let action = match category {
             EventCategory::Network => {
-                classify_kernel_network_event(record.event_id())?.connection_action()?
+                classify_kernel_network_event(record.event_id())?.routed_action()?
             }
             // Kernel-File needs the path index and so has its own pipeline;
             // `decode_record` diverts it before reaching here.

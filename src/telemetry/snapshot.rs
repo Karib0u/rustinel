@@ -608,6 +608,9 @@ pub struct TelemetrySnapshot {
     /// Kernel-Process thread-start accounting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_thread_starts: Option<ThreadStartSnapshot>,
+    /// Bounded Kernel-Network UDP flow accounting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_udp_flows: Option<WindowsUdpFlowSnapshot>,
     /// ETW provider enablement checks. Absent on platforms without the ETW
     /// sensor, and before the first check has run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -677,6 +680,7 @@ impl TelemetrySnapshot {
             file_attribution: sensors.file_attribution,
             etw_decode: sensors.etw_decode,
             windows_thread_starts: sensors.windows_thread_starts,
+            windows_udp_flows: sensors.windows_udp_flows,
             etw_provider_watch: sensors.etw_provider_watch,
             alert_webhooks: probes.webhook_snapshots(),
             windows_etw_events_lost: sensors.windows_etw_events_lost,
@@ -722,6 +726,9 @@ impl TelemetrySnapshot {
                 .map_or(0, |t| t.process_session_events_lost)
         };
         total = total.saturating_add(etw_lost);
+        if let Some(udp) = &self.windows_udp_flows {
+            total = total.saturating_add(udp.rate_limited);
+        }
 
         if let Some(ebpf) = &self.linux_ebpf {
             for family in &ebpf.families {
@@ -892,6 +899,19 @@ pub struct ThreadStartSnapshot {
     pub process_session_events_lost: u64,
 }
 
+/// Bounded Windows Kernel-Network UDP flow telemetry accounting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsUdpFlowSnapshot {
+    pub records_received: u64,
+    pub events_emitted: u64,
+    pub deduplicated: u64,
+    pub rate_limited: u64,
+    pub missing_pid: u64,
+    pub state_evictions: u64,
+    pub tracked_flows: usize,
+    pub max_tracked_flows: usize,
+}
+
 /// The platform-owned sections of a snapshot, filled by the host's extension.
 ///
 /// Each field stays `None` until the sensor that owns it has something to
@@ -903,6 +923,7 @@ pub struct SensorTelemetry {
     pub file_attribution: Option<FileAttributionSnapshot>,
     pub etw_decode: Option<EtwDecodeSnapshot>,
     pub windows_thread_starts: Option<ThreadStartSnapshot>,
+    pub windows_udp_flows: Option<WindowsUdpFlowSnapshot>,
     pub etw_provider_watch: Option<EtwProviderWatchSnapshot>,
     pub windows_process_access: Option<ProcessAccessSnapshot>,
     pub process_correlation: super::ProcessCorrelationSnapshot,
@@ -1068,6 +1089,7 @@ mod tests {
             file_attribution: None,
             etw_decode: None,
             windows_thread_starts: None,
+            windows_udp_flows: None,
             etw_provider_watch: None,
             alert_webhooks: Vec::new(),
             windows_etw_events_lost: 0,

@@ -83,13 +83,17 @@ impl EtwProviders {
         | Self::WINEVENT_KEYWORD_THREAD
         | Self::WINEVENT_KEYWORD_IMAGE;
 
-    pub(super) const NETWORK_KEYWORD_TCPIP: u64 = 0x10;
-    // Only TCP connect and accept events (`12`, `15`, `28`, `31`) are routed by
-    // `classify_kernel_network_event(...).connection_action()`. Scoping both
-    // the keyword and the event ID filter keeps TCP data packets and UDP traffic
-    // out of the main ETW session buffers.
-    pub(super) const NETWORK_KEYWORDS: u64 = Self::NETWORK_KEYWORD_TCPIP;
-    pub(super) const NETWORK_EVENT_IDS: &'static [u16] = &[12, 15, 28, 31];
+    // Keyword names follow the Microsoft-Windows-Kernel-Network manifest:
+    // 0x10 is KERNEL_NETWORK_KEYWORD_IPV4 (TCPv4 10-18, UDPv4 42-43) and
+    // 0x20 is KERNEL_NETWORK_KEYWORD_IPV6 (TCPv6 26-34, UDPv6 58-59).
+    // Scoping both keywords and the event ID filter admits TCP connect/accept
+    // (12, 15, 28, 31) and bounded UDP send/receive (42, 43, 58, 59) while
+    // keeping TCP data packets and UDP fail records out of the session buffers.
+    pub(super) const NETWORK_KEYWORD_IPV4: u64 = 0x10;
+    pub(super) const NETWORK_KEYWORD_IPV6: u64 = 0x20;
+    pub(super) const NETWORK_KEYWORDS: u64 =
+        Self::NETWORK_KEYWORD_IPV4 | Self::NETWORK_KEYWORD_IPV6;
+    pub(super) const NETWORK_EVENT_IDS: &'static [u16] = &[12, 15, 28, 31, 42, 43, 58, 59];
 
     // Manifest-derived provider scopes. The channel keyword is required for
     // providers whose useful events live in an Operational channel. Event ID
@@ -285,14 +289,17 @@ mod tests {
     }
 
     #[test]
-    fn kernel_network_is_scoped_to_routed_tcp_connections() {
+    fn kernel_network_is_scoped_to_routed_tcp_and_udp_events() {
         let network = EtwProviders::kernel_network();
-        assert_eq!(network.keywords, EtwProviders::NETWORK_KEYWORD_TCPIP);
-        assert_eq!(network.event_ids, &[12, 15, 28, 31]);
+        assert_eq!(
+            network.keywords,
+            EtwProviders::NETWORK_KEYWORD_IPV4 | EtwProviders::NETWORK_KEYWORD_IPV6
+        );
+        assert_eq!(network.event_ids, &[12, 15, 28, 31, 42, 43, 58, 59]);
 
         for event_id in 0..=64u16 {
             let routed = crate::sensor::network_events::classify_kernel_network_event(event_id)
-                .and_then(|event| event.connection_action())
+                .and_then(|event| event.routed_action())
                 .is_some();
             assert_eq!(
                 network.event_ids.contains(&event_id),

@@ -74,6 +74,8 @@ const SINCE_PROCESS_ACCESS: Option<&str> = Some("1.12.0");
 const SINCE_CAPTURE_FILE: Option<&str> = Some(UNRELEASED);
 /// TLS and SSH handshakes read from live connections.
 const SINCE_NETWORK_INSPECTION: Option<&str> = Some(UNRELEASED);
+/// Bounded Windows Kernel-Network UDP flow telemetry (#743).
+const SINCE_WINDOWS_UDP_FLOW: Option<&str> = Some(UNRELEASED);
 
 /// Whether a field can be present for one precise sensor event shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -617,6 +619,68 @@ const WINDOWS_NETWORK: &[FieldContract] = &[
         "derived from a preceding observed DNS answer",
     ),
 ];
+
+macro_rules! windows_udp_flow_fields {
+    ($action:literal) => {
+        &[
+            always_value(
+                "Channel",
+                SINCE_WINDOWS_UDP_FLOW,
+                "Microsoft-Windows-Kernel-Network/Analytic",
+            ),
+            always_value("Action", SINCE_WINDOWS_UDP_FLOW, $action),
+            conditional(
+                "DestinationIp",
+                SINCE_WINDOWS_UDP_FLOW,
+                "the provider event template must carry the destination address",
+            ),
+            conditional(
+                "SourceIp",
+                SINCE_WINDOWS_UDP_FLOW,
+                "the provider event template must carry the source address",
+            ),
+            conditional(
+                "DestinationPort",
+                SINCE_WINDOWS_UDP_FLOW,
+                "the provider event template must carry the destination port",
+            ),
+            conditional(
+                "SourcePort",
+                SINCE_WINDOWS_UDP_FLOW,
+                "the provider event template must carry the source port",
+            ),
+            conditional(
+                "ProcessId",
+                SINCE_WINDOWS_UDP_FLOW,
+                "present when the Kernel-Network payload carries a valid non-zero owning PID; ETW header PIDs are not used as fallback",
+            ),
+            always_value("Protocol", SINCE_WINDOWS_UDP_FLOW, "udp"),
+            never(
+                "Initiated",
+                SINCE_WINDOWS_UDP_FLOW,
+                "UDP datagrams do not establish a TCP-style connection; use Action to distinguish send and receive",
+            ),
+            conditional(
+                "Image",
+                SINCE_WINDOWS_UDP_FLOW,
+                "derived from the process cache when the provider supplies a valid owning PID",
+            ),
+            conditional(
+                "User",
+                SINCE_WINDOWS_UDP_FLOW,
+                "derived from the process cache when the provider supplies a valid owning PID",
+            ),
+            conditional(
+                "DestinationHostname",
+                SINCE_WINDOWS_UDP_FLOW,
+                "derived from a preceding observed DNS answer",
+            ),
+        ]
+    };
+}
+
+const WINDOWS_UDP_SEND: &[FieldContract] = windows_udp_flow_fields!("network-udp-send");
+const WINDOWS_UDP_RECEIVE: &[FieldContract] = windows_udp_flow_fields!("network-udp-receive");
 
 const WINDOWS_FILE: &[FieldContract] = &[
     always_value(
@@ -3573,6 +3637,24 @@ pub const FIELD_AVAILABILITY: &[EventFieldContract] = &[
     ),
     contract!(
         Windows,
+        "network_connection",
+        Some(3),
+        UdpSend,
+        "etw",
+        "Microsoft-Windows-Kernel-Network",
+        WINDOWS_UDP_SEND
+    ),
+    contract!(
+        Windows,
+        "network_connection",
+        Some(3),
+        UdpReceive,
+        "etw",
+        "Microsoft-Windows-Kernel-Network",
+        WINDOWS_UDP_RECEIVE
+    ),
+    contract!(
+        Windows,
         "file_event",
         Some(11),
         Create,
@@ -4978,6 +5060,9 @@ const fn action_code_matches(action: SensorAction, opcode: u8) -> bool {
         SensorAction::Accept => opcode == 15,
         SensorAction::Listen => opcode == crate::models::event_actions::NETWORK_LISTEN_CODE,
         SensorAction::UdpSend => opcode == crate::models::event_actions::NETWORK_UDP_SEND_CODE,
+        SensorAction::UdpReceive => {
+            opcode == crate::models::event_actions::NETWORK_UDP_RECEIVE_CODE
+        }
         SensorAction::RawSocket => opcode == crate::models::event_actions::NETWORK_RAW_SOCKET_CODE,
         SensorAction::Create => opcode == 36 || opcode == 64,
         SensorAction::Modify => opcode == 65,

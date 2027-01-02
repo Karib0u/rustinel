@@ -90,6 +90,7 @@ const NETWORK: EventCategory = EventCategory::Network;
 pub const NETWORK_LISTEN_CODE: u8 = 90;
 pub const NETWORK_UDP_SEND_CODE: u8 = 91;
 pub const NETWORK_RAW_SOCKET_CODE: u8 = 92;
+pub const NETWORK_UDP_RECEIVE_CODE: u8 = 93;
 
 /// Numbered event actions.
 ///
@@ -202,6 +203,16 @@ pub const EVENT_ACTIONS: &[EventActionRow] = &[
         action_code: NETWORK_UDP_SEND_CODE,
         alias_codes: &[],
         ecs_action: "network-udp-send",
+        ecs_type: "protocol",
+        sigma_categories: &["network_connection"],
+    },
+    EventActionRow {
+        category: NETWORK,
+        action: SensorAction::UdpReceive,
+        event_id: 3,
+        action_code: NETWORK_UDP_RECEIVE_CODE,
+        alias_codes: &[],
+        ecs_action: "network-udp-receive",
         ecs_type: "protocol",
         sigma_categories: &["network_connection"],
     },

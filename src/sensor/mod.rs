@@ -26,6 +26,9 @@ mod windows_process_access;
 mod windows_process_identity;
 #[cfg(any(windows, test))]
 mod windows_thread;
+#[cfg(any(windows, test))]
+#[path = "windows/etw/udp_flows.rs"]
+mod windows_udp_flows;
 
 pub use crate::models::event_actions::{self, SensorNormalization};
 pub use crate::vocab::{Platform, ProcessStartKey, SensorAction};

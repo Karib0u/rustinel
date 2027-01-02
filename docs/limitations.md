@@ -77,6 +77,12 @@ Fields each platform never fills are listed in [Field availability](field-availa
   Rules for other IDs never match.
 - **Silent: connection audit events are off by default.**
   5156, 5157, and 5152 are read only with `windows.security_filtering_platform_connections = true`.
+  Security 5156 auditing is evaluated separately under `service: security` and is not represented as native ETW network coverage.
+- **Windows UDP flow telemetry is bounded and excludes `Initiated`.**
+  `Microsoft-Windows-Kernel-Network` emits IPv4 (42, 43) and IPv6 (58, 59) UDP sends and receives as `network-udp-send` and `network-udp-receive` with `Protocol: udp`, leaving `Initiated` absent.
+  Repeated datagrams for the same direction, PID, peer IP, and port are deduplicated for 10 seconds, novel flows are capped at 128 events per second, and tracked flow state is capped at 4,096 entries (`windows_udp_flows` in telemetry).
+  `ProcessId` uses only the payload `PID` property and stays absent when the provider reports no valid owning PID rather than falling back to the ETW header PID.
+  UDP DNS traffic overlaps with `Microsoft-Windows-DNS-Client` (`dns_query`) telemetry.
 - **Silent: domain controller audit events are off by default.**
   4768, 4769, 4662, 4742, 4661, 4673, 5137, and 5141 are read only with `windows.security_domain_controller_events = true`.
 - **Silent: WMI event IDs are not Sysmon's.**
