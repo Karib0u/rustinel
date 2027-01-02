@@ -95,7 +95,8 @@ async fn live_stream_tap_copies_each_handshake_byte_once() {
     let (hello, answer) = (record(22, 1_700), record(22, 6_000));
     let encrypted = record(23, 3_000);
     let long = [b"SSH-2.0-test\r\n".to_vec(), vec![b'x'; 40_000]].concat();
-    let (tls, ssh, http, loopback) = tokio::task::spawn_blocking({
+    let http_req: &[u8] = b"GET / HTTP/1.1\r\n\r\n";
+    let (tls, ssh, http, other, loopback) = tokio::task::spawn_blocking({
         let (hello, answer, encrypted, long) = (
             hello.clone(),
             answer.clone(),
@@ -139,7 +140,8 @@ async fn live_stream_tap_copies_each_handshake_byte_once() {
             (
                 tls,
                 send(&ip, &long),
-                send(&ip, b"GET / HTTP/1.1\r\n\r\n"),
+                send(&ip, http_req),
+                send(&ip, b"EHLO example.com\r\n"),
                 send("127.0.0.1", &hello),
             )
         }
@@ -174,8 +176,14 @@ async fn live_stream_tap_copies_each_handshake_byte_once() {
     assert!(ends[1].0 == long[..limit], "the client is cut at the limit");
     assert!(ends[0].1 == long[..limit], "the server is cut at the limit");
 
+    let mut ends = streams(&seen, http);
+    ends.sort_by_key(|(sent, ..)| sent.len());
+    assert_eq!(ends.len(), 2);
+    assert!(ends[1].0 == http_req, "the client http request is copied");
+    assert!(ends[0].1 == http_req, "the server http request is copied");
+
     assert!(
-        streams(&seen, http).is_empty(),
+        streams(&seen, other).is_empty(),
         "other protocols are not copied"
     );
     assert!(
