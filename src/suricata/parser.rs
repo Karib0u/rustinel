@@ -94,6 +94,33 @@ impl IpMatcher {
             }
         }
     }
+
+    /// Whether this matcher matches the monitored endpoint itself when an event
+    /// (such as a local DNS query) carries no source IP address.
+    pub fn matches_local_host(&self) -> bool {
+        match self {
+            Self::Any | Self::HomeNet => true,
+            Self::ExternalNet | Self::Network(_) => false,
+            Self::Negated(inner) => matches!(inner.as_ref(), Self::ExternalNet),
+            Self::List(items) => {
+                let mut positive_exists = false;
+                let mut positive_matched = false;
+                for item in items {
+                    if let Self::Negated(inner) = item {
+                        if matches!(inner.as_ref(), Self::HomeNet | Self::Any) {
+                            return false;
+                        }
+                    } else {
+                        positive_exists = true;
+                        if item.matches_local_host() {
+                            positive_matched = true;
+                        }
+                    }
+                }
+                !positive_exists || positive_matched
+            }
+        }
+    }
 }
 
 /// One port matcher item in a rule header.
@@ -645,6 +672,20 @@ pub fn unquote(raw: &str) -> String {
     out
 }
 
+/// Legacy Snort/Suricata PCRE single-letter HTTP sticky-buffer flags (`/U`,
+/// `/H`, `/M`, `/C`, `/S`, `/Y`, `/V`, `/W`, `/I`, `/D`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PcreBufferOverride {
+    HttpUri,
+    HttpHeader,
+    HttpMethod,
+    HttpCookie,
+    HttpStatCode,
+    HttpStatMsg,
+    HttpUserAgent,
+    HttpHost,
+}
+
 /// Parse a Suricata `pcre:"/pattern/flags"` option and validate compilation
 /// with Rust's linear-time `regex::bytes::RegexBuilder`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -654,7 +695,9 @@ pub struct ParsedPcre {
     pub case_insensitive: bool,
     pub dot_matches_new_line: bool,
     pub multi_line: bool,
+    pub ignore_whitespace: bool,
     pub relative: bool,
+    pub buffer_override: Option<PcreBufferOverride>,
 }
 
 impl ParsedPcre {
@@ -696,15 +739,36 @@ impl ParsedPcre {
         let mut case_insensitive = false;
         let mut dot_matches_new_line = false;
         let mut multi_line = false;
+        let mut ignore_whitespace = false;
         let mut relative = false;
+        let mut buffer_override: Option<PcreBufferOverride> = None;
+        let mut set_override = |target: PcreBufferOverride| -> Result<(), String> {
+            if buffer_override.is_some() {
+                return Err("conflicting pcre buffer selector flags".to_string());
+            }
+            buffer_override = Some(target);
+            Ok(())
+        };
         for flag in flags.chars() {
             match flag {
                 'i' => case_insensitive = true,
                 's' => dot_matches_new_line = true,
                 'm' => multi_line = true,
+                'x' => ignore_whitespace = true,
                 'R' => relative = true,
-                'x' | 'A' | 'E' | 'G' | 'O' | 'U' | 'P' | 'H' | 'D' | 'M' | 'C' | 'K' | 'S'
-                | 'Y' | 'B' | 'I' | 'V' | 'W' | 'Q' => {}
+                // Override backtracking match limit — harmless under linear-time regex.
+                'O' => {}
+                // Legacy Snort/Suricata HTTP header/URI buffer selectors.
+                'U' | 'I' => set_override(PcreBufferOverride::HttpUri)?,
+                'H' | 'D' => set_override(PcreBufferOverride::HttpHeader)?,
+                'M' => set_override(PcreBufferOverride::HttpMethod)?,
+                'C' => set_override(PcreBufferOverride::HttpCookie)?,
+                'S' => set_override(PcreBufferOverride::HttpStatCode)?,
+                'Y' => set_override(PcreBufferOverride::HttpStatMsg)?,
+                'V' => set_override(PcreBufferOverride::HttpUserAgent)?,
+                'W' => set_override(PcreBufferOverride::HttpHost)?,
+                // Unsupported flags (e.g. `P` HTTP body, `B` rawbytes, `A`, `E`, `G`, `K`, `Q`)
+                // are rejected explicitly rather than silently ignored.
                 other => return Err(format!("unsupported pcre flag '{other}'")),
             }
         }
@@ -714,7 +778,9 @@ impl ParsedPcre {
             case_insensitive,
             dot_matches_new_line,
             multi_line,
+            ignore_whitespace,
             relative,
+            buffer_override,
         };
         // Validate linear-time regex compatibility at load time.
         parsed.compile().map_err(|e| e.to_string())?;
@@ -727,6 +793,7 @@ impl ParsedPcre {
             .case_insensitive(self.case_insensitive)
             .dot_matches_new_line(self.dot_matches_new_line)
             .multi_line(self.multi_line)
+            .ignore_whitespace(self.ignore_whitespace)
             .size_limit(2 * 1024 * 1024)
             .build()
     }

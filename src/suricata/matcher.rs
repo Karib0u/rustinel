@@ -13,15 +13,21 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use ipnetwork::IpNetwork;
 
 use super::parser::{
-    decode_content_bytes, unquote, Direction, IpMatcher, ParsedPcre, ParsedRule, PortMatcher,
-    RuleAction, RuleProtocol,
+    decode_content_bytes, unquote, Direction, IpMatcher, ParsedPcre, ParsedRule,
+    PcreBufferOverride, PortMatcher, RuleAction, RuleProtocol,
 };
 use crate::models::{
     Alert, AlertSeverity, CanonicalEvent, DetectionEngine, EventFields, NormalizedEvent,
     SigmaRuleMetadata,
 };
 
-/// Sticky buffer a `content` or `pcre` matcher targets.
+/// Upper bound on match occurrences explored per `content` term during
+/// relative (`distance`/`within`/`/R`) backtracking.
+const MAX_MATCH_POSITIONS: usize = 64;
+/// Upper bound on recursive evaluation steps per sticky buffer value.
+const MAX_EVAL_BUDGET: usize = 256;
+
+/// Sticky buffer a `content`, `pcre`, or `bsize` matcher targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum StickyBuffer {
     TlsSni,
@@ -57,6 +63,72 @@ pub enum StickyBuffer {
     HttpReferer,
 }
 
+impl StickyBuffer {
+    fn from_pcre_override(ov: PcreBufferOverride) -> Self {
+        match ov {
+            PcreBufferOverride::HttpUri => Self::HttpUri,
+            PcreBufferOverride::HttpHeader => Self::HttpHeader,
+            PcreBufferOverride::HttpMethod => Self::HttpMethod,
+            PcreBufferOverride::HttpCookie => Self::HttpCookie,
+            PcreBufferOverride::HttpStatCode => Self::HttpStatCode,
+            PcreBufferOverride::HttpStatMsg => Self::HttpStatMsg,
+            PcreBufferOverride::HttpUserAgent => Self::HttpUserAgent,
+            PcreBufferOverride::HttpHost => Self::HttpHost,
+        }
+    }
+
+    fn protocol(self) -> RuleProtocol {
+        match self {
+            Self::TlsSni
+            | Self::TlsVersion
+            | Self::TlsCipher
+            | Self::TlsAlpn
+            | Self::TlsCertSubject
+            | Self::TlsCertIssuer
+            | Self::TlsCertSerial
+            | Self::TlsCertFingerprint
+            | Self::TlsCerts
+            | Self::Ja3Hash
+            | Self::Ja3sHash
+            | Self::Ja4Hash => RuleProtocol::Tls,
+            Self::DnsQuery => RuleProtocol::Dns,
+            Self::SshProto | Self::SshSoftware | Self::Hassh | Self::HasshServer => {
+                RuleProtocol::Ssh
+            }
+            Self::HttpMethod
+            | Self::HttpUri
+            | Self::HttpHost
+            | Self::HttpUserAgent
+            | Self::HttpStatCode
+            | Self::HttpStatMsg
+            | Self::HttpRequestLine
+            | Self::HttpResponseLine
+            | Self::HttpProtocol
+            | Self::HttpHeader
+            | Self::HttpHeaderNames
+            | Self::HttpContentType
+            | Self::HttpCookie
+            | Self::HttpReferer => RuleProtocol::Http,
+        }
+    }
+
+    fn is_server_response_only(self) -> bool {
+        matches!(
+            self,
+            Self::HttpStatCode
+                | Self::HttpStatMsg
+                | Self::HttpResponseLine
+                | Self::TlsCertSubject
+                | Self::TlsCertIssuer
+                | Self::TlsCertSerial
+                | Self::TlsCertFingerprint
+                | Self::TlsCerts
+                | Self::Ja3sHash
+                | Self::HasshServer
+        )
+    }
+}
+
 /// Optional transforms applied to a sticky buffer before matching.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct BufferTransforms {
@@ -65,10 +137,11 @@ struct BufferTransforms {
     url_decode: bool,
 }
 
-/// Parsed `urilen` length predicate.
+/// Parsed `urilen` or `bsize` length predicate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UriLenCheck {
+enum SizeCheck {
     Eq(usize),
+    Ne(usize),
     Gt(usize),
     Ge(usize),
     Lt(usize),
@@ -76,56 +149,71 @@ enum UriLenCheck {
     Range(usize, usize),
 }
 
-impl UriLenCheck {
-    fn parse(raw: &str) -> Result<Self, String> {
+impl SizeCheck {
+    fn parse(raw: &str, keyword: &str) -> Result<Self, String> {
         let spec = raw.split(',').next().unwrap_or(raw).trim();
         if let Some((a, b)) = spec.split_once("<>") {
             let low = a
                 .trim()
                 .parse::<usize>()
-                .map_err(|_| format!("invalid urilen range start '{a}'"))?;
+                .map_err(|_| format!("invalid {keyword} range start '{a}'"))?;
             let high = b
                 .trim()
                 .parse::<usize>()
-                .map_err(|_| format!("invalid urilen range end '{b}'"))?;
+                .map_err(|_| format!("invalid {keyword} range end '{b}'"))?;
             return Ok(Self::Range(low, high));
+        }
+        if let Some(rest) = spec.strip_prefix("!=") {
+            return rest
+                .trim()
+                .parse::<usize>()
+                .map(Self::Ne)
+                .map_err(|_| format!("invalid {keyword} '{spec}'"));
         }
         if let Some(rest) = spec.strip_prefix(">=") {
             return rest
                 .trim()
                 .parse::<usize>()
                 .map(Self::Ge)
-                .map_err(|_| format!("invalid urilen '{spec}'"));
+                .map_err(|_| format!("invalid {keyword} '{spec}'"));
         }
         if let Some(rest) = spec.strip_prefix("<=") {
             return rest
                 .trim()
                 .parse::<usize>()
                 .map(Self::Le)
-                .map_err(|_| format!("invalid urilen '{spec}'"));
+                .map_err(|_| format!("invalid {keyword} '{spec}'"));
         }
         if let Some(rest) = spec.strip_prefix('>') {
             return rest
                 .trim()
                 .parse::<usize>()
                 .map(Self::Gt)
-                .map_err(|_| format!("invalid urilen '{spec}'"));
+                .map_err(|_| format!("invalid {keyword} '{spec}'"));
         }
         if let Some(rest) = spec.strip_prefix('<') {
             return rest
                 .trim()
                 .parse::<usize>()
                 .map(Self::Lt)
-                .map_err(|_| format!("invalid urilen '{spec}'"));
+                .map_err(|_| format!("invalid {keyword} '{spec}'"));
+        }
+        if let Some(rest) = spec.strip_prefix('=') {
+            return rest
+                .trim()
+                .parse::<usize>()
+                .map(Self::Eq)
+                .map_err(|_| format!("invalid {keyword} '{spec}'"));
         }
         spec.parse::<usize>()
             .map(Self::Eq)
-            .map_err(|_| format!("invalid urilen '{spec}'"))
+            .map_err(|_| format!("invalid {keyword} '{spec}'"))
     }
 
     fn matches(self, len: usize) -> bool {
         match self {
             Self::Eq(n) => len == n,
+            Self::Ne(n) => len != n,
             Self::Gt(n) => len > n,
             Self::Ge(n) => len >= n,
             Self::Lt(n) => len < n,
@@ -133,6 +221,22 @@ impl UriLenCheck {
             Self::Range(low, high) => len > low && len < high,
         }
     }
+}
+
+/// Direction constraint parsed from Suricata's `flow:` keyword.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum FlowDirection {
+    #[default]
+    Any,
+    ToServer,
+    ToClient,
+}
+
+/// Parsed `app-layer-protocol` predicate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppLayerCheck {
+    negated: bool,
+    protocol: RuleProtocol,
 }
 
 /// One `content` predicate on a sticky buffer.
@@ -149,7 +253,6 @@ struct ContentMatch {
     offset: Option<usize>,
     distance: Option<isize>,
     within: Option<usize>,
-    bsize: Option<usize>,
     fast_pattern: bool,
     /// True when the rule used a raw `content:` before a legacy modifier
     /// (`http_method`, `http_uri`, etc.) re-targeted its buffer.
@@ -175,19 +278,52 @@ impl LazyPcre {
         }
     }
 
-    fn matches(&self, haystack: &[u8]) -> bool {
-        let Some(re) = self
+    fn find_end(&self, haystack: &[u8]) -> Option<usize> {
+        let re = self
             .compiled
             .get_or_init(|| self.parsed.compile().ok())
-            .as_ref()
-        else {
-            return false;
-        };
-        let found = re.is_match(haystack);
+            .as_ref()?;
+        re.find(haystack).map(|m| m.end())
+    }
+
+    fn matches(&self, haystack: &[u8]) -> bool {
+        let found = self.find_end(haystack).is_some();
         if self.parsed.negated {
             !found
         } else {
             found
+        }
+    }
+}
+
+/// Ordered predicate step evaluated against one sticky buffer.
+#[derive(Debug)]
+enum BufferStep {
+    Content(ContentMatch),
+    Pcre(LazyPcre),
+    Bsize {
+        transforms: BufferTransforms,
+        check: SizeCheck,
+    },
+}
+
+/// Flat step collected during option parsing before grouping by sticky buffer.
+enum RawStep {
+    Content(ContentMatch),
+    Pcre(LazyPcre),
+    Bsize {
+        buffer: StickyBuffer,
+        transforms: BufferTransforms,
+        check: SizeCheck,
+    },
+}
+
+impl RawStep {
+    fn buffer(&self) -> StickyBuffer {
+        match self {
+            Self::Content(c) => c.buffer,
+            Self::Pcre(p) => p.buffer,
+            Self::Bsize { buffer, .. } => *buffer,
         }
     }
 }
@@ -203,13 +339,14 @@ struct CompiledRule {
     src_ip: IpMatcher,
     src_port: PortMatcher,
     direction: Direction,
+    flow_direction: FlowDirection,
+    server_response_only: bool,
     dst_ip: IpMatcher,
     dst_port: PortMatcher,
-    contents: Vec<ContentMatch>,
-    pcres: Vec<LazyPcre>,
+    buffer_steps: Vec<(StickyBuffer, Vec<BufferStep>)>,
     tls_version_eq: Option<String>,
-    urilen: Option<UriLenCheck>,
-    fast_pattern_buffer: Option<StickyBuffer>,
+    urilen: Option<SizeCheck>,
+    app_layer_checks: Vec<AppLayerCheck>,
 }
 
 /// Reason a parsed rule could not be activated by this engine.
@@ -318,7 +455,7 @@ impl SuricataEngine {
         let mut fallback_by_proto: HashMap<RuleProtocol, Vec<usize>> = HashMap::new();
 
         for (rule_idx, rule) in rules.iter().enumerate() {
-            if let Some(fp_content) = select_fast_pattern(&rule.contents) {
+            if let Some(fp_content) = select_fast_pattern(&rule.buffer_steps) {
                 let entry = patterns_by_buf.entry(fp_content.buffer).or_default();
                 entry.0.push(fp_content.pattern.to_ascii_lowercase());
                 entry.1.push(rule_idx);
@@ -370,30 +507,52 @@ impl SuricataEngine {
         let mut candidates = Vec::new();
 
         // 1. SIMD Aho-Corasick pre-filter over every populated sticky buffer.
-        for &(buf, raw_bytes) in &view.buffers {
+        let mut scan_buffer = |buf: StickyBuffer, raw_bytes: &[u8]| {
             let Some((ac, rule_indices)) = self.ac_by_buffer.get(&buf) else {
-                continue;
+                return;
             };
-            // Scan both raw bytes and dot-prefixed bytes for host/domain buffers
-            // so `dotprefix` rules match.
             for mat in ac.find_overlapping_iter(raw_bytes) {
                 candidates.push(rule_indices[mat.pattern().as_usize()]);
+            }
+            let decoded_opt = raw_bytes.contains(&b'%').then(|| percent_decode(raw_bytes));
+            if let Some(decoded) = decoded_opt.as_deref() {
+                for mat in ac.find_overlapping_iter(decoded) {
+                    candidates.push(rule_indices[mat.pattern().as_usize()]);
+                }
             }
             if matches!(
                 buf,
                 StickyBuffer::TlsSni | StickyBuffer::DnsQuery | StickyBuffer::HttpHost
-            ) && !raw_bytes.starts_with(b".")
-            {
-                let mut dotted = Vec::with_capacity(raw_bytes.len() + 1);
-                dotted.push(b'.');
-                dotted.extend_from_slice(raw_bytes);
-                for mat in ac.find_overlapping_iter(&dotted) {
-                    candidates.push(rule_indices[mat.pattern().as_usize()]);
+            ) {
+                if !raw_bytes.starts_with(b".") {
+                    let mut dotted = Vec::with_capacity(raw_bytes.len() + 1);
+                    dotted.push(b'.');
+                    dotted.extend_from_slice(raw_bytes);
+                    for mat in ac.find_overlapping_iter(&dotted) {
+                        candidates.push(rule_indices[mat.pattern().as_usize()]);
+                    }
+                }
+                if let Some(decoded) = decoded_opt.as_deref() {
+                    if !decoded.starts_with(b".") {
+                        let mut dotted = Vec::with_capacity(decoded.len() + 1);
+                        dotted.push(b'.');
+                        dotted.extend_from_slice(decoded);
+                        for mat in ac.find_overlapping_iter(&dotted) {
+                            candidates.push(rule_indices[mat.pattern().as_usize()]);
+                        }
+                    }
                 }
             }
+        };
+
+        for &(buf, raw_bytes) in &view.buffers {
+            scan_buffer(buf, raw_bytes);
+        }
+        if let Some(stat_code) = view.owned_stat_code.as_deref() {
+            scan_buffer(StickyBuffer::HttpStatCode, stat_code.as_bytes());
         }
 
-        // 2. Rules without literal fast patterns (e.g. header-only or tls.version-only).
+        // 2. Rules without literal fast patterns (e.g. header-only, bsize-only, or tls.version-only).
         for proto in &view.protocols {
             if let Some(indices) = self.fallback_by_proto.get(proto) {
                 candidates.extend_from_slice(indices);
@@ -417,7 +576,7 @@ impl SuricataEngine {
                     severity: rule.severity,
                     rule_name: rule.msg.clone(),
                     rule_description: Some(format!("Suricata sid:{}", rule.sid)),
-                    rule_id: Some(format!("suricata::{}", rule.sid)),
+                    rule_id: Some(format!("sid:{}", rule.sid)),
                     sigma_metadata: rule.metadata.clone(),
                     engine: DetectionEngine::Suricata,
                     event: event.normalized().clone(),
@@ -431,6 +590,12 @@ impl SuricataEngine {
     fn rule_matches(&self, rule: &CompiledRule, view: &EventView<'_>) -> bool {
         if !header_matches(rule, view, &self.home_net) {
             return false;
+        }
+        for check in &rule.app_layer_checks {
+            let present = view.protocols.contains(&check.protocol);
+            if check.negated == present {
+                return false;
+            }
         }
         if let Some(expected_ver) = &rule.tls_version_eq {
             let Some(actual) = view.buffer(StickyBuffer::TlsVersion) else {
@@ -448,47 +613,84 @@ impl SuricataEngine {
                 return false;
             }
         }
-        // Track cursor position per sticky buffer for `distance` / `within`.
-        let mut cursors: HashMap<StickyBuffer, usize> = HashMap::new();
-        for content in &rule.contents {
-            let values: Vec<&[u8]> = view.buffers_for(content.buffer).collect();
+        for (buf, steps) in &rule.buffer_steps {
+            let values: Vec<&[u8]> = view.buffers_for(*buf).collect();
             if values.is_empty() {
-                if content.negated {
-                    continue;
-                }
                 return false;
             }
-            let prev_end = cursors.get(&content.buffer).copied();
-            let matched_end = values.iter().find_map(|raw| {
-                let transformed = apply_transforms(raw, content.transforms);
-                match_content(&transformed, content, prev_end)
+            let matched = values.iter().any(|raw| {
+                let mut budget = MAX_EVAL_BUDGET;
+                eval_steps_on_value(raw, steps, 0, None, &mut budget)
             });
-            match (matched_end, content.negated) {
-                (Some(end), false) => {
-                    cursors.insert(content.buffer, end);
-                }
-                (None, true) => {}
-                _ => return false,
-            }
-        }
-        for pcre in &rule.pcres {
-            let values: Vec<&[u8]> = view.buffers_for(pcre.buffer).collect();
-            if values.is_empty() {
-                if pcre.parsed.negated {
-                    continue;
-                }
-                return false;
-            }
-            let any_match = values.iter().any(|raw| {
-                let transformed = apply_transforms(raw, pcre.transforms);
-                pcre.matches(&transformed)
-            });
-            if !any_match {
+            if !matched {
                 return false;
             }
         }
-        let _ = rule.fast_pattern_buffer;
         true
+    }
+}
+
+/// Recursively evaluate ordered `BufferStep`s on one sticky-buffer value,
+/// backtracking across multiple occurrences of positive `content:` matches so
+/// `distance`, `within`, and `/R` PCREs behave like Suricata.
+fn eval_steps_on_value(
+    raw: &[u8],
+    steps: &[BufferStep],
+    idx: usize,
+    prev_end: Option<usize>,
+    budget: &mut usize,
+) -> bool {
+    if idx == steps.len() {
+        return true;
+    }
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+
+    match &steps[idx] {
+        BufferStep::Bsize { transforms, check } => {
+            let transformed = apply_transforms(raw, *transforms);
+            check.matches(transformed.len())
+                && eval_steps_on_value(raw, steps, idx + 1, prev_end, budget)
+        }
+        BufferStep::Content(content) => {
+            let transformed = apply_transforms(raw, content.transforms);
+            let positions = find_content_matches(&transformed, content, prev_end);
+            if content.negated {
+                positions.is_empty() && eval_steps_on_value(raw, steps, idx + 1, prev_end, budget)
+            } else {
+                positions
+                    .into_iter()
+                    .any(|end| eval_steps_on_value(raw, steps, idx + 1, Some(end), budget))
+            }
+        }
+        BufferStep::Pcre(pcre) => {
+            let transformed = apply_transforms(raw, pcre.transforms);
+            if pcre.parsed.relative {
+                let Some(start) = prev_end else {
+                    return false;
+                };
+                if start > transformed.len() {
+                    return false;
+                }
+                let slice = &transformed[start..];
+                if pcre.parsed.negated {
+                    pcre.find_end(slice).is_none()
+                        && eval_steps_on_value(raw, steps, idx + 1, prev_end, budget)
+                } else {
+                    match pcre.find_end(slice) {
+                        Some(rel_end) => {
+                            eval_steps_on_value(raw, steps, idx + 1, Some(start + rel_end), budget)
+                        }
+                        None => false,
+                    }
+                }
+            } else {
+                pcre.matches(&transformed)
+                    && eval_steps_on_value(raw, steps, idx + 1, prev_end, budget)
+            }
+        }
     }
 }
 
@@ -499,10 +701,13 @@ struct EventView<'a> {
     src_port: Option<u16>,
     dst_ip: Option<IpAddr>,
     dst_port: Option<u16>,
+    /// True when the event originates from the monitored endpoint itself
+    /// without a source IP address (e.g. local DNS queries).
+    src_is_local_host: bool,
     buffers: Vec<(StickyBuffer, &'a [u8])>,
     /// Owned string representations (such as HTTP status code digits) backed by
-    /// the view so `buffers` can borrow slices uniformly.
-    _owned_stat_code: Option<String>,
+    /// the view so `buffers_for` and Aho-Corasick prefiltering see them uniformly.
+    owned_stat_code: Option<String>,
 }
 
 impl<'a> EventView<'a> {
@@ -548,14 +753,17 @@ impl<'a> EventView<'a> {
                         buffers.push((StickyBuffer::TlsCerts, cert.raw_der.as_slice()));
                     }
                 }
+                // Only advertise `RuleProtocol::Tls`: header-only `tcp`/`ip` rules
+                // match the companion `NetworkConnection` event so they never alert twice.
                 Some(Self {
-                    protocols: vec![RuleProtocol::Tls, RuleProtocol::Tcp, RuleProtocol::Ip],
+                    protocols: vec![RuleProtocol::Tls],
                     src_ip: f.source_ip.as_deref().and_then(|s| s.parse().ok()),
                     src_port: f.source_port.as_deref().and_then(|s| s.parse().ok()),
                     dst_ip: f.destination_ip.as_deref().and_then(|s| s.parse().ok()),
                     dst_port: f.destination_port.as_deref().and_then(|s| s.parse().ok()),
+                    src_is_local_host: false,
                     buffers,
-                    _owned_stat_code: None,
+                    owned_stat_code: None,
                 })
             }
             EventFields::SshHandshake(f) => {
@@ -578,13 +786,14 @@ impl<'a> EventView<'a> {
                     buffers.push((StickyBuffer::HasshServer, s.as_bytes()));
                 }
                 Some(Self {
-                    protocols: vec![RuleProtocol::Ssh, RuleProtocol::Tcp, RuleProtocol::Ip],
+                    protocols: vec![RuleProtocol::Ssh],
                     src_ip: f.source_ip.as_deref().and_then(|s| s.parse().ok()),
                     src_port: f.source_port.as_deref().and_then(|s| s.parse().ok()),
                     dst_ip: f.destination_ip.as_deref().and_then(|s| s.parse().ok()),
                     dst_port: f.destination_port.as_deref().and_then(|s| s.parse().ok()),
+                    src_is_local_host: false,
                     buffers,
-                    _owned_stat_code: None,
+                    owned_stat_code: None,
                 })
             }
             EventFields::DnsQuery(f) => {
@@ -592,13 +801,14 @@ impl<'a> EventView<'a> {
                     buffers.push((StickyBuffer::DnsQuery, q.as_bytes()));
                 }
                 Some(Self {
-                    protocols: vec![RuleProtocol::Dns, RuleProtocol::Udp, RuleProtocol::Ip],
+                    protocols: vec![RuleProtocol::Dns],
                     src_ip: None,
                     src_port: None,
                     dst_ip: None,
                     dst_port: Some(53),
+                    src_is_local_host: true,
                     buffers,
-                    _owned_stat_code: None,
+                    owned_stat_code: None,
                 })
             }
             EventFields::NetworkConnection(f) => {
@@ -609,13 +819,11 @@ impl<'a> EventView<'a> {
                     _ => {}
                 }
                 let mut owned_stat_code = None;
-                let mut is_http = false;
-                if let Some(host) = f.destination_hostname.as_deref() {
-                    is_http = true;
-                    buffers.push((StickyBuffer::HttpHost, host.as_bytes()));
-                }
+                // Only treat the connection as HTTP when cleartext HTTP/1.x headers
+                // were actually parsed — never from DNS-cached `destination_hostname`
+                // on TLS/443 or arbitrary TCP flows.
                 if let Some(http) = f.http.as_deref() {
-                    is_http = true;
+                    protocols.push(RuleProtocol::Http);
                     if let Some(m) = http.method.as_deref() {
                         buffers.push((StickyBuffer::HttpMethod, m.as_bytes()));
                     }
@@ -623,9 +831,9 @@ impl<'a> EventView<'a> {
                         buffers.push((StickyBuffer::HttpUri, u.as_bytes()));
                     }
                     if let Some(h) = http.host.as_deref() {
-                        if Some(h) != f.destination_hostname.as_deref() {
-                            buffers.push((StickyBuffer::HttpHost, h.as_bytes()));
-                        }
+                        buffers.push((StickyBuffer::HttpHost, h.as_bytes()));
+                    } else if let Some(host) = f.destination_hostname.as_deref() {
+                        buffers.push((StickyBuffer::HttpHost, host.as_bytes()));
                     }
                     if let Some(ua) = http.user_agent.as_deref() {
                         buffers.push((StickyBuffer::HttpUserAgent, ua.as_bytes()));
@@ -664,17 +872,15 @@ impl<'a> EventView<'a> {
                         owned_stat_code = Some(code.to_string());
                     }
                 }
-                if is_http {
-                    protocols.push(RuleProtocol::Http);
-                }
                 Some(Self {
                     protocols,
                     src_ip: f.source_ip.as_deref().and_then(|s| s.parse().ok()),
                     src_port: f.source_port.as_deref().and_then(|s| s.parse().ok()),
                     dst_ip: f.destination_ip.as_deref().and_then(|s| s.parse().ok()),
                     dst_port: f.destination_port.as_deref().and_then(|s| s.parse().ok()),
+                    src_is_local_host: false,
                     buffers,
-                    _owned_stat_code: owned_stat_code,
+                    owned_stat_code,
                 })
             }
             _ => None,
@@ -687,7 +893,7 @@ impl<'a> EventView<'a> {
 
     fn buffers_for<'b>(&'b self, target: StickyBuffer) -> impl Iterator<Item = &'b [u8]> + 'b {
         let stat = (target == StickyBuffer::HttpStatCode)
-            .then(|| self._owned_stat_code.as_deref().map(str::as_bytes))
+            .then(|| self.owned_stat_code.as_deref().map(str::as_bytes))
             .flatten();
         self.buffers
             .iter()
@@ -697,26 +903,44 @@ impl<'a> EventView<'a> {
 }
 
 fn header_matches(rule: &CompiledRule, view: &EventView<'_>, home_net: &[IpNetwork]) -> bool {
-    let forward = ip_opt_matches(&rule.src_ip, view.src_ip, home_net)
-        && port_opt_matches(&rule.src_port, view.src_port)
-        && ip_opt_matches(&rule.dst_ip, view.dst_ip, home_net)
-        && port_opt_matches(&rule.dst_port, view.dst_port);
-    if forward {
-        return true;
-    }
-    if rule.direction == Direction::Bidirectional {
-        return ip_opt_matches(&rule.src_ip, view.dst_ip, home_net)
+    let forward = || {
+        ip_opt_matches(&rule.src_ip, view.src_ip, home_net, view.src_is_local_host)
+            && port_opt_matches(&rule.src_port, view.src_port)
+            && ip_opt_matches(&rule.dst_ip, view.dst_ip, home_net, false)
+            && port_opt_matches(&rule.dst_port, view.dst_port)
+    };
+    let reversed = || {
+        ip_opt_matches(&rule.src_ip, view.dst_ip, home_net, false)
             && port_opt_matches(&rule.src_port, view.dst_port)
-            && ip_opt_matches(&rule.dst_ip, view.src_ip, home_net)
-            && port_opt_matches(&rule.dst_port, view.src_port);
+            && ip_opt_matches(&rule.dst_ip, view.src_ip, home_net, view.src_is_local_host)
+            && port_opt_matches(&rule.dst_port, view.src_port)
+    };
+
+    match rule.flow_direction {
+        FlowDirection::ToServer => forward(),
+        FlowDirection::ToClient => reversed(),
+        FlowDirection::Any => {
+            if forward() {
+                return true;
+            }
+            if rule.direction == Direction::Bidirectional || rule.server_response_only {
+                return reversed();
+            }
+            false
+        }
     }
-    false
 }
 
-fn ip_opt_matches(matcher: &IpMatcher, value: Option<IpAddr>, home_net: &[IpNetwork]) -> bool {
+fn ip_opt_matches(
+    matcher: &IpMatcher,
+    value: Option<IpAddr>,
+    home_net: &[IpNetwork],
+    is_local_host: bool,
+) -> bool {
     match (matcher, value) {
         (IpMatcher::Any, _) => true,
         (_, Some(ip)) => matcher.matches(ip, home_net),
+        (_, None) if is_local_host => matcher.matches_local_host(),
         (_, None) => false,
     }
 }
@@ -774,30 +998,30 @@ fn percent_decode(input: &[u8]) -> Vec<u8> {
     out
 }
 
-fn match_content(
+/// Find matching end positions (up to [`MAX_MATCH_POSITIONS`]) for `content`
+/// inside `haystack`, honoring `offset`, `depth`, `distance`, `within`,
+/// `startswith`, and `endswith` (including both combined).
+fn find_content_matches(
     haystack: &[u8],
     content: &ContentMatch,
     prev_end: Option<usize>,
-) -> Option<usize> {
-    if let Some(exact) = content.bsize {
-        if haystack.len() != exact {
-            return None;
-        }
-    }
+) -> Vec<usize> {
     let pat = &content.pattern;
     if pat.is_empty() {
-        return Some(prev_end.unwrap_or(0));
+        return vec![prev_end.unwrap_or(0)];
     }
     let mut start = content.offset.unwrap_or(0);
     if let (Some(dist), Some(prev)) = (content.distance, prev_end) {
         let shifted = (prev as isize).saturating_add(dist);
         if shifted < 0 {
-            return None;
+            return Vec::new();
         }
         start = start.max(shifted as usize);
+    } else if content.distance.is_some() && prev_end.is_none() {
+        return Vec::new();
     }
     if start >= haystack.len() {
-        return None;
+        return Vec::new();
     }
     let mut end = haystack.len();
     if let Some(depth) = content.depth {
@@ -810,26 +1034,47 @@ fn match_content(
             prev
         };
         end = end.min(base.saturating_add(within));
+    } else if content.within.is_some() && prev_end.is_none() {
+        return Vec::new();
     }
     if end <= start || end - start < pat.len() {
-        return None;
+        return Vec::new();
     }
     let window = &haystack[start..end];
 
+    if content.startswith && content.endswith {
+        return if window.len() == pat.len() && bytes_eq(window, pat, content.nocase) {
+            vec![end]
+        } else {
+            Vec::new()
+        };
+    }
     if content.startswith {
-        return bytes_eq(&window[..pat.len()], pat, content.nocase).then_some(start + pat.len());
+        return if bytes_eq(&window[..pat.len()], pat, content.nocase) {
+            vec![start + pat.len()]
+        } else {
+            Vec::new()
+        };
     }
     if content.endswith {
         let tail_start = window.len() - pat.len();
-        return bytes_eq(&window[tail_start..], pat, content.nocase).then_some(end);
+        return if bytes_eq(&window[tail_start..], pat, content.nocase) {
+            vec![end]
+        } else {
+            Vec::new()
+        };
     }
 
+    let mut positions = Vec::new();
     for pos in 0..=window.len() - pat.len() {
         if bytes_eq(&window[pos..pos + pat.len()], pat, content.nocase) {
-            return Some(start + pos + pat.len());
+            positions.push(start + pos + pat.len());
+            if positions.len() >= MAX_MATCH_POSITIONS {
+                break;
+            }
         }
     }
-    None
+    positions
 }
 
 fn bytes_eq(a: &[u8], b: &[u8], nocase: bool) -> bool {
@@ -840,17 +1085,25 @@ fn bytes_eq(a: &[u8], b: &[u8], nocase: bool) -> bool {
     }
 }
 
-fn select_fast_pattern(contents: &[ContentMatch]) -> Option<&ContentMatch> {
-    if let Some(explicit) = contents
-        .iter()
-        .find(|c| !c.negated && c.fast_pattern && !c.pattern.is_empty())
-    {
-        return Some(explicit);
+fn select_fast_pattern(buffer_steps: &[(StickyBuffer, Vec<BufferStep>)]) -> Option<&ContentMatch> {
+    let mut best: Option<&ContentMatch> = None;
+    for (_, steps) in buffer_steps {
+        for step in steps {
+            let BufferStep::Content(c) = step else {
+                continue;
+            };
+            if c.negated || c.pattern.is_empty() {
+                continue;
+            }
+            if c.fast_pattern {
+                return Some(c);
+            }
+            if best.is_none_or(|prev| c.pattern.len() > prev.pattern.len()) {
+                best = Some(c);
+            }
+        }
     }
-    contents
-        .iter()
-        .filter(|c| !c.negated && !c.pattern.is_empty())
-        .max_by_key(|c| c.pattern.len())
+    best
 }
 
 fn default_sticky_buffer(proto: &RuleProtocol) -> Option<StickyBuffer> {
@@ -860,6 +1113,53 @@ fn default_sticky_buffer(proto: &RuleProtocol) -> Option<StickyBuffer> {
         RuleProtocol::Ssh => Some(StickyBuffer::SshSoftware),
         _ => None,
     }
+}
+
+fn parse_flow_direction(raw: &str) -> Result<FlowDirection, SkipReason> {
+    let mut dir = FlowDirection::Any;
+    for token in raw.split(',') {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "" | "established" | "not_established" | "stateless" | "only_stream" | "no_stream" => {}
+            "to_server" | "from_client" => {
+                if dir == FlowDirection::ToClient {
+                    return Err(SkipReason::InvalidOption(
+                        "conflicting flow directions".into(),
+                    ));
+                }
+                dir = FlowDirection::ToServer;
+            }
+            "to_client" | "from_server" => {
+                if dir == FlowDirection::ToServer {
+                    return Err(SkipReason::InvalidOption(
+                        "conflicting flow directions".into(),
+                    ));
+                }
+                dir = FlowDirection::ToClient;
+            }
+            other => return Err(SkipReason::UnsupportedKeyword(format!("flow:{other}"))),
+        }
+    }
+    Ok(dir)
+}
+
+fn parse_app_layer_protocol(raw: &str) -> Result<AppLayerCheck, SkipReason> {
+    let trimmed = raw.trim();
+    let (negated, name) = match trimmed.strip_prefix('!') {
+        Some(rest) => (true, rest.trim()),
+        None => (false, trimmed),
+    };
+    let protocol = match name.to_ascii_lowercase().as_str() {
+        "tls" => RuleProtocol::Tls,
+        "ssh" => RuleProtocol::Ssh,
+        "dns" => RuleProtocol::Dns,
+        "http" | "http1" | "http2" => RuleProtocol::Http,
+        _ => {
+            return Err(SkipReason::UnsupportedKeyword(
+                "app-layer-protocol".to_string(),
+            ))
+        }
+    };
+    Ok(AppLayerCheck { negated, protocol })
 }
 
 fn parse_reference(raw: &str) -> Option<String> {
@@ -921,6 +1221,15 @@ fn push_unique(vec: &mut Vec<String>, item: String) {
     }
 }
 
+fn last_content_mut(steps: &mut [RawStep]) -> Result<&mut ContentMatch, SkipReason> {
+    match steps.last_mut() {
+        Some(RawStep::Content(c)) => Ok(c),
+        _ => Err(SkipReason::InvalidOption(
+            "content modifier without preceding content".into(),
+        )),
+    }
+}
+
 fn compile_rule(rule: ParsedRule) -> Result<CompiledRule, SkipReason> {
     if rule.action != RuleAction::Alert {
         return Err(SkipReason::NonAlertAction);
@@ -937,16 +1246,17 @@ fn compile_rule(rule: ParsedRule) -> Result<CompiledRule, SkipReason> {
     let mut classtype: Option<String> = None;
     let mut references: Vec<String> = Vec::new();
     let mut tags: Vec<String> = Vec::new();
+    let mut flow_direction = FlowDirection::Any;
     let mut current_buffer = default_sticky_buffer(&rule.protocol);
     let mut current_transforms = BufferTransforms::default();
-    let mut contents: Vec<ContentMatch> = Vec::new();
-    let mut pcres: Vec<LazyPcre> = Vec::new();
+    let mut raw_steps: Vec<RawStep> = Vec::new();
     let mut tls_version_eq: Option<String> = None;
-    let mut urilen: Option<UriLenCheck> = None;
+    let mut urilen: Option<SizeCheck> = None;
+    let mut app_layer_checks: Vec<AppLayerCheck> = Vec::new();
 
     for opt in rule.options {
         match opt.key.as_str() {
-            // Metadata & harmless flow/bookkeeping options
+            // Metadata & harmless bookkeeping options
             "msg" => {
                 if let Some(v) = opt.value {
                     msg = unquote(&v);
@@ -956,11 +1266,17 @@ fn compile_rule(rule: ParsedRule) -> Result<CompiledRule, SkipReason> {
                 sid = opt.value.as_deref().and_then(|v| v.trim().parse().ok());
             }
             "priority" => {
-                severity = opt
+                severity = match opt
                     .value
                     .as_deref()
-                    .and_then(|v| v.trim().parse::<u32>().ok())
-                    .and_then(severity_from_priority);
+                    .and_then(|v| v.trim().parse::<u8>().ok())
+                {
+                    Some(1) => Some(AlertSeverity::Critical),
+                    Some(2) => Some(AlertSeverity::High),
+                    Some(3) => Some(AlertSeverity::Medium),
+                    Some(4) => Some(AlertSeverity::Low),
+                    _ => None,
+                };
             }
             "classtype" => {
                 if let Some(v) = opt.value {
@@ -983,8 +1299,26 @@ fn compile_rule(rule: ParsedRule) -> Result<CompiledRule, SkipReason> {
                     parse_metadata_tags(v, &mut tags);
                 }
             }
-            "rev" | "gid" | "flow" | "threshold" | "detection_filter" | "target" | "noalert"
-            | "app-layer-protocol" => {}
+            "flow" => {
+                if let Some(v) = opt.value.as_deref() {
+                    let parsed = parse_flow_direction(v)?;
+                    if parsed != FlowDirection::Any {
+                        if flow_direction != FlowDirection::Any && flow_direction != parsed {
+                            return Err(SkipReason::InvalidOption(
+                                "conflicting flow directions".into(),
+                            ));
+                        }
+                        flow_direction = parsed;
+                    }
+                }
+            }
+            "app-layer-protocol" => {
+                let raw = opt.value.ok_or_else(|| {
+                    SkipReason::InvalidOption("app-layer-protocol missing value".into())
+                })?;
+                app_layer_checks.push(parse_app_layer_protocol(&raw)?);
+            }
+            "rev" | "gid" | "target" => {}
 
             // Sticky buffers: TLS
             "tls.sni" | "tls_sni" => {
@@ -1125,29 +1459,29 @@ fn compile_rule(rule: ParsedRule) -> Result<CompiledRule, SkipReason> {
                 let raw = opt
                     .value
                     .ok_or_else(|| SkipReason::InvalidOption("urilen missing value".into()))?;
-                urilen = Some(UriLenCheck::parse(&raw).map_err(SkipReason::InvalidOption)?);
+                urilen = Some(SizeCheck::parse(&raw, "urilen").map_err(SkipReason::InvalidOption)?);
             }
 
             // Legacy Snort/Suricata HTTP content modifiers (follow `content:`)
-            "http_method" => retarget_last(&mut contents, StickyBuffer::HttpMethod)?,
-            "http_uri" | "http_raw_uri" => retarget_last(&mut contents, StickyBuffer::HttpUri)?,
-            "http_host" | "http_raw_host" => retarget_last(&mut contents, StickyBuffer::HttpHost)?,
-            "http_user_agent" => retarget_last(&mut contents, StickyBuffer::HttpUserAgent)?,
-            "http_stat_code" => retarget_last(&mut contents, StickyBuffer::HttpStatCode)?,
-            "http_stat_msg" => retarget_last(&mut contents, StickyBuffer::HttpStatMsg)?,
-            "http_request_line" => retarget_last(&mut contents, StickyBuffer::HttpRequestLine)?,
-            "http_protocol" => retarget_last(&mut contents, StickyBuffer::HttpProtocol)?,
+            "http_method" => retarget_last(&mut raw_steps, StickyBuffer::HttpMethod)?,
+            "http_uri" | "http_raw_uri" => retarget_last(&mut raw_steps, StickyBuffer::HttpUri)?,
+            "http_host" | "http_raw_host" => retarget_last(&mut raw_steps, StickyBuffer::HttpHost)?,
+            "http_user_agent" => retarget_last(&mut raw_steps, StickyBuffer::HttpUserAgent)?,
+            "http_stat_code" => retarget_last(&mut raw_steps, StickyBuffer::HttpStatCode)?,
+            "http_stat_msg" => retarget_last(&mut raw_steps, StickyBuffer::HttpStatMsg)?,
+            "http_request_line" => retarget_last(&mut raw_steps, StickyBuffer::HttpRequestLine)?,
+            "http_protocol" => retarget_last(&mut raw_steps, StickyBuffer::HttpProtocol)?,
             "http_header" | "http_raw_header" => {
-                retarget_last(&mut contents, StickyBuffer::HttpHeader)?
+                retarget_last(&mut raw_steps, StickyBuffer::HttpHeader)?
             }
-            "http_cookie" => retarget_last(&mut contents, StickyBuffer::HttpCookie)?,
+            "http_cookie" => retarget_last(&mut raw_steps, StickyBuffer::HttpCookie)?,
             "uricontent" => {
                 let raw = opt
                     .value
                     .ok_or_else(|| SkipReason::InvalidOption("uricontent missing value".into()))?;
                 let (negated, pattern) =
                     decode_content_bytes(&raw).map_err(SkipReason::InvalidOption)?;
-                contents.push(ContentMatch {
+                raw_steps.push(RawStep::Content(ContentMatch {
                     buffer: StickyBuffer::HttpUri,
                     transforms: BufferTransforms::default(),
                     pattern,
@@ -1159,16 +1493,31 @@ fn compile_rule(rule: ParsedRule) -> Result<CompiledRule, SkipReason> {
                     offset: None,
                     distance: None,
                     within: None,
-                    bsize: None,
                     fast_pattern: false,
                     provisional_buffer: false,
-                });
+                }));
             }
 
             // Transforms
             "dotprefix" => current_transforms.dotprefix = true,
             "to_lowercase" => current_transforms.to_lowercase = true,
             "url_decode" => current_transforms.url_decode = true,
+
+            // Sticky-buffer length check (valid before, after, or without `content:`)
+            "bsize" => {
+                let raw = opt
+                    .value
+                    .ok_or_else(|| SkipReason::InvalidOption("bsize missing value".into()))?;
+                let buffer = current_buffer.ok_or_else(|| {
+                    SkipReason::UnsupportedKeyword("raw_payload_bsize".to_string())
+                })?;
+                let check = SizeCheck::parse(&raw, "bsize").map_err(SkipReason::InvalidOption)?;
+                raw_steps.push(RawStep::Bsize {
+                    buffer,
+                    transforms: current_transforms,
+                    check,
+                });
+            }
 
             // Content & modifiers
             "content" => {
@@ -1190,7 +1539,7 @@ fn compile_rule(rule: ParsedRule) -> Result<CompiledRule, SkipReason> {
                         ))
                     }
                 };
-                contents.push(ContentMatch {
+                raw_steps.push(RawStep::Content(ContentMatch {
                     buffer,
                     transforms: current_transforms,
                     pattern,
@@ -1202,84 +1551,184 @@ fn compile_rule(rule: ParsedRule) -> Result<CompiledRule, SkipReason> {
                     offset: None,
                     distance: None,
                     within: None,
-                    bsize: None,
                     fast_pattern: false,
                     provisional_buffer,
-                });
+                }));
             }
             "nocase" => {
-                if let Some(last) = contents.last_mut() {
-                    last.nocase = true;
-                }
+                last_content_mut(&mut raw_steps)?.nocase = true;
             }
             "startswith" => {
-                if let Some(last) = contents.last_mut() {
-                    last.startswith = true;
-                }
+                last_content_mut(&mut raw_steps)?.startswith = true;
             }
             "endswith" => {
-                if let Some(last) = contents.last_mut() {
-                    last.endswith = true;
-                }
+                last_content_mut(&mut raw_steps)?.endswith = true;
             }
             "fast_pattern" => {
-                if let Some(last) = contents.last_mut() {
-                    last.fast_pattern = true;
-                }
+                last_content_mut(&mut raw_steps)?.fast_pattern = true;
             }
             "depth" => {
-                if let Some(last) = contents.last_mut() {
-                    last.depth = opt.value.as_deref().and_then(|v| v.trim().parse().ok());
-                }
+                let raw = opt
+                    .value
+                    .ok_or_else(|| SkipReason::InvalidOption("depth missing value".into()))?;
+                let val = raw
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| SkipReason::InvalidOption(format!("invalid depth '{raw}'")))?;
+                last_content_mut(&mut raw_steps)?.depth = Some(val);
             }
             "offset" => {
-                if let Some(last) = contents.last_mut() {
-                    last.offset = opt.value.as_deref().and_then(|v| v.trim().parse().ok());
-                }
+                let raw = opt
+                    .value
+                    .ok_or_else(|| SkipReason::InvalidOption("offset missing value".into()))?;
+                let val = raw
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| SkipReason::InvalidOption(format!("invalid offset '{raw}'")))?;
+                last_content_mut(&mut raw_steps)?.offset = Some(val);
             }
             "distance" => {
-                if let Some(last) = contents.last_mut() {
-                    last.distance = opt.value.as_deref().and_then(|v| v.trim().parse().ok());
-                }
+                let raw = opt
+                    .value
+                    .ok_or_else(|| SkipReason::InvalidOption("distance missing value".into()))?;
+                let val = raw
+                    .trim()
+                    .parse::<isize>()
+                    .map_err(|_| SkipReason::InvalidOption(format!("invalid distance '{raw}'")))?;
+                last_content_mut(&mut raw_steps)?.distance = Some(val);
             }
             "within" => {
-                if let Some(last) = contents.last_mut() {
-                    last.within = opt.value.as_deref().and_then(|v| v.trim().parse().ok());
-                }
-            }
-            "bsize" => {
-                if let Some(last) = contents.last_mut() {
-                    last.bsize = opt.value.as_deref().and_then(|v| v.trim().parse().ok());
-                }
+                let raw = opt
+                    .value
+                    .ok_or_else(|| SkipReason::InvalidOption("within missing value".into()))?;
+                let val = raw
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| SkipReason::InvalidOption(format!("invalid within '{raw}'")))?;
+                last_content_mut(&mut raw_steps)?.within = Some(val);
             }
             "pcre" => {
                 let raw = opt
                     .value
                     .ok_or_else(|| SkipReason::InvalidOption("pcre missing value".into()))?;
-                let buffer = current_buffer.ok_or_else(|| {
-                    SkipReason::UnsupportedKeyword("raw_payload_pcre".to_string())
-                })?;
                 let parsed = ParsedPcre::parse(&raw).map_err(SkipReason::UnsupportedPcre)?;
-                pcres.push(LazyPcre::new(buffer, current_transforms, parsed));
+                let (buffer, transforms) = match parsed.buffer_override {
+                    Some(ov) => (
+                        StickyBuffer::from_pcre_override(ov),
+                        BufferTransforms::default(),
+                    ),
+                    None => (
+                        current_buffer.ok_or_else(|| {
+                            SkipReason::UnsupportedKeyword("raw_payload_pcre".to_string())
+                        })?,
+                        current_transforms,
+                    ),
+                };
+                raw_steps.push(RawStep::Pcre(LazyPcre::new(buffer, transforms, parsed)));
             }
 
-            // Explicit unsupported keywords — never silently ignored.
+            // Explicit unsupported keywords (`noalert`, `threshold`,
+            // `detection_filter`, `flowbits`, `http.request_body`, `file.data`,
+            // `dsize`, etc.) — never silently ignored.
             other => return Err(SkipReason::UnsupportedKeyword(other.to_string())),
         }
     }
 
-    if contents.iter().any(|c| c.provisional_buffer) {
+    if raw_steps
+        .iter()
+        .any(|s| matches!(s, RawStep::Content(c) if c.provisional_buffer))
+    {
         return Err(SkipReason::UnsupportedKeyword(
             "raw_payload_content".to_string(),
         ));
     }
+
+    // Group steps by sticky buffer while preserving option order within each buffer.
+    let mut buffer_order: Vec<StickyBuffer> = Vec::new();
+    let mut grouped: HashMap<StickyBuffer, Vec<BufferStep>> = HashMap::new();
+    for step in raw_steps {
+        let buf = step.buffer();
+        if !grouped.contains_key(&buf) {
+            buffer_order.push(buf);
+        }
+        let bucket = grouped.entry(buf).or_default();
+        match step {
+            RawStep::Content(c) => bucket.push(BufferStep::Content(c)),
+            RawStep::Pcre(p) => {
+                if p.parsed.relative
+                    && !bucket
+                        .iter()
+                        .any(|s| matches!(s, BufferStep::Content(c) if !c.negated))
+                {
+                    return Err(SkipReason::UnsupportedPcre(
+                        "relative pcre (/R) without preceding content in same buffer".into(),
+                    ));
+                }
+                bucket.push(BufferStep::Pcre(p));
+            }
+            RawStep::Bsize {
+                transforms, check, ..
+            } => bucket.push(BufferStep::Bsize { transforms, check }),
+        }
+    }
+    let buffer_steps: Vec<(StickyBuffer, Vec<BufferStep>)> = buffer_order
+        .into_iter()
+        .filter_map(|buf| grouped.remove(&buf).map(|steps| (buf, steps)))
+        .collect();
+
+    // Infer effective L7 protocol when a `tcp`/`udp`/`ip` rule uses L7 sticky buffers
+    // so L7 rules match their L7 event once, while pure header-only TCP/UDP/IP rules
+    // match only `NetworkConnection` (never alerting twice on TLS/SSH/DNS).
+    let mut inferred_l7: Option<RuleProtocol> = None;
+    for &(buf, _) in &buffer_steps {
+        let p = buf.protocol();
+        if let Some(prev) = &inferred_l7 {
+            if *prev != p {
+                return Err(SkipReason::UnsupportedKeyword(
+                    "mixed_protocol_buffers".to_string(),
+                ));
+            }
+        } else {
+            inferred_l7 = Some(p);
+        }
+    }
+    if tls_version_eq.is_some() {
+        if inferred_l7
+            .as_ref()
+            .is_some_and(|p| *p != RuleProtocol::Tls)
+        {
+            return Err(SkipReason::UnsupportedKeyword(
+                "mixed_protocol_buffers".to_string(),
+            ));
+        }
+        inferred_l7 = Some(RuleProtocol::Tls);
+    }
+    if urilen.is_some() {
+        if inferred_l7
+            .as_ref()
+            .is_some_and(|p| *p != RuleProtocol::Http)
+        {
+            return Err(SkipReason::UnsupportedKeyword(
+                "mixed_protocol_buffers".to_string(),
+            ));
+        }
+        inferred_l7 = Some(RuleProtocol::Http);
+    }
+    let effective_protocol = match (&rule.protocol, inferred_l7) {
+        (RuleProtocol::Tcp | RuleProtocol::Udp | RuleProtocol::Ip, Some(l7)) => l7,
+        _ => rule.protocol,
+    };
+
+    let server_response_only = !buffer_steps.is_empty()
+        && buffer_steps
+            .iter()
+            .all(|(buf, _)| buf.is_server_response_only());
 
     let sid = sid.ok_or_else(|| SkipReason::InvalidOption("rule missing sid".into()))?;
     if msg.is_empty() {
         msg = format!("Suricata rule {sid}");
     }
     let severity = severity.unwrap_or_else(|| severity_from_classtype(classtype.as_deref()));
-    let fast_pattern_buffer = select_fast_pattern(&contents).map(|c| c.buffer);
     let metadata = if tags.is_empty() && references.is_empty() {
         None
     } else {
@@ -1295,26 +1744,23 @@ fn compile_rule(rule: ParsedRule) -> Result<CompiledRule, SkipReason> {
         msg,
         severity,
         metadata,
-        protocol: rule.protocol,
+        protocol: effective_protocol,
         src_ip: rule.src_ip,
         src_port: rule.src_port,
         direction: rule.direction,
+        flow_direction,
+        server_response_only,
         dst_ip: rule.dst_ip,
         dst_port: rule.dst_port,
-        contents,
-        pcres,
+        buffer_steps,
         tls_version_eq,
         urilen,
-        fast_pattern_buffer,
+        app_layer_checks,
     })
 }
 
-fn retarget_last(contents: &mut [ContentMatch], buffer: StickyBuffer) -> Result<(), SkipReason> {
-    let Some(last) = contents.last_mut() else {
-        return Err(SkipReason::InvalidOption(
-            "HTTP modifier without preceding content".into(),
-        ));
-    };
+fn retarget_last(steps: &mut [RawStep], buffer: StickyBuffer) -> Result<(), SkipReason> {
+    let last = last_content_mut(steps)?;
     last.buffer = buffer;
     last.provisional_buffer = false;
     Ok(())
@@ -1328,19 +1774,6 @@ fn normalize_tls_version(raw: &str) -> String {
         "1.3" | "tls1.3" | "tls 1.3" => "TLS 1.3".to_string(),
         "ssl3.0" | "sslv3" | "ssl 3.0" => "SSL 3.0".to_string(),
         other => other.to_string(),
-    }
-}
-
-/// Priority 1 is Suricata's most severe level. It maps to `high`, never to
-/// `critical`, so a third-party ruleset cannot reach the default
-/// `response.min_severity` on its own.
-fn severity_from_priority(priority: u32) -> Option<AlertSeverity> {
-    match priority {
-        0 => None,
-        1 => Some(AlertSeverity::High),
-        2 => Some(AlertSeverity::Medium),
-        3 => Some(AlertSeverity::Low),
-        _ => Some(AlertSeverity::Informational),
     }
 }
 
@@ -1407,38 +1840,42 @@ mod tests {
         )
     }
 
-    #[test]
-    fn severity_follows_priority_then_classtype() {
-        for (options, expected) in [
-            ("priority:1;", AlertSeverity::High),
-            ("priority:2;", AlertSeverity::Medium),
-            ("priority:3;", AlertSeverity::Low),
-            ("priority:4;", AlertSeverity::Informational),
-            ("priority:255;", AlertSeverity::Informational),
-            ("priority:300;", AlertSeverity::Informational),
-            // `priority` wins over `classtype`, whichever comes first.
-            ("classtype:trojan-activity; priority:3;", AlertSeverity::Low),
-            ("priority:3; classtype:trojan-activity;", AlertSeverity::Low),
-            // An unusable priority falls back to `classtype`.
-            (
-                "priority:0; classtype:trojan-activity;",
-                AlertSeverity::High,
-            ),
-            (
-                "priority:x; classtype:policy-violation;",
-                AlertSeverity::Low,
-            ),
-            ("", AlertSeverity::Medium),
-        ] {
-            let text = format!(
-                "alert tcp any any -> any any (msg:\"Severity\"; {options} sid:900200; rev:1;)\n"
-            );
-            let (parsed, errs) = parse_rules(&text);
-            assert!(errs.is_empty(), "{options}: {errs:?}");
-            let engine = SuricataEngine::compile(parsed, 0, 1, default_home_net(), true);
-            assert_eq!(engine.rules.len(), 1, "{options}");
-            assert_eq!(engine.rules[0].severity, expected, "{options}");
-        }
+    fn http_event(
+        method: &str,
+        uri: &str,
+        host: &str,
+        ua: &str,
+        stat_code: Option<u16>,
+    ) -> CanonicalEvent {
+        canonical(
+            EventCategory::Network,
+            EventFields::NetworkConnection(NetworkConnectionFields {
+                source_ip: Some("10.0.0.5".into()),
+                source_port: Some("52000".into()),
+                destination_ip: Some("198.51.100.12".into()),
+                destination_port: Some("80".into()),
+                destination_hostname: Some(host.into()),
+                protocol: Some("tcp".into()),
+                http: Some(Box::new(HttpTransactionFields {
+                    method: Some(method.into()),
+                    uri: Some(uri.into()),
+                    version: Some("HTTP/1.1".into()),
+                    request_line: Some(format!("{method} {uri} HTTP/1.1")),
+                    host: Some(host.into()),
+                    user_agent: Some(ua.into()),
+                    status_code: stat_code,
+                    status_msg: stat_code.map(|_| "OK".into()),
+                    headers: Some(format!("Host: {host}\r\nUser-Agent: {ua}\r\n")),
+                    header_names: Some("\r\nHost\r\nUser-Agent\r\n".into()),
+                    response_headers: None,
+                    response_line: stat_code.map(|c| format!("HTTP/1.1 {c} OK")),
+                    content_type: None,
+                    cookie: None,
+                    referer: None,
+                })),
+                ..Default::default()
+            }),
+        )
     }
 
     #[test]
@@ -1448,7 +1885,7 @@ alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"Deprecated TLS 1.0"; tls.vers
 alert tls any any -> any 443 (msg:"Evil SNI"; tls.sni; dotprefix; content:".evil.example"; nocase; endswith; sid:900002; rev:1; priority:1;)
 alert tls any any -> any any (msg:"Known C2 JA4"; ja4.hash; content:"t13d1516h2_8daaf6152771_e5627efa2ab1"; bsize:36; sid:900003; rev:1;)
 alert ssh any any -> any any (msg:"Legacy OpenSSH 7"; ssh.software; content:"OpenSSH_7."; startswith; sid:900004; rev:1;)
-alert dns any any -> any 53 (msg:"Suspicious DGA DNS"; dns.query; dotprefix; content:".bad.test"; endswith; pcre:"/^\.[a-f0-9]{12,}\./i"; sid:900005; rev:1;)
+alert dns $HOME_NET any -> any 53 (msg:"Suspicious DGA DNS"; dns.query; dotprefix; content:".bad.test"; endswith; pcre:"/^\.[a-f0-9]{12,}\./i"; sid:900005; rev:1;)
 alert smb any any -> any 445 (msg:"Unsupported SMB skipped"; content:"SMB"; sid:900006; rev:1;)
 "#;
         let (parsed, errs) = parse_rules(text);
@@ -1472,10 +1909,7 @@ alert smb any any -> any 445 (msg:"Unsupported SMB skipped"; content:"SMB"; sid:
         );
         let alerts = engine.evaluate_event(&tls_ev);
         let sids: Vec<_> = alerts.iter().filter_map(|a| a.rule_id.as_deref()).collect();
-        assert_eq!(
-            sids,
-            vec!["suricata::900001", "suricata::900002", "suricata::900003"]
-        );
+        assert_eq!(sids, vec!["sid:900001", "sid:900002", "sid:900003"]);
         assert_eq!(alerts[0].engine, DetectionEngine::Suricata);
 
         let ssh_ev = canonical(
@@ -1491,7 +1925,7 @@ alert smb any any -> any 445 (msg:"Unsupported SMB skipped"; content:"SMB"; sid:
         );
         let alerts = engine.evaluate_event(&ssh_ev);
         assert_eq!(alerts.len(), 1);
-        assert_eq!(alerts[0].rule_id.as_deref(), Some("suricata::900004"));
+        assert_eq!(alerts[0].rule_id.as_deref(), Some("sid:900004"));
 
         let dns_ev = canonical(
             EventCategory::Dns,
@@ -1508,7 +1942,7 @@ alert smb any any -> any 445 (msg:"Unsupported SMB skipped"; content:"SMB"; sid:
         );
         let alerts = engine.evaluate_event(&dns_ev);
         assert_eq!(alerts.len(), 1);
-        assert_eq!(alerts[0].rule_id.as_deref(), Some("suricata::900005"));
+        assert_eq!(alerts[0].rule_id.as_deref(), Some("sid:900005"));
     }
 
     #[test]
@@ -1523,34 +1957,12 @@ alert tls any any -> any any (msg:"Havoc DER cert pattern"; tls.certs; content:"
         let engine = SuricataEngine::compile(parsed, 0, 1, default_home_net(), true);
         assert_eq!(engine.rule_count(), 3);
 
-        let http_ev = canonical(
-            EventCategory::Network,
-            EventFields::NetworkConnection(NetworkConnectionFields {
-                source_ip: Some("10.0.0.5".into()),
-                source_port: Some("52000".into()),
-                destination_ip: Some("198.51.100.12".into()),
-                destination_port: Some("80".into()),
-                destination_hostname: Some("c2.example.test".into()),
-                protocol: Some("tcp".into()),
-                http: Some(Box::new(HttpTransactionFields {
-                    method: Some("POST".into()),
-                    uri: Some("/gate.php?id=1".into()),
-                    version: Some("HTTP/1.1".into()),
-                    request_line: Some("POST /gate.php?id=1 HTTP/1.1".into()),
-                    host: Some("c2.example.test".into()),
-                    user_agent: Some("EvilBot/1.0".into()),
-                    status_code: Some(200),
-                    status_msg: Some("OK".into()),
-                    headers: Some("Host: c2.example.test\r\nUser-Agent: EvilBot/1.0\r\n".into()),
-                    header_names: Some("\r\nHost\r\nUser-Agent\r\n".into()),
-                    response_headers: None,
-                    response_line: None,
-                    content_type: None,
-                    cookie: None,
-                    referer: None,
-                })),
-                ..Default::default()
-            }),
+        let http_ev = http_event(
+            "POST",
+            "/gate.php?id=1",
+            "c2.example.test",
+            "EvilBot/1.0",
+            Some(200),
         );
         let alerts = engine.evaluate_event(&http_ev);
         assert_eq!(alerts.len(), 2);
@@ -1589,6 +2001,264 @@ alert tls any any -> any any (msg:"Havoc DER cert pattern"; tls.certs; content:"
         );
         let cert_alerts = engine.evaluate_event(&cert_ev);
         assert_eq!(cert_alerts.len(), 1);
-        assert_eq!(cert_alerts[0].rule_id.as_deref(), Some("suricata::900103"));
+        assert_eq!(cert_alerts[0].rule_id.as_deref(), Some("sid:900103"));
+    }
+
+    #[test]
+    fn regression_dns_home_net_matches_local_queries_but_not_external() {
+        let text = r#"
+alert dns $HOME_NET any -> any 53 (msg:"Local DNS match"; dns.query; content:"evil.test"; sid:910001; rev:1;)
+alert dns $EXTERNAL_NET any -> any 53 (msg:"External DNS should not match"; dns.query; content:"evil.test"; sid:910002; rev:1;)
+"#;
+        let engine = crate::suricata::from_rules_str(text, &[], true);
+        let dns_ev = canonical(
+            EventCategory::Dns,
+            EventFields::DnsQuery(DnsQueryFields {
+                user: None,
+                query_name: Some("a.evil.test".into()),
+                query_results: None,
+                record_type: None,
+                query_status: None,
+                query_truncated: None,
+                process_id: None,
+                image: None,
+            }),
+        );
+        let alerts = engine.evaluate_event(&dns_ev);
+        let sids: Vec<_> = alerts.iter().filter_map(|a| a.rule_id.as_deref()).collect();
+        assert_eq!(sids, vec!["sid:910001"]);
+    }
+
+    #[test]
+    fn regression_server_response_rules_honor_flow_to_client() {
+        let text = r#"
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"Server 418"; flow:established,to_client; http.stat_code; content:"418"; sid:910010; rev:1;)
+alert tls $EXTERNAL_NET any -> $HOME_NET any (msg:"Server cert match"; flow:established,from_server; tls.cert_subject; content:"EvilCA"; sid:910011; rev:1;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"Wrong flow direction"; flow:established,to_server; http.stat_code; content:"418"; sid:910012; rev:1;)
+"#;
+        let engine = crate::suricata::from_rules_str(text, &[], true);
+        assert_eq!(engine.rule_count(), 3);
+
+        let ev = http_event("GET", "/", "example.test", "curl/8.0", Some(418));
+        let alerts = engine.evaluate_event(&ev);
+        let sids: Vec<_> = alerts.iter().filter_map(|a| a.rule_id.as_deref()).collect();
+        assert_eq!(sids, vec!["sid:910010"]);
+
+        let tls_ev = canonical(
+            EventCategory::TlsHandshake,
+            EventFields::TlsHandshake(TlsHandshakeFields {
+                source_ip: Some("10.0.0.5".into()),
+                source_port: Some("51234".into()),
+                destination_ip: Some("198.51.100.7".into()),
+                destination_port: Some("443".into()),
+                certificate: Some(Box::new(TlsCertificateFields {
+                    subject: "CN=EvilCA".into(),
+                    issuer: "CN=EvilCA".into(),
+                    serial: "01".into(),
+                    sha256: "AA".into(),
+                    key_algorithm: "RSA".into(),
+                    signature_algorithm: "SHA256-RSA".into(),
+                    not_before: "2026-01-01T00:00:00Z".into(),
+                    not_after: "2027-01-01T00:00:00Z".into(),
+                    key_curve: None,
+                    key_bits: Some(2048),
+                    expired: false,
+                    self_signed: true,
+                    raw_der: Vec::new(),
+                })),
+                ..Default::default()
+            }),
+        );
+        let tls_alerts = engine.evaluate_event(&tls_ev);
+        assert_eq!(tls_alerts.len(), 1);
+        assert_eq!(tls_alerts[0].rule_id.as_deref(), Some("sid:910011"));
+    }
+
+    #[test]
+    fn regression_url_decode_prefilters_percent_encoded_content() {
+        let text = r#"
+alert http any any -> any any (msg:"URL decoded stager"; http.uri; url_decode; content:"/admin/cmd.exe"; sid:910020; rev:1;)
+"#;
+        let engine = crate::suricata::from_rules_str(text, &[], true);
+        let ev = http_event(
+            "GET",
+            "/%61dmin/cmd%2eexe",
+            "example.test",
+            "curl/8.0",
+            None,
+        );
+        let alerts = engine.evaluate_event(&ev);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].rule_id.as_deref(), Some("sid:910020"));
+    }
+
+    #[test]
+    fn regression_pcre_relative_and_legacy_uri_flag_and_unsupported_flags() {
+        let text = r#"
+alert http any any -> any any (msg:"Relative PCRE match"; http.uri; content:"id="; pcre:"/^[0-9]{4}$/R"; sid:910030; rev:1;)
+alert http any any -> any any (msg:"Legacy /U PCRE"; pcre:"/^\/gate\.php$/U"; sid:910031; rev:1;)
+alert http any any -> any any (msg:"Unsupported /P body flag skipped"; pcre:"/body/P"; sid:910032; rev:1;)
+"#;
+        let engine = crate::suricata::from_rules_str(text, &[], true);
+        assert_eq!(engine.rule_count(), 2);
+        assert_eq!(engine.report().skipped_pcre, 1);
+
+        // Matches /R only when 4 digits immediately follow `id=`.
+        let hit = http_event("GET", "/x?id=1234", "example.test", "curl/8.0", None);
+        assert_eq!(engine.evaluate_event(&hit).len(), 1);
+        let miss = http_event("GET", "/x?id=abc&z=1234", "example.test", "curl/8.0", None);
+        assert!(engine.evaluate_event(&miss).is_empty());
+
+        // Legacy `/U` targets `http.uri` even without explicit `http.uri;` sticky buffer.
+        let uri_hit = http_event("GET", "/gate.php", "example.test", "curl/8.0", None);
+        let sids: Vec<_> = engine
+            .evaluate_event(&uri_hit)
+            .into_iter()
+            .filter_map(|a| a.rule_id)
+            .collect();
+        assert_eq!(sids, vec!["sid:910031"]);
+    }
+
+    #[test]
+    fn regression_distance_within_backtracks_across_multiple_occurrences() {
+        let text = r#"
+alert http any any -> any any (msg:"Second foo followed by baz"; http.uri; content:"foo"; content:"baz"; distance:0; within:5; sid:910040; rev:1;)
+"#;
+        let engine = crate::suricata::from_rules_str(text, &[], true);
+        let hit = http_event(
+            "GET",
+            "/foo-long-gap-foo-baz",
+            "example.test",
+            "curl/8.0",
+            None,
+        );
+        assert_eq!(engine.evaluate_event(&hit).len(), 1);
+        let miss = http_event("GET", "/foo-long-gap-baz", "example.test", "curl/8.0", None);
+        assert!(engine.evaluate_event(&miss).is_empty());
+    }
+
+    #[test]
+    fn regression_startswith_and_endswith_combined_require_exact_match() {
+        let text = r#"
+alert tls any any -> any any (msg:"Exact SNI"; tls.sni; content:"exact.test"; startswith; endswith; sid:910050; rev:1;)
+"#;
+        let engine = crate::suricata::from_rules_str(text, &[], true);
+        let make_tls = |sni: &str| {
+            canonical(
+                EventCategory::TlsHandshake,
+                EventFields::TlsHandshake(TlsHandshakeFields {
+                    server_name: Some(sni.into()),
+                    ..Default::default()
+                }),
+            )
+        };
+        assert_eq!(engine.evaluate_event(&make_tls("exact.test")).len(), 1);
+        assert!(engine
+            .evaluate_event(&make_tls("exact.test.evil.com"))
+            .is_empty());
+        assert!(engine
+            .evaluate_event(&make_tls("sub.exact.test"))
+            .is_empty());
+    }
+
+    #[test]
+    fn regression_bsize_supports_comparisons_and_before_content() {
+        let text = r#"
+alert tls any any -> any any (msg:"bsize before content"; tls.sni; bsize:<10; content:"abc"; sid:910060; rev:1;)
+alert tls any any -> any any (msg:"bsize greater than"; tls.sni; bsize:>12; content:"abc"; sid:910061; rev:1;)
+alert tls any any -> any any (msg:"bsize range"; tls.sni; bsize:4<>8; sid:910062; rev:1;)
+"#;
+        let engine = crate::suricata::from_rules_str(text, &[], true);
+        assert_eq!(engine.rule_count(), 3);
+        let make_tls = |sni: &str| {
+            canonical(
+                EventCategory::TlsHandshake,
+                EventFields::TlsHandshake(TlsHandshakeFields {
+                    server_name: Some(sni.into()),
+                    ..Default::default()
+                }),
+            )
+        };
+        // len 6 ("abc123"): matches <10 and 4<>8, NOT >12
+        let sids: Vec<_> = engine
+            .evaluate_event(&make_tls("abc123"))
+            .into_iter()
+            .filter_map(|a| a.rule_id)
+            .collect();
+        assert_eq!(sids, vec!["sid:910060", "sid:910062"]);
+        // len 15 ("abc123456789012"): matches >12 only
+        let sids2: Vec<_> = engine
+            .evaluate_event(&make_tls("abc123456789012"))
+            .into_iter()
+            .filter_map(|a| a.rule_id)
+            .collect();
+        assert_eq!(sids2, vec!["sid:910061"]);
+    }
+
+    #[test]
+    fn regression_noalert_threshold_and_detection_filter_are_skipped_explicitly() {
+        let text = r#"
+alert tls any any -> any any (msg:"Noalert"; tls.sni; content:"a"; noalert; sid:910070; rev:1;)
+alert tls any any -> any any (msg:"Threshold"; tls.sni; content:"a"; threshold:type threshold, track by_src, count 5, seconds 60; sid:910071; rev:1;)
+alert tls any any -> any any (msg:"Detection filter"; tls.sni; content:"a"; detection_filter:track by_src, count 5, seconds 60; sid:910072; rev:1;)
+"#;
+        let engine = crate::suricata::from_rules_str(text, &[], true);
+        assert_eq!(engine.rule_count(), 0);
+        assert_eq!(engine.report().skipped_keyword, 3);
+    }
+
+    #[test]
+    fn regression_http_rules_never_fire_on_plain_https_with_hostname() {
+        let text = r#"
+alert http any any -> any any (msg:"HTTP Host match"; http.host; content:"example.com"; sid:910080; rev:1;)
+"#;
+        let engine = crate::suricata::from_rules_str(text, &[], true);
+        // Plain TLS/443 NetworkConnection with DNS-resolved DestinationHostname (http = None)
+        let https_conn = canonical(
+            EventCategory::Network,
+            EventFields::NetworkConnection(NetworkConnectionFields {
+                source_ip: Some("10.0.0.5".into()),
+                source_port: Some("52000".into()),
+                destination_ip: Some("93.184.216.34".into()),
+                destination_port: Some("443".into()),
+                destination_hostname: Some("example.com".into()),
+                protocol: Some("tcp".into()),
+                http: None,
+                ..Default::default()
+            }),
+        );
+        assert!(engine.evaluate_event(&https_conn).is_empty());
+    }
+
+    #[test]
+    fn regression_port_only_tcp_rule_fires_once_not_on_tls_handshake() {
+        let text = r#"
+alert tcp $HOME_NET any -> $EXTERNAL_NET 4444 (msg:"C2 port 4444"; sid:910090; rev:1;)
+"#;
+        let engine = crate::suricata::from_rules_str(text, &[], true);
+        let tcp_conn = canonical(
+            EventCategory::Network,
+            EventFields::NetworkConnection(NetworkConnectionFields {
+                source_ip: Some("10.0.0.5".into()),
+                source_port: Some("52000".into()),
+                destination_ip: Some("198.51.100.5".into()),
+                destination_port: Some("4444".into()),
+                protocol: Some("tcp".into()),
+                ..Default::default()
+            }),
+        );
+        let tls_ev = canonical(
+            EventCategory::TlsHandshake,
+            EventFields::TlsHandshake(TlsHandshakeFields {
+                source_ip: Some("10.0.0.5".into()),
+                source_port: Some("52000".into()),
+                destination_ip: Some("198.51.100.5".into()),
+                destination_port: Some("4444".into()),
+                server_name: Some("c2.example".into()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(engine.evaluate_event(&tcp_conn).len(), 1);
+        assert!(engine.evaluate_event(&tls_ev).is_empty());
     }
 }

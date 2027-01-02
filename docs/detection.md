@@ -152,7 +152,7 @@ See [what it cannot see](limitations.md#handshakes-and-packet-captures).
 | Sigma | The rule's `level`: `informational`, `low`, `medium`, `high`, or `critical`. A missing or invalid level becomes `low`, and `rustinel doctor` reports the invalid one under `sigma_rules_parse` |
 | YARA | First valid metadata value from `severity`, `level`, then `score`; defaults to `high` |
 | IOC | `ioc.default_severity` |
-| Suricata | Mapped from rule `priority` (`1` → `high`, `2` → `medium`, `3` → `low`, `4+` → `informational`), falling back to `classtype`, then `medium`. See [Suricata support](suricata.md). |
+| Suricata | Mapped from rule `priority` (`1` → `critical`, `2` → `high`, `3` → `medium`, `4` → `low`), falling back to `classtype`, then `medium`. See [Suricata support](suricata.md). |
 
 Informational alerts are written but never trigger [active response](active-response.md).
 

@@ -55,7 +55,7 @@ One JSON object per line, following ECS 9.6.0.
 | `event.sequence` | Native sequence number, when the source has one |
 | `event.count` | Rollup alerts only: repeats suppressed by [deduplication](detection.md#deduplication) |
 | `rule.name` | Rule title |
-| `rule.id` | `sigma::<id>`, `yara::<id>`, `suricata::<sid>`, or `ioc::<type>::<value>` |
+| `rule.id` | `sigma::<id>`, `yara::<id>`, `sid:<sid>`, or `ioc::<type>::<value>` |
 | `edr.rule.severity` | `Informational`, `Low`, `Medium`, `High`, or `Critical` |
 | `edr.rule.engine` | `Sigma`, `Yara`, `Suricata`, or `Ioc`, or `Agent` for [sensor loss](#sensor-loss-alerts) and [ETW provider tamper](#etw-provider-tamper-alerts) alerts |
 | `edr.yara.scan_source` | YARA alerts only: `file` or `process_memory` |
