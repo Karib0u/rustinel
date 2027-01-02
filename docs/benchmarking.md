@@ -164,13 +164,22 @@ Measured on an Apple M1 Max (10 cores) with Rust 1.98.1, replaying the same 12,0
 | `macos-thin-lto` | 152.6 | 36.38 / 27.49 | 2.515 / 4,771 | 529.8 |
 | `macos-fat-lto-cgu1` | 330.4 | 26.84 / 21.27 | 2.454 / 4,889 | 518.6 |
 
+### Windows (`x86_64-pc-windows-msvc`)
+
+Measured on a 6-vCPU Windows 11 host with Rust 1.98.0 (MSVC), using the same 12,000-event Windows recording, `rules-bench` corpus, and `realistic.py` flags (`--seed 42 --idle-secs 20 --warmup-secs 15 --steady-secs 60 --ramp 2 4 8 16 --ramp-step-secs 25`).
+All three runs passed validation with 100% steady-state canary detection and zero steady-state loss.
+
+| Variant | Build (s) | Size (MiB) | Replay median (s / ev/s) | Idle CPU | Steady CPU | Ramp x8 CPU (per 1k ev/s) | Ramp x16 CPU | Max RSS (MiB) | Ramp loss |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `windows-baseline` | 294.6 | 29.37 | 3.580 / 3,352 | 25.54% | 28.76% | 85.4% (23.6%) | 86.6% | 306.2 | 0 |
+| `windows-thin-lto` | 313.7 | 30.46 | 3.943 / 3,044 | 32.18% | 30.17% | 88.9% (28.2%) | 85.6% | 337.2 | 0 |
+| `windows-fat-lto-cgu1` | 571.6 | 27.24 | 3.599 / 3,334 | 28.00% | 30.47% | 84.4% (26.1%) | 84.2% | 314.7 | 8,437 (`ramp_x8`) |
+
 ### Decisions
 
 | Option | Decision | Evidence |
 | --- | --- | --- |
 | `mimalloc` on `linux-musl` (`src/main.rs`, `Cargo.toml`) | Keep | Recovers the full musl-vs-glibc penalty: offline replay rises 61.4% (6,952 to 11,222 ev/s, 6.8% ahead of `glibc-baseline`), steady CPU drops from 9.94% to 9.17%, and `ramp_x8` CPU per 1,000 ev/s drops 37.1% (60.9% to 38.3%, matching `glibc-baseline` at 38.7%). Max RSS rises from 242.2 to 325.7 MiB (still 54.9 MiB below `glibc-baseline`), build time adds 6.2%, and binary size adds 0.21 MiB. |
-| `lto = "thin"` | Reject | Increases Linux musl build time by 25 to 48% and grows binary size on both Linux musl (+0.39 to +1.90 MiB) and macOS (+0.46 MiB). Regresses Linux offline replay (-2.6% alone, -12.4% with `mimalloc`), adds no reliable steady-state CPU gain, and moves macOS replay by only +0.5%. |
-| `lto = "fat"` + `codegen-units = 1` | Reject | Roughly doubles release build times (+90.8% on Linux musl, +116.0% on macOS) and regresses Linux musl offline replay by 7.1%. The 23 to 25% binary size reduction and 3.0% macOS replay gain do not justify the build-time cost across release targets. |
-| `[profile.release]` `panic = "abort"` | Keep | Baseline profile stays fast to build without the regressions observed under thin or fat LTO. |
-
-Windows (`x86_64-pc-windows-msvc`) profile measurements are pending a follow-up run on the Windows test host.
+| `lto = "thin"` | Reject | Grows binary size on all three targets (+0.39 to +1.90 MiB on Linux musl, +0.46 MiB on macOS, +1.09 MiB on Windows), increases build time (+25 to +48% on Linux musl, +6.5% on Windows), and regresses offline replay on Linux musl (-2.6% alone, -12.4% with `mimalloc`) and Windows (-9.2%) with no reliable steady-state CPU win. |
+| `lto = "fat"` + `codegen-units = 1` | Reject | Roughly doubles release build times across every target (+90.8% on Linux musl, +116.0% on macOS, +94.0% on Windows), regresses Linux musl replay by 7.1%, leaves Windows replay flat (-0.5%) with worse ramp headroom (8,437 lost events from `ramp_x8`), and yields only +3.0% replay gain on macOS. |
+| `[profile.release]` `panic = "abort"` | Keep | Baseline profile stays fast to build across all shipped targets without the regressions observed under thin or fat LTO. |
