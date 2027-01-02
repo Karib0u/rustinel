@@ -15,8 +15,8 @@ enabled = true
 [scanner]
 suricata_enabled = true
 suricata_rules_path = "rules/current/suricata"
-# Optional override for $HOME_NET (defaults to RFC 1918, loopback, link-local, and fc00::/7)
-# suricata_home_net = ["10.0.0.0/8", "192.168.0.0/16"]
+# Optional override for $HOME_NET (defaults to RFC 1918 private ranges and fc00::/7)
+# suricata_home_net = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
 ```
 
 `suricata_rules_path` accepts either a single `.rules` file or a directory scanned recursively for `*.rules` files.
@@ -44,11 +44,11 @@ Rustinel implements a focused, panic-free, zero-`unsafe` subset of Suricata 7.x 
 | HTTP | `http.method`, `http.uri`, `http.uri.raw`, `http.host`, `http.host.raw`, `http.user_agent`, `http.stat_code`, `http.stat_msg`, `http.request_line`, `http.response_line`, `http.protocol`, `http.header`, `http.header.raw`, `http.header_names`, `http.content_type`, `http.cookie`, `http.referer`, `urilen`, plus legacy `http_*` modifiers and `uricontent` |
 | SSH | `ssh.proto`, `ssh.software`, `ssh.hassh`, `ssh.hassh.server` |
 | DNS | `dns.query`, `dns_query` |
-| Matching | `content` (including `|hex|` blocks and `!` negation), `nocase`, `startswith`, `endswith`, `dotprefix`, `to_lowercase`, `url_decode`, `bsize`, `depth`, `offset`, `distance`, `within`, `fast_pattern` |
-| Regex | `pcre` (compiled lazily with Rust's linear-time `regex::bytes` engine; lookarounds and backreferences are skipped explicitly rather than risking catastrophic backtracking) |
-| Metadata | `msg`, `sid`, `rev`, `classtype`, `priority`, `reference` (mapped to ECS `rule.reference`), `metadata` (`mitre_technique_id` and `mitre_tactic_name` mapped to ECS `threat.*`), `flow`, `app-layer-protocol` |
+| Matching | `content` (including `|hex|` blocks and `!` negation), `nocase`, `startswith`, `endswith`, `dotprefix`, `to_lowercase`, `url_decode`, `bsize` (including `<`, `<=`, `>`, `>=`, `=`, `!=`, and `<>` ranges), `depth`, `offset`, `distance`, `within`, `fast_pattern` |
+| Regex | `pcre` (compiled lazily with Rust's linear-time `regex::bytes` engine; supports `/i`, `/s`, `/m`, `/x`, `/R`, `/O`, and legacy HTTP buffer flags `/U`, `/I`, `/H`, `/D`, `/M`, `/C`, `/S`, `/Y`, `/V`, `/W`; lookarounds, backreferences, and unsupported flags such as `/P` or `/B` are skipped explicitly) |
+| Metadata | `msg`, `sid`, `rev`, `classtype`, `priority`, `reference` (mapped to ECS `rule.reference`), `metadata` (`mitre_technique_id` and `mitre_tactic_name` mapped to ECS `threat.*`), `flow` (`to_server`/`from_client`, `to_client`/`from_server`), `app-layer-protocol` |
 
-Rules that inspect message bodies or stateful cross-packet flags (`http.request_body`, `http.response_body`, `file.data`, `flowbits`, `dsize`, etc.) or unsupported protocols are **skipped explicitly**, never silently truncated into broader matches.
+Rules that inspect message bodies, rate-limiting/suppression modifiers, or stateful cross-packet flags (`http.request_body`, `http.response_body`, `file.data`, `flowbits`, `noalert`, `threshold`, `detection_filter`, `dsize`, etc.) or unsupported protocols are **skipped explicitly**, never silently truncated into broader matches.
 
 ## Compatibility diagnostics (`suricata doctor`)
 
@@ -73,10 +73,10 @@ rustinel suricata doctor --rules /path/to/emerging-all.rules --json
 Suricata alerts are emitted in the same ECS NDJSON format as Sigma, YARA, and IOC alerts:
 
 - `edr.rule.engine`: `"Suricata"`
-- `rule.id`: `"suricata::<sid>"`
+- `rule.id`: `"sid:<sid>"`
 - `rule.name`: the rule's `msg`
 - `event.dataset`: `edr.tls`, `edr.ssh`, `edr.dns`, or `edr.network`
-- Severity is mapped from `priority` (`1` → `high`, `2` → `medium`, `3` → `low`, `4+` → `informational`), falling back to `classtype` and then `medium`.
+- Severity is mapped from `priority` (`1` -> `critical`, `2` -> `high`, `3` -> `medium`, `4` -> `low`), falling back to `classtype` and then `medium`.
 
 ## Performance
 
