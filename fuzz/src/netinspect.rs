@@ -1,6 +1,6 @@
 #[path = "../../src/netinspect/capture_file.rs"]
 pub mod capture_file;
-#[path = "../../src/netinspect/flow.rs"]
+#[path = "../../src/netinspect/flow/mod.rs"]
 pub mod flow;
 #[path = "../../src/netinspect/http.rs"]
 pub mod http;
