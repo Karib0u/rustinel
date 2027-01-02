@@ -67,7 +67,7 @@ fn action_code_for_record(
         EventCategory::Defender => 0,
         EventCategory::Application => 0,
         // Linux journal records never reach the ETW mapping.
-        EventCategory::AuthLog => 0,
+        EventCategory::AuthLog | EventCategory::TlsHandshake | EventCategory::SshHandshake => 0,
     }
 }
 
@@ -108,7 +108,9 @@ fn raw_event_id_for_record(
         EventCategory::Security => record.event_id(),
         EventCategory::Defender => record.event_id(),
         EventCategory::Application => record.event_id(),
-        EventCategory::AuthLog => record.event_id(),
+        EventCategory::AuthLog | EventCategory::TlsHandshake | EventCategory::SshHandshake => {
+            record.event_id()
+        }
     }
 }
 
@@ -156,7 +158,9 @@ pub fn map_to_sysmon_id(category: EventCategory, action_code: u8, raw_event_id: 
         | EventCategory::Security
         | EventCategory::Defender
         | EventCategory::Application
-        | EventCategory::AuthLog => raw_event_id,
+        | EventCategory::AuthLog
+        | EventCategory::TlsHandshake
+        | EventCategory::SshHandshake => raw_event_id,
     }
 }
 

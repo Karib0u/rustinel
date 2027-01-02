@@ -6,7 +6,8 @@ pub const PROCESS_FAMILY: u32 = 0;
 pub const NETWORK_FAMILY: u32 = 1;
 pub const FILE_FAMILY: u32 = 2;
 pub const DNS_FAMILY: u32 = 3;
-pub const FAMILY_COUNT: u32 = 4;
+pub const NET_INSPECT_FAMILY: u32 = 4;
+pub const FAMILY_COUNT: u32 = 5;
 
 /// One CPU's cumulative counters for one ring family.
 ///

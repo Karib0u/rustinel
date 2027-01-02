@@ -17,7 +17,7 @@ It ships no kernel driver.
 | Platform | Source | Collects |
 | --- | --- | --- |
 | Windows | ETW, and the System, Security, Application, Windows PowerShell, and Defender event log channels | Process, image load, network, file, registry, DNS, PowerShell, WMI, service, task, Security audit events |
-| Linux | eBPF programs | Process, network, file, DNS |
+| Linux | eBPF programs, and the systemd journal | Process, process access, kernel module load, network, file, DNS, authentication |
 | macOS | Endpoint Security, and packet capture on `/dev/bpf` | Process and file; network and DNS |
 
 Details per platform are in [Platform coverage](coverage.md).
@@ -31,6 +31,7 @@ Processes already running at startup are inventoried, so their events carry an e
 ## Detection
 
 - **Sigma** and **IP, domain, and path indicators** run on every event as it arrives.
+- **Suricata** rules, when enabled, run on network, TLS, SSH, HTTP, and DNS metadata as it arrives, see [Suricata support](suricata.md).
 - **YARA** and **hash indicators** run in the background on new executables and written files, so they never slow Sigma down.
 
 See [Detection](detection.md) for how each engine decides what to alert on.

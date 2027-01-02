@@ -105,6 +105,11 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `auth_log` | `5, 6, 7, 8` | `sudo` | `SourceIp` | the line names no remote address |
 | `sysmon` | linux | `auth_log` | `6` | `sudo` | `TargetUserId` | pam_unix names only the user when a session closes |
 | `sysmon` | linux | `auth_log` | `0` | `sudo` | `TargetUserName` | no parser claimed the line; match its text through `Message` |
+| `sysmon` | linux | `dns_query` | `22 / query` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | linux | `dns_query` | `22 / query` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `dns_query` | `22 / query` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `dns_query` | `22 / query` | `capture file replay` | `QueryTruncated` | a message whose question was cut is not read |
+| `sysmon` | linux | `dns_query` | `22 / query` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Hashes` | the module file is not opened after the load, so nothing is computed from it |
 | `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Imphash` | the module file is not opened after the load, so nothing is computed from it |
 | `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Signature` | the module file is not opened after the load, so nothing is computed from it |
@@ -112,6 +117,11 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `driver_load` | `6 / load` | `module/module_load, with the file from security_kernel_read_file` | `Signed` | the module file is not opened after the load, so nothing is computed from it |
 | `sysmon` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `CreationUtcTime` | the eBPF file probes do not read file timestamps |
 | `sysmon` | linux | `file_event` | `create, delete, modify, rename` | `native file syscall tracepoints (io_uring and IA32 activity counts depend on kernel support)` | `PreviousCreationUtcTime` | the eBPF file probes do not read file timestamps |
+| `sysmon` | linux | `network_connection` | `3 / connect` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | linux | `network_connection` | `3 / connect` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `network_connection` | `3 / connect` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
+| `sysmon` | linux | `network_connection` | `3 / connect` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `network_connection` | `3 / connect` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | linux | `network_connection` | `3 / listen` | `inet_listen fexit with runtime BTF` | `DestinationHostname` | this socket operation has no remote endpoint |
 | `sysmon` | linux | `network_connection` | `3 / listen` | `inet_listen fexit with runtime BTF` | `DestinationIp` | this socket operation has no remote endpoint |
 | `sysmon` | linux | `network_connection` | `3 / listen` | `inet_listen fexit with runtime BTF` | `DestinationPort` | this socket operation has no remote endpoint |
@@ -133,14 +143,34 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `OriginalFileName` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `Product` | PE version resources are Windows-only |
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `TargetImage` | a process-creation event has no target process |
+| `sysmon` | linux | `ssh_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | linux | `ssh_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `ssh_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
+| `sysmon` | linux | `ssh_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `ssh_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `tls_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | linux | `tls_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `tls_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
+| `sysmon` | linux | `tls_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `tls_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | macos | `dns_query` | `22 / query` | `/dev/bpf` | `QueryResults` | the BPF DNS path emits queries, not responses |
 | `sysmon` | macos | `dns_query` | `22 / query` | `/dev/bpf` | `QueryStatus` | the BPF DNS path emits queries, not responses |
 | `sysmon` | macos | `dns_query` | `22 / query` | `/dev/bpf` | `QueryTruncated` | the BPF DNS path parses one packet and drops a question it cannot finish |
+| `sysmon` | macos | `dns_query` | `22 / query` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | macos | `dns_query` | `22 / query` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `dns_query` | `22 / query` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `dns_query` | `22 / query` | `capture file replay` | `QueryTruncated` | a message whose question was cut is not read |
+| `sysmon` | macos | `dns_query` | `22 / query` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | macos | `file_event` | `create, delete, modify, rename` | `Endpoint Security file notifications` | `CreationUtcTime` | ESF file notifications do not carry file timestamps |
 | `sysmon` | macos | `file_event` | `create, delete, modify, rename` | `Endpoint Security file notifications` | `PathTruncated` | ESF paths are not copied through a fixed Rustinel buffer |
 | `sysmon` | macos | `file_event` | `create, delete, modify, rename` | `Endpoint Security file notifications` | `PreviousCreationUtcTime` | ESF file notifications do not carry file timestamps |
 | `sysmon` | macos | `network_connection` | `3 / connect` | `/dev/bpf` | `Initiated` | a wire capture cannot determine whether the local host initiated the flow |
 | `sysmon` | macos | `network_connection` | `3 / connect` | `/dev/bpf` | `User` | BPF packets do not carry process user identity |
+| `sysmon` | macos | `network_connection` | `3 / connect` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | macos | `network_connection` | `3 / connect` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `network_connection` | `3 / connect` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
+| `sysmon` | macos | `network_connection` | `3 / connect` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `network_connection` | `3 / connect` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | macos | `process_creation` | `1 / start` | `Endpoint Security exec` | `CgroupId` | macOS process events do not have a Linux kernel cgroup identifier |
 | `sysmon` | macos | `process_creation` | `1 / start` | `Endpoint Security exec` | `Company` | PE version resources are Windows-only |
 | `sysmon` | macos | `process_creation` | `1 / start` | `Endpoint Security exec` | `Description` | PE version resources are Windows-only |
@@ -152,6 +182,18 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | macos | `process_creation` | `1 / start` | `Endpoint Security exec` | `OriginalFileName` | PE version resources are Windows-only |
 | `sysmon` | macos | `process_creation` | `1 / start` | `Endpoint Security exec` | `Product` | PE version resources are Windows-only |
 | `sysmon` | macos | `process_creation` | `1 / start` | `Endpoint Security exec` | `TargetImage` | a process-creation event has no target process |
+| `sysmon` | macos | `ssh_handshake` | `access` | `/dev/bpf` | `Channel` | live network packets are not an event log channel |
+| `sysmon` | macos | `ssh_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | macos | `ssh_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `ssh_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
+| `sysmon` | macos | `ssh_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `ssh_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `tls_handshake` | `access` | `/dev/bpf` | `Channel` | live network packets are not an event log channel |
+| `sysmon` | macos | `tls_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | macos | `tls_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `tls_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
+| `sysmon` | macos | `tls_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `tls_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | windows | `application` | `1000 / access` | `Application Error` | `Message` | formatted, localized messages are not rendered by the XML subscription |
 | `sysmon` | windows | `application` | `1 / access` | `Audit-CVE` | `Message` | formatted, localized messages are not rendered by the XML subscription |
 | `sysmon` | windows | `application` | `216 / access, 325 / access, 326 / access, 327 / access` | `ESENT` | `Message` | formatted, localized messages are not rendered by the XML subscription |
@@ -169,12 +211,22 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | windows | `create_remote_thread` | `8 / start` | `Microsoft-Windows-Kernel-Process` | `StartFunction` | PE export resolution is unavailable |
 | `sysmon` | windows | `dns_query` | `3006 / query, 3008 / query` | `Microsoft-Windows-DNS-Client` | `QueryTruncated` | ETW delivers whole DNS Client events |
 | `sysmon` | windows | `dns_query` | `3006 / query, 3008 / query` | `Microsoft-Windows-DNS-Client` | `RecordType` | the subscribed DNS Client events do not expose the query record type |
+| `sysmon` | windows | `dns_query` | `22 / query` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | windows | `dns_query` | `22 / query` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | windows | `dns_query` | `22 / query` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | windows | `dns_query` | `22 / query` | `capture file replay` | `QueryTruncated` | a message whose question was cut is not read |
+| `sysmon` | windows | `dns_query` | `22 / query` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | windows | `driver_load` | `6 / load` | `Microsoft-Windows-Kernel-Process` | `User` | Kernel-Process image-load events contain no user identity |
 | `sysmon` | windows | `file_event` | `11 / create, 2 / set, 23 / delete, 65 / modify, 71 / rename` | `Microsoft-Windows-Kernel-File` | `CreationUtcTime` | Kernel-File reports the information class, not the new timestamp |
 | `sysmon` | windows | `file_event` | `11 / create, 2 / set, 23 / delete, 65 / modify, 71 / rename` | `Microsoft-Windows-Kernel-File` | `PathTruncated` | ETW delivers a complete path or no attributable event |
 | `sysmon` | windows | `file_event` | `11 / create, 2 / set, 23 / delete, 65 / modify, 71 / rename` | `Microsoft-Windows-Kernel-File` | `PreviousCreationUtcTime` | Kernel-File reports the information class, not the old timestamp |
 | `sysmon` | windows | `file_event` | `11 / create, 2 / set, 23 / delete, 65 / modify, 71 / rename` | `Microsoft-Windows-Kernel-File` | `SourceFilename` | Kernel-File does not provide the old name on emitted rename events |
 | `sysmon` | windows | `image_load` | `7 / load` | `Microsoft-Windows-Kernel-Process` | `User` | Kernel-Process image-load events contain no user identity |
+| `sysmon` | windows | `network_connection` | `3 / connect` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | windows | `network_connection` | `3 / connect` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | windows | `network_connection` | `3 / connect` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
+| `sysmon` | windows | `network_connection` | `3 / connect` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | windows | `network_connection` | `3 / connect` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | windows | `pipe_created` | `17` | `Microsoft-Windows-Kernel-File` | `*` | named-pipe activity is not carried by Microsoft-Windows-Kernel-File and is not available from ETW |
 | `sysmon` | windows | `process_access` | `5 / access` | `Microsoft-Windows-Kernel-Audit-API-Calls` | `CallTrace` | Audit-API event 5 does not collect a call stack |
 | `sysmon` | windows | `process_access` | `5 / access` | `Microsoft-Windows-Kernel-Audit-API-Calls` | `Channel` | the real-time audit trace is routed by provider and event ID |
@@ -185,8 +237,20 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | windows | `ps_script` | `4104 / execute` | `PowerShellCore` | `User` | the PowerShellCore 4104 payload does not carry a user |
 | `sysmon` | windows | `service_creation` | `7045 / register` | `Service Control Manager` | `Image` | System event 7045 does not carry a creating process image |
 | `sysmon` | windows | `service_creation` | `7045 / register` | `Service Control Manager` | `ProcessId` | System event 7045 does not carry process identity |
+| `sysmon` | windows | `ssh_handshake` | `access` | `Microsoft-Windows-PktMon ETW` | `Channel` | live network packets are not an event log channel |
+| `sysmon` | windows | `ssh_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | windows | `ssh_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | windows | `ssh_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
+| `sysmon` | windows | `ssh_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | windows | `ssh_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | windows | `task_creation` | `106 / register` | `Microsoft-Windows-TaskScheduler` | `Image` | TaskScheduler event 106 does not carry a process image |
 | `sysmon` | windows | `task_creation` | `106 / register` | `Microsoft-Windows-TaskScheduler` | `ProcessId` | TaskScheduler event 106 does not carry process identity |
 | `sysmon` | windows | `task_creation` | `106 / register` | `Microsoft-Windows-TaskScheduler` | `TaskContent` | TaskScheduler event 106 does not carry the task XML definition |
 | `sysmon` | windows | `task_creation` | `106 / register` | `Microsoft-Windows-TaskScheduler` | `User` | TaskScheduler event 106 has UserContext, not a Sysmon User field |
+| `sysmon` | windows | `tls_handshake` | `access` | `Microsoft-Windows-PktMon ETW` | `Channel` | live network packets are not an event log channel |
+| `sysmon` | windows | `tls_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
+| `sysmon` | windows | `tls_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | windows | `tls_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
+| `sysmon` | windows | `tls_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
+| `sysmon` | windows | `tls_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 <!-- END GENERATED FIELD AVAILABILITY -->

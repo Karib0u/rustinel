@@ -427,6 +427,7 @@ mod tests {
                 cfg.ioc.clone(),
                 cfg.reload.clone(),
                 MatchDebugLevel::Off,
+                false,
                 cfg.security.rules().cloned(),
                 Some(fixture.root.path().join("config.toml")),
                 Arc::clone(&response),

@@ -2,12 +2,10 @@
 //!
 //! Both the Linux eBPF sensor and the macOS `/dev/bpf` sensor observe raw DNS
 //! payloads and need to extract the queried name. This module holds the
-//! single, defensive parser they share; the `response` submodule decodes the
-//! answers the Linux sensor also sees.
+//! single, defensive parser they share with `netinspect`; the `response`
+//! submodule decodes the answers, which the macOS sensor does not read.
 
-#[cfg(any(target_os = "linux", test))]
 mod response;
-#[cfg(target_os = "linux")]
 pub(crate) use response::{format_query_results, parse_response};
 
 /// DNS message header length in bytes.

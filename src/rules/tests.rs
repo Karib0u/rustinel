@@ -315,6 +315,7 @@ fn catalog_for(id: &str, os: &str, archive: &[u8]) -> Catalog {
             engine: Some(CatalogEngine {
                 sigma_rules_path: format!("{id}/sigma"),
                 yara_rules_path: format!("{id}/yara"),
+                suricata_rules_path: None,
                 hashes_path: format!("{id}/ioc/hashes.txt"),
                 ips_path: format!("{id}/ioc/ips.txt"),
                 domains_path: format!("{id}/ioc/domains.txt"),
@@ -678,4 +679,66 @@ fn update_rejects_untrusted_recorded_catalog_url() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn install_pack_activates_optional_suricata_rules_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut cursor);
+        let options = SimpleFileOptions::default();
+        zip.start_file("pack.yml", options).unwrap();
+        zip.write_all(manifest(current_os(), "hunting-pack", 2).as_bytes())
+            .unwrap();
+        zip.start_file("sigma/demo.yml", options).unwrap();
+        zip.write_all(b"title: Demo\n").unwrap();
+        zip.start_file("yara/demo.yar", options).unwrap();
+        zip.write_all(b"rule demo { condition: true }\n").unwrap();
+        zip.start_file("suricata/demo.rules", options).unwrap();
+        zip.write_all(
+            b"alert tls any any -> any any (msg:\"Demo\"; tls.sni; content:\"a\"; sid:990001; rev:1;)\n",
+        )
+        .unwrap();
+        for file in ["hashes.txt", "ips.txt", "domains.txt", "paths_regex.txt"] {
+            zip.start_file(format!("ioc/{file}"), options).unwrap();
+            zip.write_all(b"\n").unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    let archive = cursor.into_inner();
+    let mut catalog = catalog_for("hunting-pack", current_os(), &archive);
+    catalog.packs[0]
+        .engine
+        .as_mut()
+        .unwrap()
+        .suricata_rules_path = Some("hunting-pack/suricata".to_string());
+    catalog.validate().unwrap();
+
+    let outcome =
+        install_pack_archive_bytes(&catalog, "hunting-pack", temp.path(), &archive).unwrap();
+    assert!(outcome.current_dir.join("suricata/demo.rules").is_file());
+}
+
+#[test]
+fn catalog_and_pack_reject_invalid_or_missing_suricata_rules_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive = pack_zip(current_os(), "no-suricata");
+    let mut catalog = catalog_for("no-suricata", current_os(), &archive);
+    catalog.packs[0]
+        .engine
+        .as_mut()
+        .unwrap()
+        .suricata_rules_path = Some("../suricata".to_string());
+    assert!(catalog.validate().is_err());
+
+    catalog.packs[0]
+        .engine
+        .as_mut()
+        .unwrap()
+        .suricata_rules_path = Some("no-suricata/suricata".to_string());
+    catalog.validate().unwrap();
+    let err = install_pack_archive_bytes(&catalog, "no-suricata", temp.path(), &archive)
+        .expect_err("missing suricata directory declared in engine must fail");
+    assert!(err.to_string().contains("suricata"));
 }

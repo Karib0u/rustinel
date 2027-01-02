@@ -28,8 +28,14 @@
 //!   changed rules halfway through would not be reproducible.
 //! - Alert-only process-context enrichment, which needs the live process cache.
 //!
+//! A `pcap` or `pcapng` file replays the same way. [`crate::netinspect`] turns
+//! its TLS and SSH handshakes, HTTP hosts, and DNS messages into events, and
+//! nothing else in it is evaluated.
+//!
 //! Results never reach the live alert log; see [`output`].
 
+mod capture_file;
+pub mod crypto_report;
 mod output;
 mod recording;
 
@@ -43,18 +49,21 @@ use crate::config::AppConfig;
 use crate::engine::{Engine, EventDetectors};
 use crate::ioc::IocEngine;
 use crate::models::ecs::ReplayProvenance;
-use crate::models::DetectionEngine;
+use crate::models::{CanonicalEvent, DetectionEngine};
 use crate::utils::fs::{
     create_new_output_file, path_is_occupied, restrict_file_permissions, same_file,
 };
+use crate::vocab::Platform;
 
+use capture_file::CaptureFile;
 pub use output::Format;
 pub use recording::Recording;
 
 /// Arguments accepted by `rustinel replay`.
 #[derive(Debug, Clone, Default)]
 pub struct ReplayOptions {
-    /// Recording payload to replay. Its manifest sidecar is found next to it.
+    /// Recording payload to replay, whose manifest sidecar is found next to it,
+    /// or a `pcap` or `pcapng` file.
     pub recording: PathBuf,
     /// Explicit configuration file path, selecting a detector set to compare
     /// against the configured one.
@@ -76,12 +85,39 @@ pub struct ReplayReport {
     pub sigma_alerts: u64,
     /// Alerts from the inline IOC checks.
     pub ioc_alerts: u64,
+    /// Alerts from the Suricata-lite engine.
+    pub suricata_alerts: u64,
+}
+
+/// What a replay reads its events from.
+enum Input {
+    Recording(Box<Recording>),
+    CaptureFile(CaptureFile),
+}
+
+impl Input {
+    fn open(path: &Path) -> anyhow::Result<Self> {
+        if CaptureFile::recognizes(path) {
+            CaptureFile::open(path).map(Self::CaptureFile)
+        } else {
+            Recording::open(path).map(Box::new).map(Self::Recording)
+        }
+    }
+
+    /// The files this input reads, which an output must not alias.
+    fn paths(&self) -> Vec<&Path> {
+        match self {
+            Self::Recording(recording) => vec![recording.payload_path(), recording.manifest_path()],
+            Self::CaptureFile(capture) => vec![capture.path()],
+        }
+    }
 }
 
 /// A prepared replay: a verified recording and the detectors to evaluate it
 /// against, both fixed for the whole run.
 pub struct Replay {
-    recording: Recording,
+    input: Input,
+    platform: Platform,
     detectors: EventDetectors,
     /// The effective detector configuration, reported so a result set can be
     /// attributed to the rules that produced it.
@@ -98,20 +134,27 @@ impl Replay {
     /// Prepare against an already-loaded configuration, so a caller that needed
     /// the configuration first — to set up logging, say — does not load it twice.
     pub fn prepare_with_config(options: &ReplayOptions, config: AppConfig) -> anyhow::Result<Self> {
-        let recording = Recording::open(&options.recording)?;
+        let input = Input::open(&options.recording)?;
 
         if let Some(output) = options.output.as_deref() {
             ensure_output_is_not_the_alert_log(&config, output)?;
-            ensure_output_is_new(&recording, output)?;
+            ensure_output_is_new(&input.paths(), output)?;
         }
 
         // The recording carries its own platform, so Sigma logsource routing
         // follows the endpoint that was recorded rather than the host replaying
         // it. This is what lets a Windows recording be replayed anywhere.
-        let platform = recording.manifest().platform;
+        // A capture file does not name one, so it takes this host's.
+        let platform = match &input {
+            Input::Recording(recording) => recording.manifest().platform,
+            Input::CaptureFile(_) => capture_file::host_platform(),
+        };
         let mut sigma =
             Engine::new_for_platform_with_match_debug(platform, config.alerts.match_debug)
-                .with_sigma_match_mode(config.scanner.sigma_match_mode);
+                .with_sigma_match_mode(config.scanner.sigma_match_mode)
+                .with_network_inspection(
+                    config.network_inspection.enabled || matches!(input, Input::CaptureFile(_)),
+                );
 
         let mut configuration = Vec::new();
 
@@ -163,6 +206,36 @@ impl Replay {
             configuration.push("  ioc        disabled by configuration".to_string());
         }
 
+        let suricata = if config.scanner.suricata_enabled {
+            let engine = crate::suricata::load_rules(
+                &config.scanner.suricata_rules_path,
+                &config.scanner.suricata_home_net,
+                true,
+            )
+            .with_context(|| {
+                format!(
+                    "failed to load Suricata rules from {}",
+                    config.scanner.suricata_rules_path.display()
+                )
+            })?;
+            let r = engine.report();
+            configuration.push(format!(
+                "  suricata   {} active / {} total rules from {}",
+                r.active_rules,
+                r.total_rules,
+                config.scanner.suricata_rules_path.display(),
+            ));
+            engine
+        } else {
+            crate::suricata::SuricataEngine::disabled()
+        };
+
+        if matches!(input, Input::CaptureFile(_)) {
+            configuration.push(
+                "  events     TLS and SSH handshakes, HTTP/1.x hosts, and DNS over UDP; nothing else is read"
+                    .to_string(),
+            );
+        }
         configuration.push(
             "  skipped    YARA and hash IOC checks; a recording holds events, not file artifacts"
                 .to_string(),
@@ -172,15 +245,17 @@ impl Replay {
         configuration.push("  dedup      disabled; every detector match is reported".to_string());
 
         Ok(Self {
-            recording,
-            detectors: EventDetectors::new(Arc::new(sigma), Arc::new(ioc)),
+            input,
+            platform,
+            detectors: EventDetectors::new(Arc::new(sigma), Arc::new(ioc))
+                .with_suricata(Arc::new(suricata)),
             configuration,
         })
     }
 
-    /// The recording this replay will evaluate.
-    pub fn recording(&self) -> &Recording {
-        &self.recording
+    /// The platform whose Sigma logsources apply.
+    pub fn platform(&self) -> Platform {
+        self.platform
     }
 
     /// The effective detector configuration, one report line per entry.
@@ -198,49 +273,87 @@ impl Replay {
         writer.header(&self.header())?;
 
         let mut report = ReplayReport::default();
-        for event in self.recording.events()? {
-            let event = event?;
-            report.events += 1;
-
-            for alert in self.detectors.evaluate(&event) {
-                report.alerts += 1;
-                match alert.engine {
-                    // Exhaustive on purpose: a detector added later has to
-                    // decide how a replay counts it. YARA cannot appear here,
-                    // because replay never runs it.
-                    DetectionEngine::Sigma | DetectionEngine::Yara => report.sigma_alerts += 1,
-                    DetectionEngine::Ioc => report.ioc_alerts += 1,
+        let mut notes = Vec::new();
+        match &self.input {
+            Input::Recording(recording) => {
+                for event in recording.events()? {
+                    self.evaluate(&event?, &mut report, &mut writer)?;
                 }
-                writer.alert(report.alerts as usize, &alert)?;
+            }
+            Input::CaptureFile(capture) => {
+                notes = capture.replay(self.platform, |event| {
+                    self.evaluate(&event, &mut report, &mut writer)
+                })?;
             }
         }
 
-        writer.summary(&summary_lines(&report))?;
+        notes.extend(summary_lines(&report));
+        writer.summary(&notes)?;
         writer.flush()?;
         Ok(report)
     }
 
+    fn evaluate(
+        &self,
+        event: &CanonicalEvent,
+        report: &mut ReplayReport,
+        writer: &mut output::ReplayWriter<'_>,
+    ) -> anyhow::Result<()> {
+        report.events += 1;
+        for alert in self.detectors.evaluate(event) {
+            report.alerts += 1;
+            match alert.engine {
+                // Exhaustive on purpose: a detector added later has to decide
+                // how a replay counts it. YARA cannot appear here, because
+                // replay never runs it.
+                DetectionEngine::Sigma | DetectionEngine::Yara => report.sigma_alerts += 1,
+                DetectionEngine::Ioc => report.ioc_alerts += 1,
+                DetectionEngine::Suricata => report.suricata_alerts += 1,
+            }
+            writer.alert(report.alerts as usize, &alert)?;
+        }
+        Ok(())
+    }
+
     fn provenance(&self) -> ReplayProvenance {
-        let manifest = self.recording.manifest();
+        let (recording, recorded_at) = match &self.input {
+            Input::Recording(recording) => {
+                let manifest = recording.manifest();
+                (manifest.payload.clone(), manifest.started_at.clone())
+            }
+            Input::CaptureFile(capture) => (capture.name(), capture.started_at().to_string()),
+        };
         ReplayProvenance {
-            recording: manifest.payload.clone(),
-            platform: manifest.platform.as_str().to_string(),
-            recorded_at: manifest.started_at.clone(),
+            recording,
+            platform: self.platform.as_str().to_string(),
+            recorded_at,
         }
     }
 
     fn header(&self) -> Vec<String> {
-        let manifest = self.recording.manifest();
-        let mut lines = vec![
-            format!("Replay of {}", self.recording.payload_path().display()),
-            format!(
-                "  recorded   {} events on {} at {} by Rustinel v{}",
-                manifest.events.written,
-                manifest.platform.as_str(),
-                manifest.started_at,
-                manifest.rustinel_version,
-            ),
-        ];
+        let mut lines = match &self.input {
+            Input::Recording(recording) => {
+                let manifest = recording.manifest();
+                vec![
+                    format!("Replay of {}", recording.payload_path().display()),
+                    format!(
+                        "  recorded   {} events on {} at {} by Rustinel v{}",
+                        manifest.events.written,
+                        manifest.platform.as_str(),
+                        manifest.started_at,
+                        manifest.rustinel_version,
+                    ),
+                ]
+            }
+            Input::CaptureFile(capture) => vec![
+                format!("Replay of {}", capture.path().display()),
+                format!("  captured   packets from {}", capture.started_at()),
+                format!(
+                    "  platform   {}, this host's; a capture file does not name one",
+                    self.platform.as_str()
+                ),
+            ],
+        };
         lines.extend(self.configuration.iter().cloned());
         lines
     }
@@ -318,10 +431,18 @@ pub fn run_cli(options: ReplayOptions) -> anyhow::Result<()> {
 }
 
 fn summary_lines(report: &ReplayReport) -> Vec<String> {
+    let breakdown = if report.suricata_alerts > 0 {
+        format!(
+            "{} sigma, {} ioc, {} suricata",
+            report.sigma_alerts, report.ioc_alerts, report.suricata_alerts
+        )
+    } else {
+        format!("{} sigma, {} ioc", report.sigma_alerts, report.ioc_alerts)
+    };
     vec![
         format!(
-            "{} events replayed, {} alerts ({} sigma, {} ioc)",
-            report.events, report.alerts, report.sigma_alerts, report.ioc_alerts
+            "{} events replayed, {} alerts ({breakdown})",
+            report.events, report.alerts
         ),
         "Replay results: not live detections, and not written to the alert log.".to_string(),
     ]
@@ -347,8 +468,8 @@ fn ensure_output_is_not_the_alert_log(config: &AppConfig, output: &Path) -> anyh
 
 /// Refuse an output that is, or aliases, the recording being replayed, or that
 /// already exists. Replay never overwrites: results are evidence too.
-fn ensure_output_is_new(recording: &Recording, output: &Path) -> anyhow::Result<()> {
-    for input in [recording.payload_path(), recording.manifest_path()] {
+fn ensure_output_is_new(inputs: &[&Path], output: &Path) -> anyhow::Result<()> {
+    for input in inputs {
         if same_file(input, output) {
             bail!(
                 "replay output {} is the same file as the recording input {}",
@@ -391,6 +512,7 @@ mod tests {
             alerts: 3,
             sigma_alerts: 2,
             ioc_alerts: 1,
+            suricata_alerts: 0,
         });
 
         assert_eq!(lines[0], "12 events replayed, 3 alerts (2 sigma, 1 ioc)");

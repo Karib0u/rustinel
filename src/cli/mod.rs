@@ -88,8 +88,8 @@ pub enum Commands {
     /// recording made on one endpoint can be replayed anywhere, as often as the
     /// rules being developed against it change.
     Replay {
-        /// Recording to replay, as written by `rustinel capture`.
-        /// Its manifest sidecar must sit next to it.
+        /// Recording to replay, as written by `rustinel capture`, with its
+        /// manifest sidecar next to it, or a `pcap` or `pcapng` file.
         #[arg(value_name = "RECORDING")]
         recording: std::path::PathBuf,
         /// Write ECS NDJSON alerts here instead of a console alert list.
@@ -110,6 +110,16 @@ pub enum Commands {
     Sigma {
         #[command(subcommand)]
         action: SigmaAction,
+    },
+    /// Inspect Suricata rule compatibility
+    Suricata {
+        #[command(subcommand)]
+        action: SuricataAction,
+    },
+    /// Cryptographic posture and post-quantum readiness reports
+    Crypto {
+        #[command(subcommand)]
+        action: CryptoAction,
     },
     /// Manage the native service (SCM on Windows, systemd on Linux, launchd on macOS)
     Service {
@@ -145,6 +155,38 @@ pub enum SigmaAction {
         /// Sigma rules directory; defaults to scanner.sigma_rules_path
         #[arg(long, value_name = "PATH")]
         rules: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(clap::Subcommand, Clone)]
+pub enum SuricataAction {
+    /// Explain which Suricata rules can fire in Rustinel's Suricata-lite engine
+    ///
+    /// Exits 0 when every rule is active, 1 when rules are skipped for
+    /// unsupported protocols, keywords, or PCRE constructs, and 2 on parse errors.
+    Doctor {
+        /// Emit structured JSON output
+        #[arg(long)]
+        json: bool,
+        /// Suricata rules directory or `.rules` file; defaults to scanner.suricata_rules_path
+        #[arg(long, value_name = "PATH")]
+        rules: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(clap::Subcommand, Clone)]
+pub enum CryptoAction {
+    /// Summarize TLS, QUIC, and SSH cryptographic posture and PQC readiness
+    ///
+    /// Reads either a `rustinel capture` NDJSON recording or a `pcap`/`pcapng`
+    /// file. Exits 0 when no NIST Disallowed Now findings exist, or 1 otherwise.
+    Report {
+        /// Recording or packet capture file to analyze
+        #[arg(value_name = "RECORDING")]
+        recording: std::path::PathBuf,
+        /// Emit structured JSON output
+        #[arg(long)]
+        json: bool,
     },
 }
 

@@ -581,6 +581,9 @@ pub struct TelemetrySnapshot {
     /// reader never started, and on snapshots written before #644.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linux_journal: Option<super::LinuxJournalSnapshot>,
+    /// Live handshake reading. Absent when disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_inspection: Option<super::NetworkInspectionSnapshot>,
     /// OpenProcess event volume and attribution gaps. Absent when disabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_process_access: Option<ProcessAccessSnapshot>,
@@ -666,6 +669,7 @@ impl TelemetrySnapshot {
             macos_collectors: sensors.macos_collectors,
             windows_event_log: sensors.windows_event_log,
             linux_journal: sensors.linux_journal,
+            network_inspection: sensors.network_inspection,
             windows_process_access: sensors.windows_process_access,
             windows_process_correlation: sensors.process_correlation,
             windows_process_command_line: sensors.process_command_line,
@@ -768,6 +772,10 @@ impl TelemetrySnapshot {
                 .retention_wraps
                 .saturating_add(journal.decode_errors);
             total = total.saturating_add(journal_loss);
+        }
+
+        if let Some(inspection) = &self.network_inspection {
+            total = total.saturating_add(inspection.lost());
         }
 
         total
@@ -904,6 +912,7 @@ pub struct SensorTelemetry {
     pub macos_collectors: Option<super::MacosCollectorSnapshot>,
     pub windows_event_log: Vec<super::EventLogSnapshot>,
     pub linux_journal: Option<super::LinuxJournalSnapshot>,
+    pub network_inspection: Option<super::NetworkInspectionSnapshot>,
     pub windows_etw_events_lost: u64,
 }
 
@@ -1051,6 +1060,7 @@ mod tests {
             macos_collectors: None,
             windows_event_log: Vec::new(),
             linux_journal: None,
+            network_inspection: None,
             windows_process_access: None,
             windows_process_correlation: Default::default(),
             windows_process_command_line: None,

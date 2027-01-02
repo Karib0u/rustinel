@@ -23,11 +23,11 @@ use anyhow::{anyhow, Result};
 use tokio::sync::mpsc::Sender;
 use tracing::{error, info, warn};
 
-use super::packet::{
-    self, ParsedPacket, Transport, DLT_EN10MB, DLT_NULL, DLT_RAW, TCP_FLAG_ACK, TCP_FLAG_SYN,
-};
 use super::socket;
 use crate::models::{DnsQueryFields, NetworkConnectionFields};
+use crate::sensor::packet::{
+    self, ParsedPacket, Transport, DLT_EN10MB, DLT_NULL, DLT_RAW, TCP_FLAG_ACK, TCP_FLAG_SYN,
+};
 use crate::sensor::{Platform, RawEvent, RawPayload, Sensor, SensorAction, SensorNormalization};
 
 /// Sysmon-compatible event ID emitted for network-connect events.
@@ -80,9 +80,10 @@ const BIOCGSTATS: libc::c_ulong = 0x4008_426f; // _IOR('B', 111, struct bpf_stat
 const BIOCIMMEDIATE: libc::c_ulong = 0x8004_4270; // _IOW('B', 112, u_int)
 
 // struct bpf_hdr field offsets on 64-bit macOS (sizeof == 20; bh_tstamp is a
-// 32-bit timeval, so caplen/hdrlen sit earlier than a 64-bit timeval suggests).
-// The packet payload starts bh_hdrlen bytes into each record.
+// 32-bit timeval, so caplen/datalen/hdrlen sit earlier than a 64-bit timeval
+// suggests). The packet payload starts bh_hdrlen bytes into each record.
 const BH_CAPLEN_OFFSET: usize = 8;
+const BH_DATALEN_OFFSET: usize = 12;
 const BH_HDRLEN_OFFSET: usize = 16;
 /// Smallest prefix needed to read bh_caplen and bh_hdrlen from a record.
 const BPF_HDR_FIELDS_LEN: usize = 18;
@@ -328,11 +329,26 @@ fn filter_for_link_type(link_type: u32) -> Option<&'static [BpfInsn]> {
     }
 }
 
+/// Bounded cache of recently attributed TCP flows `(local, remote) -> pid` so
+/// live handshake inspection inherits the attribution worker's `libproc` lookup
+/// without blocking the BPF read thread.
+const FLOW_PID_CACHE_CAP: usize = 4_096;
+type FlowTuple = ((std::net::IpAddr, u16), (std::net::IpAddr, u16));
+type FlowPidCache = Arc<Mutex<std::collections::HashMap<FlowTuple, u32>>>;
+
+/// Destination for full TCP frames when `network_inspection.enabled` is true.
+#[derive(Clone)]
+pub struct PacketTap {
+    pub frames: Sender<crate::sensor::stream::NetworkInput>,
+}
+
 /// macOS `/dev/bpf` network/DNS sensor. Implements [`Sensor`].
 pub struct BpfSensor {
     shutdown: Arc<AtomicBool>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     collectors: crate::telemetry::MacosCollectors,
+    network_inspection: Arc<crate::telemetry::NetworkInspectionHealth>,
+    packet_tap: Mutex<Option<PacketTap>>,
 }
 
 impl BpfSensor {
@@ -340,6 +356,7 @@ impl BpfSensor {
     pub fn with_host_state(host: &crate::state::HostState) -> Self {
         Self {
             collectors: Arc::clone(&host.macos_collectors),
+            network_inspection: Arc::clone(&host.network_inspection),
             ..Self::new()
         }
     }
@@ -349,7 +366,14 @@ impl BpfSensor {
             shutdown: Arc::new(AtomicBool::new(false)),
             threads: Mutex::new(Vec::new()),
             collectors: Default::default(),
+            network_inspection: Default::default(),
+            packet_tap: Mutex::new(None),
         }
+    }
+
+    /// Forward full TCP frames to `tap` for live TLS and SSH handshake inspection.
+    pub fn tap_packets(&mut self, tap: PacketTap) {
+        *self.packet_tap.get_mut().unwrap_or_else(|e| e.into_inner()) = Some(tap);
     }
 }
 
@@ -369,15 +393,29 @@ impl Sensor for BpfSensor {
     fn start(&self, tx: Sender<RawEvent>) -> Result<()> {
         let interfaces = capture_interfaces()?;
         let mut threads = self.threads.lock().expect("bpf thread mutex poisoned");
+        let packet_tap = self
+            .packet_tap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let flow_pids: FlowPidCache = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let (attribution_tx, attribution_rx) = std::sync::mpsc::sync_channel(ATTRIBUTION_QUEUE_CAP);
         let worker_tx = tx.clone();
+        let worker_pids = Arc::clone(&flow_pids);
         let attribution_worker = std::thread::Builder::new()
             .name("rustinel-bpf-attr".to_string())
-            .spawn(move || run_attribution_worker(attribution_rx, worker_tx))
+            .spawn(move || run_attribution_worker(attribution_rx, worker_tx, worker_pids))
             .map_err(|e| warn!("failed to spawn bpf attribution worker: {e}"))
             .ok();
 
-        let mut supervisor = Supervisor::new(tx, attribution_tx, Arc::clone(&self.collectors));
+        let mut supervisor = Supervisor::new(
+            tx,
+            attribution_tx,
+            Arc::clone(&self.collectors),
+            Arc::clone(&self.network_inspection),
+            packet_tap,
+            flow_pids,
+        );
         supervisor.reconcile(&interfaces, Instant::now());
         let started = supervisor.has_workers();
         let mut result = if started {
@@ -438,6 +476,9 @@ struct Supervisor {
     workers: BTreeMap<String, Worker>,
     retries: BTreeMap<String, Retry>,
     collectors: crate::telemetry::MacosCollectors,
+    network_inspection: Arc<crate::telemetry::NetworkInspectionHealth>,
+    packet_tap: Option<PacketTap>,
+    flow_pids: FlowPidCache,
 }
 
 impl Supervisor {
@@ -445,9 +486,15 @@ impl Supervisor {
         tx: Sender<RawEvent>,
         attribution_tx: SyncSender<AttributionJob>,
         collectors: crate::telemetry::MacosCollectors,
+        network_inspection: Arc<crate::telemetry::NetworkInspectionHealth>,
+        packet_tap: Option<PacketTap>,
+        flow_pids: FlowPidCache,
     ) -> Self {
         Self {
             collectors,
+            network_inspection,
+            packet_tap,
+            flow_pids,
             tx,
             attribution_tx,
             workers: BTreeMap::new(),
@@ -551,7 +598,7 @@ impl Supervisor {
     }
 
     fn spawn_worker(&self, interface: &str) -> Result<Worker> {
-        let device = BpfDevice::open(interface)?;
+        let device = BpfDevice::open(interface, self.packet_tap.is_some())?;
         set_interface_status(
             &self.collectors,
             interface,
@@ -560,15 +607,30 @@ impl Supervisor {
             None,
         );
         info!(interface = %interface, link_type = device.link_type,
-            buffer_len = device.buffer_len, "bpf capture device ready");
+            buffer_len = device.buffer_len, network_inspection = self.packet_tap.is_some(),
+            "bpf capture device ready");
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let tx = self.tx.clone();
         let attribution_tx = self.attribution_tx.clone();
         let collectors = Arc::clone(&self.collectors);
+        let network_inspection = Arc::clone(&self.network_inspection);
+        let packet_tap = self.packet_tap.clone();
+        let flow_pids = Arc::clone(&self.flow_pids);
         let handle = std::thread::Builder::new()
             .name(format!("rustinel-bpf-{interface}"))
-            .spawn(move || run_capture(device, tx, worker_stop, attribution_tx, collectors))
+            .spawn(move || {
+                run_capture(
+                    device,
+                    tx,
+                    worker_stop,
+                    attribution_tx,
+                    collectors,
+                    network_inspection,
+                    packet_tap,
+                    flow_pids,
+                )
+            })
             .map_err(|e| anyhow!("failed to spawn bpf capture thread: {e}"))?;
         Ok(Worker {
             stop,
@@ -801,7 +863,7 @@ struct BpfDevice {
 }
 
 impl BpfDevice {
-    fn open(interface: &str) -> Result<Self> {
+    fn open(interface: &str, inspect_payloads: bool) -> Result<Self> {
         let fd = open_bpf_device()?;
         // BIOCSBLEN must be set before binding the interface; the kernel may
         // adjust the requested size, so use the value it reports back.
@@ -821,11 +883,14 @@ impl BpfDevice {
                     format!("unsupported BPF link type {link_type}"),
                 ));
             }
-            // Install a coarse kernel filter right after binding so the kernel
-            // drops everything but SYNs and port-53 traffic before it reaches
-            // userspace, including `lo0` / `utun*` (`DLT_NULL` / `DLT_RAW`).
-            if let Some(filter) = filter_for_link_type(link_type) {
-                set_filter(fd, filter)?;
+            // When live L7 inspection is off, install the coarse SYN/port-53
+            // kernel filter so the kernel drops bulk data before userspace.
+            // When inspection is enabled, leave frames unfiltered so full
+            // Ethernet frames and multi-segment PQ TLS ClientHellos arrive intact.
+            if !inspect_payloads {
+                if let Some(filter) = filter_for_link_type(link_type) {
+                    set_filter(fd, filter)?;
+                }
             }
             // Leave immediate mode disabled so the kernel batches frames in the
             // 256 KiB BPF buffer and flushes on `READ_TIMEOUT` (50 ms) instead
@@ -978,12 +1043,16 @@ struct AttributionJob {
 /// Socket-to-process attribution is offloaded to a dedicated worker so the
 /// `O(processes x descriptors)` scan never blocks draining the bpf device,
 /// which is exactly when the kernel would otherwise drop packets.
+#[allow(clippy::too_many_arguments)]
 fn run_capture(
     device: BpfDevice,
     tx: Sender<RawEvent>,
     shutdown: Arc<AtomicBool>,
     attribution_tx: SyncSender<AttributionJob>,
     collectors: crate::telemetry::MacosCollectors,
+    network_inspection: Arc<crate::telemetry::NetworkInspectionHealth>,
+    packet_tap: Option<PacketTap>,
+    flow_pids: FlowPidCache,
 ) {
     let mut stats = crate::telemetry::macos::BpfStatsTracker::default();
     poll_stats(&device, &mut stats, &collectors);
@@ -1059,8 +1128,18 @@ fn run_capture(
             continue;
         }
         let data = &buf[..n as usize];
-        for_each_packet(data, |event_time, packet| {
-            handle_packet(device.link_type, event_time, packet, &tx, &attribution_tx)
+        for_each_packet(data, |event_time, packet, wire_len| {
+            handle_packet(
+                device.link_type,
+                event_time,
+                packet,
+                wire_len,
+                &tx,
+                &attribution_tx,
+                packet_tap.as_ref(),
+                &network_inspection,
+                &flow_pids,
+            )
         });
     }
 
@@ -1085,23 +1164,28 @@ fn run_capture(
 /// Each wake-up drains everything already queued and resolves the whole batch
 /// against one [`socket::SocketOwnerCache`], so a burst of connections costs
 /// one system-wide scan rather than one per connection.
-fn run_attribution_worker(rx: Receiver<AttributionJob>, tx: Sender<RawEvent>) {
+fn run_attribution_worker(
+    rx: Receiver<AttributionJob>,
+    tx: Sender<RawEvent>,
+    flow_pids: FlowPidCache,
+) {
     let mut cache = socket::SocketOwnerCache::new(socket::INVENTORY_TTL);
     while let Ok(job) = rx.recv() {
         for mut job in std::iter::once(job).chain(rx.try_iter()) {
-            apply_socket_owner(&mut cache, &mut job.event, job.flow);
+            apply_socket_owner(&mut cache, &mut job.event, job.flow, &flow_pids);
             try_send(&tx, job.event);
         }
     }
 }
 
 /// Iterate the packets in a bpf read buffer, calling `handle` with each
-/// captured frame. Records are prefixed with a `struct bpf_hdr` and aligned to
-/// `BPF_ALIGNMENT` (4 bytes) boundaries.
-fn for_each_packet(buf: &[u8], mut handle: impl FnMut(SystemTime, &[u8])) {
+/// captured frame and its original wire length. Records are prefixed with a
+/// `struct bpf_hdr` and aligned to `BPF_ALIGNMENT` (4 bytes) boundaries.
+fn for_each_packet(buf: &[u8], mut handle: impl FnMut(SystemTime, &[u8], usize)) {
     let mut offset = 0usize;
     while offset + BPF_HDR_FIELDS_LEN <= buf.len() {
         let caplen = read_u32(buf, offset + BH_CAPLEN_OFFSET) as usize;
+        let datalen = read_u32(buf, offset + BH_DATALEN_OFFSET) as usize;
         let hdrlen = read_u16(buf, offset + BH_HDRLEN_OFFSET) as usize;
         let seconds = u64::from(read_u32(buf, offset));
         let micros = read_u32(buf, offset + 4).min(999_999);
@@ -1112,7 +1196,7 @@ fn for_each_packet(buf: &[u8], mut handle: impl FnMut(SystemTime, &[u8])) {
             Some(end) if end <= buf.len() && start <= buf.len() => end,
             _ => break,
         };
-        handle(event_time, &buf[start..end]);
+        handle(event_time, &buf[start..end], datalen.max(caplen));
 
         let advance = bpf_word_align(hdrlen + caplen);
         if advance == 0 {
@@ -1125,12 +1209,17 @@ fn for_each_packet(buf: &[u8], mut handle: impl FnMut(SystemTime, &[u8])) {
 /// Parse a captured frame and emit any resulting [`RawEvent`].
 ///
 /// Network and DNS events share the off-thread socket attribution path.
+#[allow(clippy::too_many_arguments)]
 fn handle_packet(
     link_type: u32,
     event_time: SystemTime,
     frame: &[u8],
+    wire_len: usize,
     tx: &Sender<RawEvent>,
     attribution_tx: &SyncSender<AttributionJob>,
+    packet_tap: Option<&PacketTap>,
+    network_inspection: &crate::telemetry::NetworkInspectionHealth,
+    flow_pids: &FlowPidCache,
 ) {
     let Some(parsed) = packet::parse(link_type, frame) else {
         return;
@@ -1142,6 +1231,65 @@ fn handle_packet(
     if let Some(event) = build_dns_event(&parsed, event_time) {
         enqueue_attribution(attribution_tx, tx, event, flow);
     }
+    if let Some(tap) = packet_tap {
+        if !parsed.src_ip.is_loopback() && !parsed.dst_ip.is_loopback() {
+            if let Transport::Tcp {
+                src_port, dst_port, ..
+            } = parsed.transport
+            {
+                let (process, outbound) = lookup_flow_pid(
+                    flow_pids,
+                    (parsed.src_ip, src_port),
+                    (parsed.dst_ip, dst_port),
+                );
+                let time_ns = event_time
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos() as u64);
+                let input = crate::sensor::stream::NetworkInput::Frame(
+                    crate::sensor::stream::PacketFrame {
+                        time_ns,
+                        link_type,
+                        wire_len,
+                        payload: frame.to_vec(),
+                        process,
+                        outbound,
+                    },
+                );
+                if tap.frames.try_send(input).is_err() {
+                    network_inspection.update(|s| s.queue_dropped += 1);
+                }
+            }
+        }
+    }
+}
+
+fn lookup_flow_pid(
+    flow_pids: &FlowPidCache,
+    src: (std::net::IpAddr, u16),
+    dst: (std::net::IpAddr, u16),
+) -> (Option<crate::sensor::stream::StreamProcess>, Option<bool>) {
+    let guard = flow_pids.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&pid) = guard.get(&(src, dst)) {
+        return (
+            Some(crate::sensor::stream::StreamProcess {
+                pid,
+                start_time: 0,
+                uid: None,
+            }),
+            Some(true),
+        );
+    }
+    if let Some(&pid) = guard.get(&(dst, src)) {
+        return (
+            Some(crate::sensor::stream::StreamProcess {
+                pid,
+                start_time: 0,
+                uid: None,
+            }),
+            Some(false),
+        );
+    }
+    (None, None)
 }
 
 /// Hand a connection event to the attribution worker, falling back to emitting
@@ -1170,10 +1318,24 @@ fn apply_socket_owner(
     cache: &mut socket::SocketOwnerCache,
     event: &mut RawEvent,
     flow: socket::Flow,
+    flow_pids: &FlowPidCache,
 ) {
     let Some(owner) = cache.find_socket_owner(flow) else {
         return;
     };
+    if flow.protocol == socket::Protocol::Tcp {
+        let mut guard = flow_pids.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= FLOW_PID_CACHE_CAP {
+            guard.clear();
+        }
+        guard.insert(
+            (
+                (flow.local_ip, flow.local_port),
+                (flow.remote_ip, flow.remote_port),
+            ),
+            owner.pid,
+        );
+    }
     event.pid = Some(owner.pid);
     match &mut event.payload {
         RawPayload::Network(fields) => {
@@ -1280,6 +1442,7 @@ fn build_network_event(packet: &ParsedPacket, event_time: SystemTime) -> Option<
             // which. Guessing `true` would make every inbound connection to a
             // local listener match an `Initiated: 'true'` rule.
             initiated: None,
+            http: None,
         }),
     })
 }
@@ -1400,7 +1563,14 @@ mod tests {
     fn supervisor() -> Supervisor {
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let (attribution_tx, _attribution_rx) = std::sync::mpsc::sync_channel(1);
-        Supervisor::new(tx, attribution_tx, Default::default())
+        Supervisor::new(
+            tx,
+            attribution_tx,
+            Default::default(),
+            Default::default(),
+            None,
+            Default::default(),
+        )
     }
 
     #[test]
@@ -1464,7 +1634,9 @@ mod tests {
         buf.extend(bpf_record(&[9, 8, 7, 6, 5]));
 
         let mut packets: Vec<Vec<u8>> = Vec::new();
-        for_each_packet(&buf, |_event_time, packet| packets.push(packet.to_vec()));
+        for_each_packet(&buf, |_event_time, packet, _wire_len| {
+            packets.push(packet.to_vec())
+        });
 
         assert_eq!(packets, vec![vec![1, 2, 3], vec![9, 8, 7, 6, 5]]);
     }
@@ -1476,7 +1648,9 @@ mod tests {
         record[4..8].copy_from_slice(&123_456u32.to_ne_bytes());
 
         let mut timestamps = Vec::new();
-        for_each_packet(&record, |event_time, _packet| timestamps.push(event_time));
+        for_each_packet(&record, |event_time, _packet, _wire_len| {
+            timestamps.push(event_time)
+        });
 
         assert_eq!(
             timestamps,
@@ -1490,7 +1664,7 @@ mod tests {
         buf.extend_from_slice(&[0u8; 5]); // shorter than a header
 
         let mut count = 0;
-        for_each_packet(&buf, |_event_time, _packet| count += 1);
+        for_each_packet(&buf, |_event_time, _packet, _wire_len| count += 1);
         assert_eq!(count, 1);
     }
 
@@ -1502,7 +1676,7 @@ mod tests {
         buf[BH_HDRLEN_OFFSET..BH_HDRLEN_OFFSET + 2].copy_from_slice(&18u16.to_ne_bytes());
 
         let mut count = 0;
-        for_each_packet(&buf, |_event_time, _packet| count += 1);
+        for_each_packet(&buf, |_event_time, _packet, _wire_len| count += 1);
         assert_eq!(count, 0);
     }
 
@@ -1521,6 +1695,7 @@ mod tests {
             transport: Transport::Tcp {
                 src_port: 51324,
                 dst_port: 443,
+                seq: 0,
                 flags,
                 payload: &[],
             },
@@ -1771,11 +1946,23 @@ level: high
                 let event = loop {
                     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
                     let (attribution_tx, attribution_rx) = std::sync::mpsc::sync_channel(8);
-                    for_each_packet(&record, |time, packet| {
-                        handle_packet(dlt, time, packet, &tx, &attribution_tx)
+                    let health = crate::telemetry::NetworkInspectionHealth::default();
+                    let flow_pids: FlowPidCache = Default::default();
+                    for_each_packet(&record, |time, packet, wire_len| {
+                        handle_packet(
+                            dlt,
+                            time,
+                            packet,
+                            wire_len,
+                            &tx,
+                            &attribution_tx,
+                            None,
+                            &health,
+                            &flow_pids,
+                        )
                     });
                     drop(attribution_tx);
-                    run_attribution_worker(attribution_rx, tx);
+                    run_attribution_worker(attribution_rx, tx, flow_pids);
                     let event = rx.try_recv().expect("DNS event forwarded");
                     assert!(rx.try_recv().is_err(), "one event per captured record");
                     if event.pid.is_some() || Instant::now() >= deadline {

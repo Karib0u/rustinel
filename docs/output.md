@@ -55,9 +55,9 @@ One JSON object per line, following ECS 9.6.0.
 | `event.sequence` | Native sequence number, when the source has one |
 | `event.count` | Rollup alerts only: repeats suppressed by [deduplication](detection.md#deduplication) |
 | `rule.name` | Rule title |
-| `rule.id` | `sigma::<id>`, `yara::<id>`, or `ioc::<type>::<value>` |
+| `rule.id` | `sigma::<id>`, `yara::<id>`, `sid:<sid>`, or `ioc::<type>::<value>` |
 | `edr.rule.severity` | `Informational`, `Low`, `Medium`, `High`, or `Critical` |
-| `edr.rule.engine` | `Sigma`, `Yara`, or `Ioc`, or `Agent` for [sensor loss](#sensor-loss-alerts) and [ETW provider tamper](#etw-provider-tamper-alerts) alerts |
+| `edr.rule.engine` | `Sigma`, `Yara`, `Suricata`, or `Ioc`, or `Agent` for [sensor loss](#sensor-loss-alerts) and [ETW provider tamper](#etw-provider-tamper-alerts) alerts |
 | `edr.yara.scan_source` | YARA alerts only: `file` or `process_memory` |
 | `edr.event.ingest_seq` | Order in which Rustinel processed the event |
 | `edr.event.provenance` | Populated fields with fidelity limitations, see below |
@@ -216,6 +216,8 @@ The agent writes a [heartbeat file](agent-health.md#heartbeat) and [`agent::life
 | `edr.powershell.data` | Windows | Raw classic Windows PowerShell event 400 engine-start description. Sigma sees it as `Data` |
 | `edr.security` | Windows | The full decoded Security event, with Windows field names. Identity, address, process, and service values are also copied to ECS fields |
 | `edr.auth_log` | Linux | The full [authentication record](linux-auth-log.md), with its Sigma field names. User, address, process, and service values are also copied to ECS fields. `user.name` is the person acting for sudo and su, and the account logged into otherwise |
+| `tls.*`, `edr.tls.*` | All, and packet capture replay | A [TLS handshake](replay.md#replay-a-packet-capture). `tls.curve` is the negotiated group. `edr.tls.*` holds what ECS has no field for: `client.ja4`, `client.version`, `client.alpn`, `client.offered_groups`, `client.key_share_groups`, `dh_bits`, `post_quantum`, `server.certificate_expired`, and `server.certificate_self_signed` |
+| `edr.ssh.*` | All, and packet capture replay | An [SSH handshake](replay.md#ssh-fields), which ECS has no fields for |
 | `edr.process.windows_metadata` | Windows | Where the command line came from, the raw SID, and the session ID |
 | `edr.process.image_source`, `edr.process.image_truncated` | Linux | Where `process.executable` came from. `exe_file`: the executed file, resolved in the kernel. `execve`: the path as invoked, when it could not be resolved, with `image_truncated` set to `true` if it was cut. `proc`: a relative invoked path completed from `/proc` |
 | `edr.process.exec_path`, `edr.process.parent.exec_path`, `edr.process.exec_flags.*` | Linux | The path the process, or its parent, was invoked with, and the `memfd`, `unlinked`, `suid`, and `sgid` attributes of the executed file. See [Linux process fields](linux-process-fields.md) |

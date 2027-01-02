@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
 use super::fingerprint::{
-    fingerprint_dirs, fingerprint_file, fingerprint_ioc_files, normalize_path,
+    fingerprint_dirs, fingerprint_file, fingerprint_ioc_files, fingerprint_suricata, normalize_path,
 };
 use super::ReloadTarget;
 use crate::config::{IocConfig, ReloadConfig, ScannerConfig};
@@ -99,6 +99,17 @@ fn watch_targets(
             targets.push((path.clone(), notify::RecursiveMode::Recursive));
         }
     }
+    if scanner_cfg.suricata_enabled {
+        let path = &scanner_cfg.suricata_rules_path;
+        if path.is_dir() {
+            targets.push((path.clone(), notify::RecursiveMode::Recursive));
+        } else if path.is_file() {
+            let normalized = normalize_path(path);
+            if let Some(parent) = normalized.parent() {
+                targets.push((parent.to_path_buf(), notify::RecursiveMode::NonRecursive));
+            }
+        }
+    }
     if ioc_cfg.enabled {
         let mut parents = HashSet::new();
         for path in [
@@ -159,6 +170,9 @@ impl EventFilter {
         if scanner_cfg.yara_enabled {
             roots.extend(yara_dirs(scanner_cfg));
         }
+        if scanner_cfg.suricata_enabled && scanner_cfg.suricata_rules_path.is_dir() {
+            roots.push(&scanner_cfg.suricata_rules_path);
+        }
         for root in roots {
             // Backends disagree on whether they report the registered or the
             // canonical spelling, so match both.
@@ -173,6 +187,9 @@ impl EventFilter {
                 &ioc_cfg.domains_path,
                 &ioc_cfg.paths_regex_path,
             ]);
+        }
+        if scanner_cfg.suricata_enabled && !scanner_cfg.suricata_rules_path.is_dir() {
+            files.push(&scanner_cfg.suricata_rules_path);
         }
         files.extend(config_path);
         for file in files {
@@ -291,6 +308,9 @@ fn spawn_reload_poller_with_setup(
         let mut yara_fp = scanner_cfg
             .yara_enabled
             .then(|| fingerprint_dirs(yara_dirs(&scanner_cfg), &["yar", "yara"]));
+        let mut suricata_fp = scanner_cfg
+            .suricata_enabled
+            .then(|| fingerprint_suricata(&scanner_cfg.suricata_rules_path));
         let mut ioc_fp = ioc_cfg.enabled.then(|| fingerprint_ioc_files(&ioc_cfg));
         let mut config_fp = config_path.as_ref().map(|path| fingerprint_file(path));
 
@@ -361,6 +381,16 @@ fn spawn_reload_poller_with_setup(
                 if yara_fp.as_ref() != Some(&next) {
                     yara_fp = Some(next);
                     if reload_tx.send(ReloadTarget::Yara).is_err() {
+                        break;
+                    }
+                }
+            }
+
+            if scanner_cfg.suricata_enabled {
+                let next = fingerprint_suricata(&scanner_cfg.suricata_rules_path);
+                if suricata_fp.as_ref() != Some(&next) {
+                    suricata_fp = Some(next);
+                    if reload_tx.send(ReloadTarget::Suricata).is_err() {
                         break;
                     }
                 }

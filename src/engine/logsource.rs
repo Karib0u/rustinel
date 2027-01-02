@@ -251,6 +251,8 @@ impl Engine {
                 | "wmi_event"
                 | "service_creation"
                 | "task_creation"
+                | "tls_handshake"
+                | "ssh_handshake"
         )
     }
 
@@ -406,6 +408,16 @@ impl Engine {
             ],
         };
 
+        if self.network_inspection {
+            for category in ["tls_handshake", "ssh_handshake"] {
+                tuples.push(LogSourceKey::from_parts(
+                    Some(platform_product(self.platform)),
+                    None,
+                    Some(category),
+                ));
+            }
+        }
+
         tuples.push(LogSourceKey::from_parts(
             None,
             Some("connection"),
@@ -445,6 +457,13 @@ impl Engine {
     pub(crate) fn is_known_but_inactive_logsource(&self, logsource: &LogSourceKey) -> bool {
         let category = logsource.category.as_deref();
         let service = logsource.service.as_deref();
+
+        // Without network inspection only the replay of a capture file reads
+        // handshakes, so the rules load and a live agent reports them as
+        // unbacked.
+        if matches!(category, Some("tls_handshake" | "ssh_handshake")) && service.is_none() {
+            return true;
+        }
 
         match self.platform {
             // macOS shares the Linux collector model.
@@ -800,6 +819,13 @@ impl Engine {
                     Some("windows"),
                     Some("application"),
                     None,
+                ));
+            }
+            EventCategory::TlsHandshake | EventCategory::SshHandshake => {
+                aliases.push(LogSourceKey::from_parts(
+                    Some(platform_product(platform)),
+                    None,
+                    Some(crate::field_availability::category_name(category)),
                 ));
             }
             // Every record in the auth and authpriv facilities is `auth`;

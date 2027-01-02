@@ -8,6 +8,8 @@ mod live;
 pub mod logging;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+mod netinspect;
 mod orchestration;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod pipeline;

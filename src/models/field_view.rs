@@ -94,6 +94,8 @@ pub enum CanonicalField {
     GrandparentCommandLine,
     GrandparentImage,
     Hashes,
+    Hassh,
+    HasshServer,
     HostProcess,
     ImageLoaded,
     ImageSource,
@@ -102,6 +104,9 @@ pub enum CanonicalField {
     Initiated,
     IntegrityLevel,
     IsPlatformBinary,
+    Ja3,
+    Ja3s,
+    Ja4,
     KernelStartBoottime,
     LogonId,
     MessageNumber,
@@ -141,6 +146,7 @@ pub enum CanonicalField {
     Script,
     ScriptBlockId,
     ScriptBlockText,
+    ServerName,
     ServiceFileName,
     ServiceName,
     ServiceType,
@@ -160,6 +166,21 @@ pub enum CanonicalField {
     SourceParentProcessId,
     SourcePort,
     SourceProcessId,
+    SshCipher,
+    SshClientKexAlgorithms,
+    SshClientProtocol,
+    SshClientSoftware,
+    SshDhBits,
+    SshHostKey,
+    SshKex,
+    SshMac,
+    SshPostQuantum,
+    SshServerCiphers,
+    SshServerHostKeyAlgorithms,
+    SshServerKexAlgorithms,
+    SshServerMacs,
+    SshServerProtocol,
+    SshServerSoftware,
     StartAddress,
     StartModule,
     StartType,
@@ -175,6 +196,35 @@ pub enum CanonicalField {
     TaskName,
     TeamId,
     Timestamp,
+    TlsAlpn,
+    TlsCertExpired,
+    TlsCertIssuer,
+    TlsCertKeyAlgorithm,
+    TlsCertKeyBits,
+    TlsCertKeyCurve,
+    TlsCertNotAfter,
+    TlsCertNotBefore,
+    TlsCertSelfSigned,
+    TlsCertSerial,
+    TlsCertSha256,
+    TlsCertSignatureAlgorithm,
+    TlsCertSubject,
+    TlsCipher,
+    TlsClientVersion,
+    TlsDhBits,
+    TlsGroup,
+    TlsKeyShareGroups,
+    TlsOfferedGroups,
+    TlsPostQuantum,
+    TlsVersion,
+    HttpMethod,
+    HttpUri,
+    HttpVersion,
+    HttpRequestLine,
+    HttpHost,
+    HttpUserAgent,
+    HttpStatusCode,
+    HttpStatusMsg,
     User,
     UserName,
     Details,
@@ -199,6 +249,12 @@ pub enum CanonicalValue<'a> {
     U64(u64),
 }
 
+const SCOPE_COMMON: u8 = 1 << 0;
+const SCOPE_TLS: u8 = 1 << 1;
+const SCOPE_SSH: u8 = 1 << 2;
+const SCOPE_HTTP: u8 = 1 << 3;
+const SCOPE_ALL: u8 = SCOPE_COMMON | SCOPE_TLS | SCOPE_SSH | SCOPE_HTTP;
+
 /// One compile-time field mapping in a named view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FieldMapping {
@@ -207,6 +263,7 @@ pub struct FieldMapping {
     /// Whether the name is part of enumeration and keyword matching. Some
     /// compatibility aliases remain addressable without duplicating values.
     pub enumerate: bool,
+    scope: u8,
 }
 
 const fn field(name: &'static str, canonical: CanonicalField) -> FieldMapping {
@@ -214,6 +271,34 @@ const fn field(name: &'static str, canonical: CanonicalField) -> FieldMapping {
         name,
         canonical,
         enumerate: true,
+        scope: SCOPE_COMMON,
+    }
+}
+
+const fn tls_field(name: &'static str, canonical: CanonicalField) -> FieldMapping {
+    FieldMapping {
+        name,
+        canonical,
+        enumerate: true,
+        scope: SCOPE_TLS,
+    }
+}
+
+const fn ssh_field(name: &'static str, canonical: CanonicalField) -> FieldMapping {
+    FieldMapping {
+        name,
+        canonical,
+        enumerate: true,
+        scope: SCOPE_SSH,
+    }
+}
+
+const fn http_field(name: &'static str, canonical: CanonicalField) -> FieldMapping {
+    FieldMapping {
+        name,
+        canonical,
+        enumerate: true,
+        scope: SCOPE_HTTP,
     }
 }
 
@@ -222,6 +307,17 @@ const fn alias(name: &'static str, canonical: CanonicalField) -> FieldMapping {
         name,
         canonical,
         enumerate: false,
+        scope: SCOPE_COMMON,
+    }
+}
+
+fn event_scope_mask(fields: &EventFields) -> u8 {
+    match fields {
+        EventFields::TlsHandshake(_) => SCOPE_COMMON | SCOPE_TLS,
+        EventFields::SshHandshake(_) => SCOPE_COMMON | SCOPE_SSH,
+        EventFields::NetworkConnection(net) if net.http.is_some() => SCOPE_COMMON | SCOPE_HTTP,
+        EventFields::Generic(_) => SCOPE_ALL,
+        _ => SCOPE_COMMON,
     }
 }
 
@@ -292,7 +388,17 @@ pub const SYSMON_FIELDS: &[FieldMapping] = &[
     ),
     alias("GrandparentImage", CanonicalField::GrandparentImage),
     field("Hashes", CanonicalField::Hashes),
+    ssh_field("Hassh", CanonicalField::Hassh),
+    ssh_field("HasshServer", CanonicalField::HasshServer),
     field("HostProcess", CanonicalField::HostProcess),
+    http_field("HttpHost", CanonicalField::HttpHost),
+    http_field("HttpMethod", CanonicalField::HttpMethod),
+    http_field("HttpRequestLine", CanonicalField::HttpRequestLine),
+    http_field("HttpStatusCode", CanonicalField::HttpStatusCode),
+    http_field("HttpStatusMsg", CanonicalField::HttpStatusMsg),
+    http_field("HttpUri", CanonicalField::HttpUri),
+    http_field("HttpUserAgent", CanonicalField::HttpUserAgent),
+    http_field("HttpVersion", CanonicalField::HttpVersion),
     field("Image", CanonicalField::ProcessImage),
     field("ImageLoaded", CanonicalField::ImageLoaded),
     alias("ImagePath", CanonicalField::ServiceFileName),
@@ -302,6 +408,9 @@ pub const SYSMON_FIELDS: &[FieldMapping] = &[
     field("Initiated", CanonicalField::Initiated),
     field("IntegrityLevel", CanonicalField::IntegrityLevel),
     field("IsPlatformBinary", CanonicalField::IsPlatformBinary),
+    tls_field("Ja3", CanonicalField::Ja3),
+    tls_field("Ja3s", CanonicalField::Ja3s),
+    tls_field("Ja4", CanonicalField::Ja4),
     field("KernelStartBoottime", CanonicalField::KernelStartBoottime),
     field("LinkTarget", CanonicalField::LinkTarget),
     field("LinkType", CanonicalField::LinkType),
@@ -356,6 +465,7 @@ pub const SYSMON_FIELDS: &[FieldMapping] = &[
     field("Script", CanonicalField::Script),
     field("ScriptBlockId", CanonicalField::ScriptBlockId),
     field("ScriptBlockText", CanonicalField::ScriptBlockText),
+    tls_field("ServerName", CanonicalField::ServerName),
     field("ServiceFileName", CanonicalField::ServiceFileName),
     field("ServiceName", CanonicalField::ServiceName),
     field("ServiceType", CanonicalField::ServiceType),
@@ -380,6 +490,30 @@ pub const SYSMON_FIELDS: &[FieldMapping] = &[
     field("SourcePort", CanonicalField::SourcePort),
     field("SourceProcessId", CanonicalField::SourceProcessId),
     field("SourceUser", CanonicalField::SourceUser),
+    ssh_field("SshCipher", CanonicalField::SshCipher),
+    ssh_field(
+        "SshClientKexAlgorithms",
+        CanonicalField::SshClientKexAlgorithms,
+    ),
+    ssh_field("SshClientProtocol", CanonicalField::SshClientProtocol),
+    ssh_field("SshClientSoftware", CanonicalField::SshClientSoftware),
+    ssh_field("SshDhBits", CanonicalField::SshDhBits),
+    ssh_field("SshHostKey", CanonicalField::SshHostKey),
+    ssh_field("SshKex", CanonicalField::SshKex),
+    ssh_field("SshMac", CanonicalField::SshMac),
+    ssh_field("SshPostQuantum", CanonicalField::SshPostQuantum),
+    ssh_field("SshServerCiphers", CanonicalField::SshServerCiphers),
+    ssh_field(
+        "SshServerHostKeyAlgorithms",
+        CanonicalField::SshServerHostKeyAlgorithms,
+    ),
+    ssh_field(
+        "SshServerKexAlgorithms",
+        CanonicalField::SshServerKexAlgorithms,
+    ),
+    ssh_field("SshServerMacs", CanonicalField::SshServerMacs),
+    ssh_field("SshServerProtocol", CanonicalField::SshServerProtocol),
+    ssh_field("SshServerSoftware", CanonicalField::SshServerSoftware),
     field("StartAddress", CanonicalField::StartAddress),
     field("StartModule", CanonicalField::StartModule),
     field("StartType", CanonicalField::StartType),
@@ -401,6 +535,30 @@ pub const SYSMON_FIELDS: &[FieldMapping] = &[
     field("TaskContent", CanonicalField::TaskContent),
     field("TaskName", CanonicalField::TaskName),
     field("TeamId", CanonicalField::TeamId),
+    tls_field("TlsAlpn", CanonicalField::TlsAlpn),
+    tls_field("TlsCertExpired", CanonicalField::TlsCertExpired),
+    tls_field("TlsCertIssuer", CanonicalField::TlsCertIssuer),
+    tls_field("TlsCertKeyAlgorithm", CanonicalField::TlsCertKeyAlgorithm),
+    tls_field("TlsCertKeyBits", CanonicalField::TlsCertKeyBits),
+    tls_field("TlsCertKeyCurve", CanonicalField::TlsCertKeyCurve),
+    tls_field("TlsCertNotAfter", CanonicalField::TlsCertNotAfter),
+    tls_field("TlsCertNotBefore", CanonicalField::TlsCertNotBefore),
+    tls_field("TlsCertSelfSigned", CanonicalField::TlsCertSelfSigned),
+    tls_field("TlsCertSerial", CanonicalField::TlsCertSerial),
+    tls_field("TlsCertSha256", CanonicalField::TlsCertSha256),
+    tls_field(
+        "TlsCertSignatureAlgorithm",
+        CanonicalField::TlsCertSignatureAlgorithm,
+    ),
+    tls_field("TlsCertSubject", CanonicalField::TlsCertSubject),
+    tls_field("TlsCipher", CanonicalField::TlsCipher),
+    tls_field("TlsClientVersion", CanonicalField::TlsClientVersion),
+    tls_field("TlsDhBits", CanonicalField::TlsDhBits),
+    tls_field("TlsGroup", CanonicalField::TlsGroup),
+    tls_field("TlsKeyShareGroups", CanonicalField::TlsKeyShareGroups),
+    tls_field("TlsOfferedGroups", CanonicalField::TlsOfferedGroups),
+    tls_field("TlsPostQuantum", CanonicalField::TlsPostQuantum),
+    tls_field("TlsVersion", CanonicalField::TlsVersion),
     field("User", CanonicalField::User),
     field("UserName", CanonicalField::UserName),
     alias("answer", CanonicalField::DnsQueryResults),
@@ -538,7 +696,11 @@ impl<'a> FieldView<'a> {
         contract: Option<&'static EventFieldContract>,
         mut visit: impl FnMut(&'static FieldMapping, CanonicalValue<'a>),
     ) {
+        let allowed = event_scope_mask(&self.event.fields);
         for mapping in self.mappings() {
+            if (mapping.scope & allowed) == 0 {
+                continue;
+            }
             let Some(value) = self.event.canonical_value(mapping.canonical, self.name) else {
                 continue;
             };

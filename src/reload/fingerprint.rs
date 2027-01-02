@@ -87,6 +87,14 @@ pub(super) fn fingerprint_dirs<'a>(
     }
 }
 
+pub(super) fn fingerprint_suricata(path: &Path) -> Fingerprint {
+    if path.is_file() {
+        fingerprint_file(path)
+    } else {
+        fingerprint_dir(path, &["rules"])
+    }
+}
+
 pub(super) fn fingerprint_dir(root: &Path, extensions: &[&str]) -> Fingerprint {
     let mut hasher = DefaultHasher::new();
     let mut file_count = 0_u64;

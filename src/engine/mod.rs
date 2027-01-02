@@ -150,6 +150,7 @@ pub struct Engine {
 
     /// Controls which detection matches are presented as alerts.
     sigma_match_mode: SigmaMatchMode,
+    network_inspection: bool,
 }
 
 impl Engine {
@@ -197,7 +198,15 @@ impl Engine {
             inactive_collector_counts: HashMap::new(),
             match_debug,
             sigma_match_mode: SigmaMatchMode::Best,
+            network_inspection: false,
         }
+    }
+
+    /// Say whether this agent reads TLS and SSH handshakes live. Their rules
+    /// load either way, and are reported as unbacked when it does not.
+    pub fn with_network_inspection(mut self, enabled: bool) -> Self {
+        self.network_inspection = enabled;
+        self
     }
 
     /// Set the detection-alert presentation mode.
@@ -1354,6 +1363,7 @@ detection:
                 destination_hostname: None,
                 protocol: Some("tcp".to_string()),
                 initiated: Some(true),
+                http: None,
             }),
             process_name: None,
             provenance: Default::default(),

@@ -225,3 +225,60 @@ Fields each platform never fills are listed in [Field availability](field-availa
   Denied scans return nothing.
 - **Some processes cannot be killed.** macOS protects SIP processes even from root.
   The failure is logged.
+
+## Handshakes and packet captures
+
+These apply to [network inspection](detection.md#tls-and-ssh-handshakes) and when you [replay a packet capture](replay.md#replay-a-packet-capture).
+
+- **Silent: TLS 1.3 hides everything after the server's hello.**
+  Rules on `TlsCert*` fields see TLS 1.2 and older only, and the chosen application protocol is hidden too.
+- **Certificates are read, not verified.**
+  The chain and the signature are not checked, and a self-signed certificate is one whose subject and issuer are the same name.
+- **`ServerName` is what the client claims.**
+  With Encrypted Client Hello, it is the public outer name.
+- **Silent: DTLS and STARTTLS produce no event, and QUIC/HTTP3 inspection covers ClientHello Initial packets only.**
+  RFC 9001/9369 QUIC Initial packets yield `ServerName`, `TlsAlpn`, offered/key-share groups, and `Ja4` (`q...`) on packet captures, Linux eBPF, Windows PktMon, and macOS BPF, while QUIC ServerHello negotiation is not decoded.
+- **A connection already open when reading started** has no handshake to read.
+- **Only the start of each direction is read**: 16 KiB in a capture, and `network_inspection.max_inspect_bytes` live.
+
+Live, on Linux (eBPF):
+
+- **Silent: loopback connections are not read.**
+- **Kernel BTF is required.**
+  Without it, `doctor` reports `linux_ebpf_network_inspection_capability` and no handshake is read.
+- **Silent: Multipath TCP connections are not read**, nor data a process sends without copying it from its own memory, such as `sendfile`.
+- **A connection handed to another process** is attributed to the process that sent or received its first bytes.
+- **Handshakes give way to other events.**
+  Under a storm of connections they are delayed, then dropped and counted, before process and file events are.
+
+Live, on Windows (`PktMon` ETW):
+
+- **Single OS-wide `PktMon` filter state.**
+  Rustinel configures the built-in Windows Packet Monitor (`pktmon start --etw --comp nics --pkt-size 0`) with no `.etl` file on disk.
+  Running another `pktmon` session at the same time on the same host interferes with capture.
+- **Silent: loopback connections are not captured.**
+  Filtering to `--comp nics` keeps host overhead low but excludes local loopback traffic.
+- **Process attribution differs by direction.**
+  Outbound packets carry the kernel `EventHeader.ProcessId` synchronously from the ETW record; inbound server handshakes rely on best-effort flow attribution.
+- **Requires Administrator privileges.**
+
+Live, on macOS (`/dev/bpf`):
+
+- **Expanded BPF capture while enabled.**
+  Enabling `network_inspection` lifts the SYN+DNS-only BPF filter to inspect TCP handshake frames (up to 2,048 bytes per frame so full Ethernet frames and post-quantum `ClientHello` records are not cut at 1,500 bytes).
+- **Best-effort process attribution.**
+  Process identity is resolved from a bounded socket table refreshed every 250 ms, so very short-lived connections can remain unattributed.
+- **No IP fragment reassembly.**
+
+Cryptographic compliance rules:
+
+- **NIST Dec-2026 safe-prime FFDH:** safe-prime finite-field Diffie-Hellman groups of 2,048 bits or more (all TLS 1.3 `ffdhe*` groups and SSH `diffie-hellman-group14+`) remain acceptable through 2028; only `< 2048`-bit DH and FIPS 186-type parameters are disallowed now.
+- **Policy interpretations:** NIST explicitly lists curves under 384 bits (such as `P-256` and `Ed25519`), while standalone `X25519` and SSH algorithm mappings are Rustinel policy interpretations rather than explicitly named lines in the NIST transition tables.
+
+In a packet capture:
+
+- **Silent: only TLS and SSH over TCP, QUIC client hellos, HTTP/1.x, and DNS over UDP are read.**
+  Cleartext HTTP/2 and DNS over TCP produce no event.
+- **No process.**
+  Packets do not name one, so `Image`, `ProcessId`, and `User` are never present.
+- **Only the first HTTP request of a connection is read**, up to its `Host` header.

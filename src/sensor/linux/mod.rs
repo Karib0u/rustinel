@@ -13,11 +13,12 @@ pub mod task_btf;
 pub(crate) mod telemetry;
 mod tracepoint_format;
 
-pub use ebpf::EbpfSensor;
+pub use ebpf::{EbpfSensor, StreamTap};
 pub use journal::JournalAuthSensor;
 pub(crate) use paths::LinuxHostExtension;
 pub use rustinel_ebpf_common::{
-    exec_file_abi, file_identity_abi, module_load_abi, process_access_abi, socket_tuple_abi,
+    exec_file_abi, file_identity_abi, module_load_abi, net_inspect_abi, process_access_abi,
+    socket_tuple_abi,
 };
 
 /// Environment variable that overrides the embedded eBPF object at runtime.

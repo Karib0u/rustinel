@@ -1,0 +1,44 @@
+# Rustinel Suricata-lite showcase rules
+#
+# Illustrates the full Suricata-lite rule surface supported natively by Rustinel
+# with zero external NIDS daemon: TLS SNI, TLS version, X.509 cert subjects,
+# JA3/JA4 fingerprints, SSH banners & HASSH, DNS queries + linear-time PCRE,
+# and header-only TCP/UDP C2 port rules.
+#
+# Validate with:
+#   rustinel suricata doctor --rules examples/suricata/rustinel-showcase.rules
+
+# --- 1. TLS Reverse Tunnels, OAST & Webhook Exfiltration (defeats DoH!) ---
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL TLS SNI Cloudflare Quick Tunnel (trycloudflare.com)"; tls.sni; dotprefix; content:".trycloudflare.com"; nocase; endswith; classtype:trojan-activity; priority:1; sid:990001; rev:1;)
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL TLS SNI ngrok Reverse Tunnel"; tls.sni; dotprefix; content:".ngrok"; nocase; pcre:"/\.ngrok(?:-free)?\.(?:app|dev|io)$/i"; classtype:trojan-activity; priority:1; sid:990002; rev:1;)
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL TLS SNI Interactsh or Burp Collaborator OAST"; tls.sni; pcre:"/(?:\.oastify\.com|\.interact\.sh|\.burpcollaborator\.net|\.oast\.(?:pro|live|site|online|fun|me))$/i"; classtype:trojan-activity; priority:1; sid:990003; rev:1;)
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL TLS SNI Public DoH Resolver"; tls.sni; to_lowercase; content:"dns.google"; bsize:10; classtype:policy-violation; priority:2; sid:990004; rev:1;)
+
+# --- 2. TLS Cryptographic Compliance (NIST Disallowed Versions) ---
+alert tls any any -> any any (msg:"RUSTINEL Disallowed Legacy TLS 1.0 Negotiated"; tls.version:1.0; classtype:policy-violation; priority:2; sid:990010; rev:1;)
+alert tls any any -> any any (msg:"RUSTINEL Disallowed Legacy TLS 1.1 Negotiated"; tls.version:1.1; classtype:policy-violation; priority:2; sid:990011; rev:1;)
+
+# --- 3. TLS C2 Default Certificates (TLS 1.2 and Older) ---
+alert tls any any -> any any (msg:"RUSTINEL Cobalt Strike Default TLS Certificate Subject"; tls.cert_subject; content:"Major Cobalt Strike"; nocase; classtype:trojan-activity; priority:1; sid:990020; rev:1;)
+alert tls any any -> any any (msg:"RUSTINEL Metasploit Default Self-Signed TLS Certificate"; tls.cert_issuer; content:"MetasploitSelfSignedCA"; nocase; classtype:trojan-activity; priority:1; sid:990021; rev:1;)
+
+# --- 4. TLS JA3 / JA4 & ALPN Fingerprinting ---
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL Known Sliver/Go Default TLS JA3 Fingerprint"; ja3.hash; content:"e7d705a3286e19ea42f587b344ee6865"; bsize:32; classtype:trojan-activity; priority:1; sid:990030; rev:1;)
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL TLS ALPN DNS-over-TLS Negotiation"; tls.alpn; content:"dot"; bsize:3; classtype:policy-violation; priority:3; sid:990031; rev:1;)
+
+# --- 5. SSH Scanners, Implants & HASSH Fingerprinting ---
+alert ssh any any -> any any (msg:"RUSTINEL Offensive SSH Scanner Banner (Hydra/Medusa/ZGrab/Masscan)"; ssh.software; pcre:"/(?:Hydra|Medusa|Ncrack|ZGrab|Masscan|Metasploit)/i"; classtype:attempted-recon; priority:1; sid:990040; rev:1;)
+alert ssh any any -> any any (msg:"RUSTINEL Python Paramiko SSH Client Observed"; ssh.software; content:"paramiko"; nocase; classtype:not-suspicious; priority:3; sid:990041; rev:1;)
+alert ssh any any -> any any (msg:"RUSTINEL Known Metasploit SSH Scanner HASSH"; ssh.hassh; content:"b12d2871a1189eff20364cf5333619ee"; bsize:32; classtype:attempted-recon; priority:1; sid:990042; rev:1;)
+
+# --- 6. DNS Tunneling & OAST (dotprefix + linear-time PCRE) ---
+alert dns $HOME_NET any -> any 53 (msg:"RUSTINEL DNS Query High-Entropy Hex Subdomain (Possible DNS Tunnel)"; dns.query; dotprefix; pcre:"/^\.[a-f0-9]{24,}\./i"; classtype:trojan-activity; priority:2; sid:990050; rev:1;)
+alert dns $HOME_NET any -> any 53 (msg:"RUSTINEL DNS Query to Burp Collaborator OAST"; dns.query; dotprefix; content:".oastify.com"; nocase; endswith; classtype:trojan-activity; priority:1; sid:990051; rev:1;)
+
+# --- 7. Cleartext HTTP/1.x C2, Scanners & Suspicious User-Agents ---
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL HTTP POST C2 Checkin With Suspicious User-Agent"; http.method; content:"POST"; http.user_agent; pcre:"/(?:python-requests|Go-http-client|PowerShell|curl\/)/i"; classtype:trojan-activity; metadata:mitre_technique_id T1071_001, mitre_tactic_name Command_And_Control; priority:2; sid:990055; rev:1;)
+alert http any any -> 169.254.169.254 any (msg:"RUSTINEL HTTP Request to Cloud Metadata Endpoint (IMDS)"; http.host; content:"169.254.169.254"; http.uri; content:"/latest/meta-data"; startswith; classtype:attempted-recon; metadata:mitre_technique_id T1552_005, mitre_tactic_name Credential_Access; priority:1; sid:990056; rev:1;)
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"RUSTINEL HTTP Request With Suspicious PowerShell/Shell Stager URI"; http.method; content:"GET"; http.uri; url_decode; pcre:"/\.(?:ps1|sh|elf|exe|dll|hta)(?:\?|$)/i"; classtype:trojan-activity; metadata:mitre_technique_id T1105, mitre_tactic_name Command_And_Control; priority:2; sid:990057; rev:1;)
+
+# --- 8. Header-Only C2 / Tor Port Rules (TCP) ---
+alert tcp $HOME_NET any -> $EXTERNAL_NET [4444,1337,31337] (msg:"RUSTINEL Outbound TCP Connection to Common C2 Reverse-Shell Port"; classtype:trojan-activity; priority:2; sid:990060; rev:1;)

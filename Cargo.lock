@@ -3331,6 +3331,7 @@ dependencies = [
 name = "rustinel"
 version = "1.14.0"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "arc-swap",
  "aya",
@@ -3358,6 +3359,7 @@ dependencies = [
  "psl",
  "regex",
  "reqwest",
+ "ring",
  "roxmltree",
  "rsigma-eval",
  "rsigma-parser",
@@ -3381,6 +3383,7 @@ dependencies = [
  "windows 0.101.0",
  "windows-service",
  "winresource",
+ "x509-parser",
  "yaml_serde",
  "yara-x",
  "zip",

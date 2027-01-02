@@ -750,6 +750,18 @@ pub struct EcsAlert {
     #[serde(rename = "edr.auth_log", skip_serializing_if = "Option::is_none")]
     pub edr_auth_log: Option<BTreeMap<String, String>>,
 
+    /// Present only on `tls_handshake` alerts.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<Box<EcsTls>>,
+
+    /// Present only on `ssh_handshake` alerts.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<Box<EcsSsh>>,
+
+    /// Present only on HTTP/1.x-enriched network alerts.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub http: Option<Box<EcsHttp>>,
+
     // ========================================================================
     // Related Fields
     // ========================================================================
@@ -792,6 +804,199 @@ pub struct EcsAlert {
     /// process reaching for the agent on Linux.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub edr_agent_access: Option<AgentAccess>,
+}
+
+/// A TLS handshake. Facts ECS has no field for are under `edr.tls`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EcsTls {
+    /// The version number alone, such as `1.2`.
+    #[serde(rename = "tls.version", skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// `tls` or `ssl`.
+    #[serde(
+        rename = "tls.version_protocol",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub version_protocol: Option<String>,
+    #[serde(rename = "tls.cipher", skip_serializing_if = "Option::is_none")]
+    pub cipher: Option<String>,
+    #[serde(rename = "tls.curve", skip_serializing_if = "Option::is_none")]
+    pub curve: Option<String>,
+    #[serde(
+        rename = "tls.client.server_name",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_server_name: Option<String>,
+    #[serde(rename = "tls.client.ja3", skip_serializing_if = "Option::is_none")]
+    pub client_ja3: Option<String>,
+    #[serde(rename = "tls.server.ja3s", skip_serializing_if = "Option::is_none")]
+    pub server_ja3s: Option<String>,
+    #[serde(rename = "edr.tls.client.ja4", skip_serializing_if = "Option::is_none")]
+    pub client_ja4: Option<String>,
+    #[serde(
+        rename = "edr.tls.client.version",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_version: Option<String>,
+    #[serde(rename = "edr.tls.client.alpn", skip_serializing_if = "Vec::is_empty")]
+    pub client_alpn: Vec<String>,
+    #[serde(
+        rename = "edr.tls.client.offered_groups",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub client_offered_groups: Vec<String>,
+    #[serde(
+        rename = "edr.tls.client.key_share_groups",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub client_key_share_groups: Vec<String>,
+    #[serde(rename = "edr.tls.dh_bits", skip_serializing_if = "Option::is_none")]
+    pub dh_bits: Option<u64>,
+    #[serde(
+        rename = "edr.tls.post_quantum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub post_quantum: Option<bool>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub server_certificate: Option<EcsServerCertificate>,
+}
+
+/// The certificate of a [`EcsTls`] server.
+#[derive(Debug, Clone, Serialize)]
+pub struct EcsServerCertificate {
+    #[serde(rename = "tls.server.x509.subject.distinguished_name")]
+    pub subject: String,
+    #[serde(rename = "tls.server.x509.issuer.distinguished_name")]
+    pub issuer: String,
+    #[serde(rename = "tls.server.x509.serial_number")]
+    pub serial: String,
+    #[serde(rename = "tls.server.hash.sha256")]
+    pub sha256: String,
+    #[serde(rename = "tls.server.x509.public_key_algorithm")]
+    pub key_algorithm: String,
+    #[serde(rename = "tls.server.x509.signature_algorithm")]
+    pub signature_algorithm: String,
+    #[serde(rename = "tls.server.x509.not_before")]
+    pub not_before: String,
+    #[serde(rename = "tls.server.x509.not_after")]
+    pub not_after: String,
+    #[serde(
+        rename = "tls.server.x509.public_key_curve",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub key_curve: Option<String>,
+    #[serde(
+        rename = "tls.server.x509.public_key_size",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub key_bits: Option<u64>,
+    #[serde(rename = "edr.tls.server.certificate_expired")]
+    pub expired: bool,
+    #[serde(rename = "edr.tls.server.certificate_self_signed")]
+    pub self_signed: bool,
+}
+
+/// An SSH handshake. ECS has no fields for one.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EcsSsh {
+    #[serde(
+        rename = "edr.ssh.client.software",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_software: Option<String>,
+    #[serde(
+        rename = "edr.ssh.server.software",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub server_software: Option<String>,
+    #[serde(
+        rename = "edr.ssh.client.protocol",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_protocol: Option<String>,
+    #[serde(
+        rename = "edr.ssh.server.protocol",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub server_protocol: Option<String>,
+    #[serde(rename = "edr.ssh.kex", skip_serializing_if = "Option::is_none")]
+    pub kex: Option<String>,
+    #[serde(rename = "edr.ssh.host_key", skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<String>,
+    #[serde(rename = "edr.ssh.cipher", skip_serializing_if = "Option::is_none")]
+    pub cipher: Option<String>,
+    #[serde(rename = "edr.ssh.mac", skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    #[serde(
+        rename = "edr.ssh.client.hassh",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hassh: Option<String>,
+    #[serde(
+        rename = "edr.ssh.server.hassh",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hassh_server: Option<String>,
+    #[serde(rename = "edr.ssh.dh_bits", skip_serializing_if = "Option::is_none")]
+    pub dh_bits: Option<u64>,
+    #[serde(
+        rename = "edr.ssh.post_quantum",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub post_quantum: Option<bool>,
+    #[serde(
+        rename = "edr.ssh.client.kex_algorithms",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub client_kex_algorithms: Vec<String>,
+    #[serde(
+        rename = "edr.ssh.server.kex_algorithms",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub server_kex_algorithms: Vec<String>,
+    #[serde(
+        rename = "edr.ssh.server.host_key_algorithms",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub server_host_key_algorithms: Vec<String>,
+    #[serde(
+        rename = "edr.ssh.server.ciphers",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub server_ciphers: Vec<String>,
+    #[serde(rename = "edr.ssh.server.macs", skip_serializing_if = "Vec::is_empty")]
+    pub server_macs: Vec<String>,
+}
+
+/// Cleartext HTTP/1.x metadata mapped to ECS `http.*`, `url.*`, and `user_agent.*`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EcsHttp {
+    #[serde(
+        rename = "http.request.method",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub method: Option<String>,
+    #[serde(rename = "url.original", skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(rename = "http.version", skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(
+        rename = "user_agent.original",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user_agent: Option<String>,
+    #[serde(
+        rename = "http.response.status_code",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_code: Option<u16>,
+    #[serde(
+        rename = "edr.http.request_line",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub request_line: Option<String>,
+    #[serde(rename = "edr.http.host", skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// Another process reached for the agent's eBPF objects or its memory.

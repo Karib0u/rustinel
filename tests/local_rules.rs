@@ -89,6 +89,9 @@ fn scanner_cfg(
         yara_memory_include_private: true,
         yara_memory_include_image: false,
         yara_memory_include_mapped: false,
+        suricata_enabled: false,
+        suricata_rules_path: std::path::PathBuf::from("rules/current/suricata"),
+        suricata_home_net: Vec::new(),
     }
 }
 
@@ -279,6 +282,7 @@ async fn local_rules_survive_pack_replacement_and_a_rejected_reload_keeps_the_la
             fallback_poll_interval_ms: 60000,
         },
         MatchDebugLevel::Off,
+        false,
         None,
         None,
         response_config(),

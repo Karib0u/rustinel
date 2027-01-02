@@ -6,6 +6,7 @@ rustinel [COMMAND] [OPTIONS]
 
 With no command, `rustinel` runs the agent in the foreground, like `rustinel run`.
 Commands that read telemetry (`run`, `capture`, `doctor` for some checks) need Administrator on Windows and root on Linux and macOS.
+The `suricata` and `crypto` commands need a release after 1.14.0.
 
 <!-- BEGIN GENERATED CLI REFERENCE -->
 <!-- Generated from the clap definitions in src/cli/mod.rs. Edit those and run `cargo run --bin generate-docs`. -->
@@ -89,7 +90,7 @@ rustinel replay <RECORDING> [--output <PATH>]
 
 | Option | Description |
 | --- | --- |
-| `<RECORDING>` | Recording to replay, as written by `rustinel capture`. Its manifest sidecar must sit next to it. |
+| `<RECORDING>` | Recording to replay, as written by `rustinel capture`, with its manifest sidecar next to it, or a `pcap` or `pcapng` file. |
 | `--output <PATH>` | Write ECS NDJSON alerts here instead of a console alert list. Refuses an existing file, and the recording itself. |
 
 ## `rustinel doctor`
@@ -125,6 +126,44 @@ rustinel sigma doctor [--json] [--platform <PLATFORM>] [--rules <PATH>]
 | `--json` | Emit the stable, versioned JSON report. |
 | `--platform <PLATFORM>` | Platform whose collectors and field availability should be checked. One of `windows`, `linux`, `macos`. |
 | `--rules <PATH>` | Sigma rules directory; defaults to scanner.sigma_rules_path. |
+
+## `rustinel suricata`
+
+Inspect Suricata rule compatibility.
+
+### `rustinel suricata doctor`
+
+Explain which Suricata rules can fire in Rustinel's Suricata-lite engine.
+
+Exits 0 when every rule is active, 1 when rules are skipped for unsupported protocols, keywords, or PCRE constructs, and 2 on parse errors.
+
+```text
+rustinel suricata doctor [--json] [--rules <PATH>]
+```
+
+| Option | Description |
+| --- | --- |
+| `--json` | Emit structured JSON output. |
+| `--rules <PATH>` | Suricata rules directory or `.rules` file; defaults to scanner.suricata_rules_path. |
+
+## `rustinel crypto`
+
+Cryptographic posture and post-quantum readiness reports.
+
+### `rustinel crypto report`
+
+Summarize TLS, QUIC, and SSH cryptographic posture and PQC readiness.
+
+Reads either a `rustinel capture` NDJSON recording or a `pcap`/`pcapng` file. Exits 0 when no NIST Disallowed Now findings exist, or 1 otherwise.
+
+```text
+rustinel crypto report <RECORDING> [--json]
+```
+
+| Option | Description |
+| --- | --- |
+| `<RECORDING>` | Recording or packet capture file to analyze. |
+| `--json` | Emit structured JSON output. |
 
 ## `rustinel service`
 
@@ -234,6 +273,8 @@ rustinel rules install <PACK> [--catalog-url <URL>] [--rules-dir <PATH>]
 | --- | --- | --- |
 | `doctor` | `0`, `1`, `2` | All checks passed, a warning, a failure |
 | `sigma doctor` | `0`, `1`, `2` | Full compatibility, a coverage gap, a parse or compile failure |
+| `suricata doctor` | `0`, `1`, `2` | Every rule active, some rules skipped, a parse error |
+| `crypto report` | `0`, `1` | No disallowed cryptography found, at least one finding or an error |
 | every other command | `0`, `1` | Success, error |
 
 ## Environment variables

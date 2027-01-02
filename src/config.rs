@@ -97,6 +97,7 @@ pub struct InstallLayout {
     pub rules_dir: PathBuf,
     pub sigma_rules_dir: PathBuf,
     pub yara_rules_dir: PathBuf,
+    pub suricata_rules_dir: PathBuf,
     pub ioc_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub alerts_dir: PathBuf,
@@ -113,6 +114,9 @@ impl InstallLayout {
                 rules_dir: PathBuf::from(r"C:\ProgramData\Rustinel\rules"),
                 sigma_rules_dir: PathBuf::from(r"C:\ProgramData\Rustinel\rules\current\sigma"),
                 yara_rules_dir: PathBuf::from(r"C:\ProgramData\Rustinel\rules\current\yara"),
+                suricata_rules_dir: PathBuf::from(
+                    r"C:\ProgramData\Rustinel\rules\current\suricata",
+                ),
                 ioc_dir: PathBuf::from(r"C:\ProgramData\Rustinel\rules\current\ioc"),
                 logs_dir: PathBuf::from(r"C:\ProgramData\Rustinel\logs"),
                 alerts_dir: PathBuf::from(r"C:\ProgramData\Rustinel\logs"),
@@ -149,6 +153,7 @@ impl InstallLayout {
             rules_dir: rules_dir.clone(),
             sigma_rules_dir: rules_dir.join("sigma"),
             yara_rules_dir: rules_dir.join("yara"),
+            suricata_rules_dir: rules_dir.join("suricata"),
             ioc_dir: rules_dir.join("ioc"),
             alerts_dir: logs_dir.clone(),
             logs_dir,
@@ -165,6 +170,7 @@ impl InstallLayout {
         let mut cfg = AppConfig::default();
         cfg.scanner.sigma_rules_path = self.sigma_rules_dir.clone();
         cfg.scanner.yara_rules_path = self.yara_rules_dir.clone();
+        cfg.scanner.suricata_rules_path = self.suricata_rules_dir.clone();
         cfg.logging.directory = self.logs_dir.clone();
         cfg.alerts.directory = self.alerts_dir.clone();
         cfg.capture.directory = self.captures_dir.clone();
@@ -192,6 +198,7 @@ impl InstallLayout {
             rules_dir: rules_dir.clone(),
             sigma_rules_dir: layout_join(platform, &current_dir, "sigma"),
             yara_rules_dir: layout_join(platform, &current_dir, "yara"),
+            suricata_rules_dir: layout_join(platform, &current_dir, "suricata"),
             ioc_dir,
             alerts_dir: logs_dir.clone(),
             logs_dir,
@@ -381,6 +388,8 @@ pub struct AppConfig {
     pub allowlist: AllowlistConfig,
     pub response: ResponseConfig,
     pub process: ProcessConfig,
+    #[serde(default)]
+    pub network_inspection: NetworkInspectionConfig,
     pub ioc: IocConfig,
     pub reload: ReloadConfig,
     pub dedup: DedupConfig,
@@ -418,6 +427,25 @@ pub struct ScannerConfig {
     pub yara_memory_include_private: bool,
     pub yara_memory_include_image: bool,
     pub yara_memory_include_mapped: bool,
+    #[serde(default)]
+    pub suricata_enabled: bool,
+    #[serde(default = "default_suricata_rules_path")]
+    pub suricata_rules_path: PathBuf,
+    #[serde(default = "default_suricata_home_net")]
+    pub suricata_home_net: Vec<String>,
+}
+
+fn default_suricata_rules_path() -> PathBuf {
+    PathBuf::from("rules/current/suricata")
+}
+
+fn default_suricata_home_net() -> Vec<String> {
+    vec![
+        "10.0.0.0/8".to_string(),
+        "172.16.0.0/12".to_string(),
+        "192.168.0.0/16".to_string(),
+        "fc00::/7".to_string(),
+    ]
 }
 
 impl ScannerConfig {
@@ -477,6 +505,33 @@ pub struct ResponseConfig {
 pub struct ProcessConfig {
     /// Maximum number of process metadata entries retained
     pub max_entries: usize,
+}
+
+/// Live reading of TLS and SSH handshakes
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct NetworkInspectionConfig {
+    pub enabled: bool,
+    /// Connections followed at once
+    pub max_flows: usize,
+    /// Bytes read per direction of a connection
+    pub max_inspect_bytes: u32,
+    /// Quiet time after which a connection is given up
+    pub flow_idle_timeout_secs: u64,
+    /// Stream pieces queued for the inspection worker
+    pub channel_capacity: usize,
+}
+
+impl Default for NetworkInspectionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_flows: 16_384,
+            max_inspect_bytes: 16_384,
+            flow_idle_timeout_secs: 60,
+            channel_capacity: 4_096,
+        }
+    }
 }
 
 /// Atomic IOC detection configuration
@@ -677,6 +732,9 @@ impl AppConfig {
             .set_default("scanner.yara_memory_include_private", true)?
             .set_default("scanner.yara_memory_include_image", false)?
             .set_default("scanner.yara_memory_include_mapped", false)?
+            .set_default("scanner.suricata_enabled", false)?
+            .set_default("scanner.suricata_rules_path", "rules/current/suricata")?
+            .set_default("scanner.suricata_home_net", default_suricata_home_net())?
             // Logging
             .set_default("logging.level", "info")?
             .set_default("logging.directory", "logs")?
@@ -703,6 +761,12 @@ impl AppConfig {
             .set_default("response.allowlist_paths", Vec::<String>::new())?
             // Process cache
             .set_default("process.max_entries", 65536i64)?
+            // Network inspection
+            .set_default("network_inspection.enabled", false)?
+            .set_default("network_inspection.max_flows", 16_384i64)?
+            .set_default("network_inspection.max_inspect_bytes", 16_384i64)?
+            .set_default("network_inspection.flow_idle_timeout_secs", 60i64)?
+            .set_default("network_inspection.channel_capacity", 4_096i64)?
             // IOC
             .set_default("ioc.enabled", true)?
             .set_default("ioc.hashes_path", "rules/current/ioc/hashes.txt")?
@@ -768,6 +832,17 @@ impl AppConfig {
     /// value stops startup instead of failing later at runtime.
     pub fn validate(&self) -> Result<(), config::ConfigError> {
         webhook::validate_all(&self.alerts.webhook).map_err(config::ConfigError::Message)?;
+        let inspection = &self.network_inspection;
+        if inspection.max_flows == 0 || inspection.channel_capacity == 0 {
+            return Err(config::ConfigError::Message(
+                "network_inspection.max_flows and channel_capacity must be at least 1".to_string(),
+            ));
+        }
+        if !(1_024..=65_536).contains(&inspection.max_inspect_bytes) {
+            return Err(config::ConfigError::Message(
+                "network_inspection.max_inspect_bytes must be between 1024 and 65536".to_string(),
+            ));
+        }
         if !matches!(
             self.response
                 .min_severity
@@ -809,6 +884,12 @@ impl AppConfig {
             &mut self.scanner.yara_rules_path,
             base_dir,
             "SCANNER__YARA_RULES_PATH",
+            environment,
+        );
+        resolve_path_from_config(
+            &mut self.scanner.suricata_rules_path,
+            base_dir,
+            "SCANNER__SURICATA_RULES_PATH",
             environment,
         );
         for path in self
@@ -1175,6 +1256,9 @@ impl Default for AppConfig {
                 yara_memory_include_private: true,
                 yara_memory_include_image: false,
                 yara_memory_include_mapped: false,
+                suricata_enabled: false,
+                suricata_rules_path: default_suricata_rules_path(),
+                suricata_home_net: default_suricata_home_net(),
             },
             logging: LogConfig {
                 level: "info".to_string(),
@@ -1204,6 +1288,7 @@ impl Default for AppConfig {
             process: ProcessConfig {
                 max_entries: 65_536,
             },
+            network_inspection: NetworkInspectionConfig::default(),
             ioc: IocConfig {
                 enabled: true,
                 hashes_path: PathBuf::from("rules/current/ioc/hashes.txt"),

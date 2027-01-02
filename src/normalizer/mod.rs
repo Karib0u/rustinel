@@ -161,6 +161,26 @@ where
             RawPayload::Defender(fields) => Some(EventFields::SecurityAudit(fields.clone())),
             RawPayload::Application(fields) => Some(EventFields::ApplicationEvent(fields.clone())),
             RawPayload::AuthLog(fields) => Some(EventFields::AuthLog(fields.clone())),
+            RawPayload::TlsHandshake(fields) => {
+                let mut fields = fields.clone();
+                self.enrich_handshake_actor(
+                    event,
+                    &mut fields.image,
+                    &mut fields.user,
+                    &mut provenance,
+                );
+                Some(EventFields::TlsHandshake(fields))
+            }
+            RawPayload::SshHandshake(fields) => {
+                let mut fields = fields.clone();
+                self.enrich_handshake_actor(
+                    event,
+                    &mut fields.image,
+                    &mut fields.user,
+                    &mut provenance,
+                );
+                Some(EventFields::SshHandshake(fields))
+            }
         }?;
 
         let normalized = NormalizedEvent {
@@ -696,6 +716,26 @@ where
             self.state
                 .resolve_container(raw.process_id, raw.parent_process_id, source.cgroup_id);
         apply_container_resolution(fields, resolution);
+    }
+
+    fn enrich_handshake_actor(
+        &self,
+        event: &RawEvent,
+        image: &mut Option<String>,
+        user: &mut Option<String>,
+        provenance: &mut Provenance,
+    ) {
+        self.resolve_actor_user(event.platform, user, None, provenance);
+        if user.is_none() {
+            if let Some(metadata) = self.metadata_for_event(event) {
+                if let Some(cached_user) = metadata.user.as_deref() {
+                    *user = Some(cached_user.to_string());
+                    provenance.mark_derived("User");
+                    provenance.inherit(&metadata.provenance, "User", "User");
+                }
+            }
+        }
+        self.enrich_image(event, image, provenance);
     }
 
     fn enrich_image(
@@ -1549,6 +1589,7 @@ mod tests {
                 destination_hostname: None,
                 protocol: Some("tcp".to_string()),
                 initiated: (platform != Platform::MacOS).then_some(true),
+                http: None,
             }),
         }
     }
@@ -1743,6 +1784,7 @@ mod tests {
                 destination_hostname: None,
                 protocol: Some("tcp".to_string()),
                 initiated: Some(true),
+                http: None,
             }),
         };
 

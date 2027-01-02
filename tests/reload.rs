@@ -59,6 +59,9 @@ fn scanner_cfg(sigma: &SigmaFixture, yara: &YaraFixture) -> ScannerConfig {
         yara_memory_include_private: true,
         yara_memory_include_image: false,
         yara_memory_include_mapped: false,
+        suricata_enabled: false,
+        suricata_rules_path: std::path::PathBuf::from("rules/current/suricata"),
+        suricata_home_net: Vec::new(),
     }
 }
 
@@ -185,6 +188,7 @@ level: high
             fallback_poll_interval_ms: 60000,
         },
         MatchDebugLevel::Off,
+        false,
         None,
         barrier.config_path(),
         barrier.response(),
@@ -292,6 +296,7 @@ correlation:
             fallback_poll_interval_ms: 60000,
         },
         MatchDebugLevel::Off,
+        false,
         None,
         None,
         dummy_response_config(),
@@ -343,6 +348,7 @@ async fn yara_reload_swaps_valid_rules_and_allows_empty_rules() {
             fallback_poll_interval_ms: 60000,
         },
         MatchDebugLevel::Off,
+        false,
         None,
         barrier.config_path(),
         barrier.response(),
@@ -385,6 +391,134 @@ async fn yara_reload_swaps_valid_rules_and_allows_empty_rules() {
 }
 
 #[tokio::test]
+async fn suricata_reload_swaps_valid_rules_and_rejects_broken_rules() {
+    let sigma = SigmaFixture::new();
+    let yara = YaraFixture::new();
+    let ioc = common::IocFixture::new();
+    let suricata_dir = tempfile::tempdir().expect("suricata tempdir");
+    let rules_file = suricata_dir.path().join("local.rules");
+    std::fs::write(
+        &rules_file,
+        r#"alert tls any any -> any any (msg:"Old SNI"; tls.sni; content:"old.example"; sid:910001; rev:1;)"#,
+    )
+    .expect("write initial suricata rules");
+
+    let initial_suricata =
+        rustinel::suricata::load_rules(suricata_dir.path(), &[], true).expect("load suricata");
+    let store = DetectorStore::new(
+        Arc::new(Engine::new_for_platform(host_platform())),
+        Arc::new(Scanner::empty()),
+        Arc::new(IocEngine::load(&ioc.config())),
+    );
+    store.swap_suricata(Arc::new(initial_suricata));
+
+    let mut cfg = scanner_cfg(&sigma, &yara);
+    cfg.sigma_enabled = false;
+    cfg.yara_enabled = false;
+    cfg.suricata_enabled = true;
+    cfg.suricata_rules_path = suricata_dir.path().to_path_buf();
+
+    let barrier = ReloadBarrier::new();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let handle = spawn_reload_worker(
+        Arc::clone(&store),
+        cfg,
+        ioc.config(),
+        ReloadConfig {
+            enabled: true,
+            debounce_ms: 100,
+            fallback_poll_interval_ms: 60000,
+        },
+        MatchDebugLevel::Off,
+        true,
+        None,
+        barrier.config_path(),
+        barrier.response(),
+        None,
+        rx,
+    );
+
+    let tls_event = |sni: &str| {
+        CanonicalEvent::from_normalized(rustinel::models::NormalizedEvent {
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            source_seq: None,
+            ingest_seq: 0,
+            platform: host_platform(),
+            provider: "ebpf".to_string(),
+            category: rustinel::models::EventCategory::TlsHandshake,
+            event_id: 29,
+            event_id_string: "29".to_string(),
+            opcode: 0,
+            fields: rustinel::models::EventFields::TlsHandshake(
+                rustinel::models::TlsHandshakeFields {
+                    server_name: Some(sni.to_string()),
+                    ..Default::default()
+                },
+            ),
+            process_name: None,
+            provenance: Default::default(),
+            process_context: None,
+        })
+    };
+
+    assert_eq!(
+        store
+            .suricata()
+            .evaluate_event(&tls_event("old.example"))
+            .len(),
+        1
+    );
+    assert!(store
+        .suricata()
+        .evaluate_event(&tls_event("new.example"))
+        .is_empty());
+
+    // Update to a new valid rule.
+    std::fs::write(
+        &rules_file,
+        r#"alert tls any any -> any any (msg:"New SNI"; tls.sni; content:"new.example"; sid:910002; rev:1;)"#,
+    )
+    .expect("write updated suricata rules");
+    tx.send(ReloadTarget::Suricata)
+        .expect("send suricata reload");
+    barrier.wait(&tx).await;
+
+    assert!(store
+        .suricata()
+        .evaluate_event(&tls_event("old.example"))
+        .is_empty());
+    assert_eq!(
+        store
+            .suricata()
+            .evaluate_event(&tls_event("new.example"))
+            .len(),
+        1
+    );
+
+    // Replace with a broken rule file — previous engine must stay active.
+    let previous = store.suricata();
+    std::fs::write(
+        &rules_file,
+        "alert tls any any -> any any (msg:\"unterminated\n",
+    )
+    .expect("write broken suricata rules");
+    tx.send(ReloadTarget::Suricata).expect("send broken reload");
+    barrier.wait(&tx).await;
+
+    assert!(Arc::ptr_eq(&store.suricata(), &previous));
+    assert_eq!(
+        store
+            .suricata()
+            .evaluate_event(&tls_event("new.example"))
+            .len(),
+        1
+    );
+
+    drop(tx);
+    handle.abort();
+}
+
+#[tokio::test]
 async fn ioc_reload_swaps_valid_indicators_and_rejects_empty_set() {
     let sigma = SigmaFixture::new();
     let platform = host_platform();
@@ -417,6 +551,7 @@ async fn ioc_reload_swaps_valid_indicators_and_rejects_empty_set() {
             fallback_poll_interval_ms: 60000,
         },
         MatchDebugLevel::Off,
+        false,
         None,
         barrier.config_path(),
         barrier.response(),
@@ -471,6 +606,9 @@ async fn test_reload_poller_fallback_polling() {
         yara_memory_include_private: false,
         yara_memory_include_image: false,
         yara_memory_include_mapped: false,
+        suricata_enabled: false,
+        suricata_rules_path: std::path::PathBuf::from("rules/current/suricata"),
+        suricata_home_net: Vec::new(),
     };
 
     let ioc_cfg = IocConfig {
@@ -580,6 +718,9 @@ async fn test_reload_poller_handles_rule_tree_with_many_directories() {
         yara_memory_include_private: false,
         yara_memory_include_image: false,
         yara_memory_include_mapped: false,
+        suricata_enabled: false,
+        suricata_rules_path: std::path::PathBuf::from("rules/current/suricata"),
+        suricata_home_net: Vec::new(),
     };
 
     let ioc_cfg = IocConfig {
@@ -679,6 +820,7 @@ async fn test_reload_rejects_invalid_rules_but_keeps_previous_rules() {
             fallback_poll_interval_ms: 60000,
         },
         MatchDebugLevel::Off,
+        false,
         None,
         barrier.config_path(),
         barrier.response(),
@@ -752,6 +894,7 @@ async fn test_reload_accepts_partially_invalid_rules() {
             fallback_poll_interval_ms: 60000,
         },
         MatchDebugLevel::Off,
+        false,
         None,
         barrier.config_path(),
         barrier.response(),
@@ -844,6 +987,7 @@ min_severity = "high"
             fallback_poll_interval_ms: 60000,
         },
         MatchDebugLevel::Off,
+        false,
         None,
         Some(config_file_path.clone()),
         response_config.clone(),
@@ -977,6 +1121,7 @@ min_severity = "critical"
             fallback_poll_interval_ms: 60000,
         },
         MatchDebugLevel::Off,
+        false,
         None,
         Some(config_file_path.clone()),
         response_config.clone(),
@@ -1082,6 +1227,7 @@ async fn reload_rejects_inputs_writable_by_other_accounts() {
             fallback_poll_interval_ms: 60000,
         },
         MatchDebugLevel::Off,
+        false,
         None,
         barrier.config_path(),
         barrier.response(),

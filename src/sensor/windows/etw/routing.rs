@@ -429,6 +429,9 @@ impl EtwRouting {
             | EventCategory::Scripting
             | EventCategory::PowerShellModule => unreachable!(),
             EventCategory::AuthLog => unreachable!("auth log records come from the Linux journal"),
+            EventCategory::TlsHandshake | EventCategory::SshHandshake => {
+                unreachable!("handshakes come from packets")
+            }
         };
 
         Some((category, action))

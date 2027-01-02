@@ -108,6 +108,43 @@ The alert still shows the command line as it was run, and Sigma never sees the j
 - Shape alone cannot tell a file from a subcommand: `git status` run from `/tmp` also yields `/tmp/status`.
   Anchor path regexes to the file, not to a whole folder.
 
+## TLS and SSH handshakes
+
+!!! info "Needs a release after 1.14.0"
+
+    Version 1.14.0 and earlier reject these options and do not start with them.
+
+On Windows, Linux, and macOS, Rustinel can read the start of TLS and SSH connections and report each handshake with the process that made it:
+
+```toml
+[network_inspection]
+enabled = true
+```
+
+This finds weak or outdated cryptography, connections without post-quantum key exchange, and malware that shares a client fingerprint:
+
+```yaml
+title: Curl Without Post-Quantum Key Exchange
+logsource:
+    category: tls_handshake
+    product: linux
+detection:
+    selection:
+        Image|endswith: /curl
+        TlsPostQuantum: false
+        Initiated: true
+    condition: selection
+```
+
+Both ends are reported when both are on this host, and `Initiated` tells them apart.
+The other fields are in [TLS fields](replay.md#tls-fields) and [SSH fields](replay.md#ssh-fields), with `ProcessId`, `Image`, and `User` added.
+Domain and IP indicators match `ServerName` and both addresses, so a host reached without a DNS lookup is still checked.
+
+Rustinel keeps the first bytes of a connection only when it opens as TLS, SSH, or cleartext HTTP/1.x, and stops when encrypted data starts.
+For HTTP it reads the start line and headers, never the body, and reports them on a `network_connection` event.
+Changing this section needs a restart.
+See [what it cannot see](limitations.md#handshakes-and-packet-captures).
+
 ## Severity
 
 | Engine | Alert severity |
@@ -115,6 +152,7 @@ The alert still shows the command line as it was run, and Sigma never sees the j
 | Sigma | The rule's `level`: `informational`, `low`, `medium`, `high`, or `critical`. A missing or invalid level becomes `low`, and `rustinel doctor` reports the invalid one under `sigma_rules_parse` |
 | YARA | First valid metadata value from `severity`, `level`, then `score`; defaults to `high` |
 | IOC | `ioc.default_severity` |
+| Suricata | Mapped from rule `priority` (`1` → `critical`, `2` → `high`, `3` → `medium`, `4` → `low`), falling back to `classtype`, then `medium`. See [Suricata support](suricata.md). |
 
 Informational alerts are written but never trigger [active response](active-response.md).
 

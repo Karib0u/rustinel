@@ -99,6 +99,12 @@ channel_capacity = 128
 [process]
 max_entries = 65536 # maximum process records retained when exit events are missed
 
+# 5b. Network Inspection (Windows, Linux, macOS)
+#   Reads the start of TLS, SSH, and cleartext HTTP/1.x connections and
+#   reports their handshakes and headers.
+[network_inspection]
+enabled = false
+
 # 6. Behavioral Recording (rustinel capture)
 #   Recordings hold normalized events - command lines, file paths, destinations,
 #   and user names - so treat them like alert output: they are written

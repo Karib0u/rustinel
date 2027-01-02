@@ -123,7 +123,9 @@ fn action_from_view(event: &NormalizedEvent) -> SensorAction {
         | EventCategory::ProcessAccess
         | EventCategory::Defender
         | EventCategory::Application
-        | EventCategory::AuthLog => SensorAction::Access,
+        | EventCategory::AuthLog
+        | EventCategory::TlsHandshake
+        | EventCategory::SshHandshake => SensorAction::Access,
     }
 }
 

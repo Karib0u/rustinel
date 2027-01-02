@@ -16,6 +16,7 @@ pub use worker::{spawn_reload_worker, ReloadAlertContext};
 pub enum ReloadTarget {
     Sigma,
     Yara,
+    Suricata,
     Ioc,
     Config,
 }

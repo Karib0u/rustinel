@@ -372,6 +372,7 @@ mod tests {
             destination_hostname: None,
             protocol: Some("tcp".to_string()),
             initiated: Some(true),
+            http: None,
         });
         let adapter = RsigmaEvent::new(&event);
 
