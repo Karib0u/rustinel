@@ -178,6 +178,8 @@ eBPF programs attach to tracepoints for exec, exit, fork, file syscalls, and DNS
 File syscall tracepoints remain the event source; optional BTF-planned probes add inode and device identity without changing path or completion semantics.
 Hook availability and struct offsets are discovered at startup from tracefs and BTF; nothing depends on the build machine's kernel.
 A missing hook degrades only its feature.
+With network inspection enabled, `fentry` and `fexit` hooks on `tcp_sendmsg` and `tcp_recvmsg` copy the start of TLS and SSH streams to their own ring.
+A separate task and bounded queue feed `netinspect`, which leaves half of the sensor channel to the other sensors.
 The exec probe reads `current->mm->exe_file` and rebuilds its path by walking dentries and mounts up to the root of the mount namespace, with a bounded number of steps.
 The walk yields a complete path or nothing, and userspace falls back to the path the tracepoint carried, which is also emitted as `ExecPath`.
 `CurrentDirectory` is read from `/proc/<pid>/cwd` after the event leaves the ring reader, and kept only when the BTF process identity still matches the live process.

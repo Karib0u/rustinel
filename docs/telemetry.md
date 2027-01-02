@@ -15,6 +15,7 @@ All counters start at zero when the agent starts.
 | `sensor_events_by_category` | Accepted and dropped sensor events by category (process, network, file, ...) |
 | `artifact_resolver` | Single-open executable resolution outcomes and store occupancy |
 | `linux_ebpf` | Linux kernel and userspace counters |
+| `network_inspection` | TLS and SSH handshakes read live, absent when disabled |
 | `macos_collectors` | macOS Endpoint Security and packet capture loss |
 | `windows_event_log` | Windows Event Log subscription health, one entry per channel |
 | `linux_journal` | Linux auth journal reader health |
@@ -115,9 +116,19 @@ Webhook losses never remove an alert from the alert file.
 
 The `alert_writer` entry counts alerts offered to the file writer, lines dropped when its queue or byte budget filled or a disk write failed, and its peak queued record count (`high_water_mark`).
 
+## `network_inspection`
+
+| Field | Meaning |
+| --- | --- |
+| `flows_active`, `buffered_bytes` | Connections being read, and the bytes held for them |
+| `tls_handshakes`, `ssh_handshakes`, `incomplete` | Handshakes read, including refused ones, and connections read only in part |
+| `evicted`, `queue_dropped` | Connections dropped at a memory limit, and pieces of connections lost to a full queue |
+
+Growing `evicted` or `queue_dropped` means lost handshakes, and raises a [loss alert](output.md#sensor-loss-alerts).
+
 ## `linux_ebpf`
 
-`families` has one entry per kernel ring (process, network, file, DNS):
+`families` has one entry per kernel ring (process, network, file, DNS, network inspection):
 
 | Field | Meaning |
 | --- | --- |

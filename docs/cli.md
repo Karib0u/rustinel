@@ -126,6 +126,25 @@ rustinel sigma doctor [--json] [--platform <PLATFORM>] [--rules <PATH>]
 | `--platform <PLATFORM>` | Platform whose collectors and field availability should be checked. One of `windows`, `linux`, `macos`. |
 | `--rules <PATH>` | Sigma rules directory; defaults to scanner.sigma_rules_path. |
 
+## `rustinel suricata`
+
+Inspect Suricata rule compatibility.
+
+### `rustinel suricata doctor`
+
+Explain which Suricata rules can fire in Rustinel's Suricata-lite engine.
+
+Exits 0 when every rule is active, 1 when rules are skipped for unsupported protocols, keywords, or PCRE constructs, and 2 on parse errors.
+
+```text
+rustinel suricata doctor [--json] [--rules <PATH>]
+```
+
+| Option | Description |
+| --- | --- |
+| `--json` | Emit structured JSON output. |
+| `--rules <PATH>` | Suricata rules directory or `.rules` file; defaults to scanner.suricata_rules_path. |
+
 ## `rustinel service`
 
 Manage the native service (SCM on Windows, systemd on Linux, launchd on macOS).

@@ -12,6 +12,7 @@ description: Compare endpoint telemetry and Sigma field coverage across Windows 
 | Process access attempts | Opt-in ⁶ | ✓ | |
 | Cross-process thread starts | ✓ | | |
 | Network connections | ✓ | ✓ | ✓ ¹ |
+| TLS and SSH handshakes | Opt-in ⁷ | Opt-in ⁷ | Opt-in ⁷ |
 | File create, modify, rename, delete | ✓ | ✓ | ✓ |
 | DNS queries | ✓ | ✓ ² | ✓ ² |
 | DNS answers | ✓ | ✓ ² | |
@@ -36,6 +37,8 @@ description: Compare endpoint telemetry and Sigma field coverage across Windows 
    Hosts without journald have none.
 6. Set `windows.etw_process_access = true` to collect OpenProcess attempts.
    See the [process access field contract](field-availability.md#process-access).
+7. Set `network_inspection.enabled = true` to inspect TLS and SSH handshakes live (Linux eBPF, Windows PktMon ETW, macOS `/dev/bpf`).
+   See [TLS and SSH handshakes](detection.md#tls-and-ssh-handshakes) and [Handshakes and packet captures](limitations.md#handshakes-and-packet-captures).
 
 Detailed gaps are in [Limitations](limitations.md).
 
@@ -137,9 +140,9 @@ These count fields, not rules: a rule that references a `Never` field inside an 
 
 | View | Platform | Always | Conditional | Never |
 | --- | --- | ---: | ---: | ---: |
-| `sysmon` | windows | 225 | 1172 | 70 |
-| `sysmon` | linux | 148 | 186 | 66 |
-| `sysmon` | macos | 27 | 31 | 28 |
+| `sysmon` | windows | 233 | 1222 | 72 |
+| `sysmon` | linux | 160 | 232 | 66 |
+| `sysmon` | macos | 35 | 81 | 30 |
 | `auditd` | linux | 15 | 23 | 47 |
 
 The complete machine-readable baseline is [`compatibility/field-availability.json`](https://github.com/Karib0u/rustinel/blob/main/compatibility/field-availability.json).

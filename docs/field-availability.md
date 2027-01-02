@@ -145,10 +145,12 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | linux | `process_creation` | `1 / start` | `execve tracepoints` | `TargetImage` | a process-creation event has no target process |
 | `sysmon` | linux | `ssh_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
 | `sysmon` | linux | `ssh_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `ssh_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
 | `sysmon` | linux | `ssh_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
 | `sysmon` | linux | `ssh_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | linux | `tls_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
 | `sysmon` | linux | `tls_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | linux | `tls_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
 | `sysmon` | linux | `tls_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
 | `sysmon` | linux | `tls_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | macos | `dns_query` | `22 / query` | `/dev/bpf` | `QueryResults` | the BPF DNS path emits queries, not responses |
@@ -180,12 +182,16 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | macos | `process_creation` | `1 / start` | `Endpoint Security exec` | `OriginalFileName` | PE version resources are Windows-only |
 | `sysmon` | macos | `process_creation` | `1 / start` | `Endpoint Security exec` | `Product` | PE version resources are Windows-only |
 | `sysmon` | macos | `process_creation` | `1 / start` | `Endpoint Security exec` | `TargetImage` | a process-creation event has no target process |
+| `sysmon` | macos | `ssh_handshake` | `access` | `/dev/bpf` | `Channel` | live network packets are not an event log channel |
 | `sysmon` | macos | `ssh_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
 | `sysmon` | macos | `ssh_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `ssh_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
 | `sysmon` | macos | `ssh_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
 | `sysmon` | macos | `ssh_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `tls_handshake` | `access` | `/dev/bpf` | `Channel` | live network packets are not an event log channel |
 | `sysmon` | macos | `tls_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
 | `sysmon` | macos | `tls_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | macos | `tls_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
 | `sysmon` | macos | `tls_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
 | `sysmon` | macos | `tls_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | windows | `application` | `1000 / access` | `Application Error` | `Message` | formatted, localized messages are not rendered by the XML subscription |
@@ -231,16 +237,20 @@ ECS alerts use these names in `event.action` and include `edr.network.socket_pro
 | `sysmon` | windows | `ps_script` | `4104 / execute` | `PowerShellCore` | `User` | the PowerShellCore 4104 payload does not carry a user |
 | `sysmon` | windows | `service_creation` | `7045 / register` | `Service Control Manager` | `Image` | System event 7045 does not carry a creating process image |
 | `sysmon` | windows | `service_creation` | `7045 / register` | `Service Control Manager` | `ProcessId` | System event 7045 does not carry process identity |
+| `sysmon` | windows | `ssh_handshake` | `access` | `Microsoft-Windows-PktMon ETW` | `Channel` | live network packets are not an event log channel |
 | `sysmon` | windows | `ssh_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
 | `sysmon` | windows | `ssh_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | windows | `ssh_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
 | `sysmon` | windows | `ssh_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
 | `sysmon` | windows | `ssh_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 | `sysmon` | windows | `task_creation` | `106 / register` | `Microsoft-Windows-TaskScheduler` | `Image` | TaskScheduler event 106 does not carry a process image |
 | `sysmon` | windows | `task_creation` | `106 / register` | `Microsoft-Windows-TaskScheduler` | `ProcessId` | TaskScheduler event 106 does not carry process identity |
 | `sysmon` | windows | `task_creation` | `106 / register` | `Microsoft-Windows-TaskScheduler` | `TaskContent` | TaskScheduler event 106 does not carry the task XML definition |
 | `sysmon` | windows | `task_creation` | `106 / register` | `Microsoft-Windows-TaskScheduler` | `User` | TaskScheduler event 106 has UserContext, not a Sysmon User field |
+| `sysmon` | windows | `tls_handshake` | `access` | `Microsoft-Windows-PktMon ETW` | `Channel` | live network packets are not an event log channel |
 | `sysmon` | windows | `tls_handshake` | `access` | `capture file replay` | `Channel` | a capture file is not an event log channel |
 | `sysmon` | windows | `tls_handshake` | `access` | `capture file replay` | `Image` | a capture file holds packets, which name no process |
+| `sysmon` | windows | `tls_handshake` | `access` | `capture file replay` | `Initiated` | a capture file does not say which end was the captured host |
 | `sysmon` | windows | `tls_handshake` | `access` | `capture file replay` | `ProcessId` | a capture file holds packets, which name no process |
 | `sysmon` | windows | `tls_handshake` | `access` | `capture file replay` | `User` | a capture file holds packets, which name no process |
 <!-- END GENERATED FIELD AVAILABILITY -->

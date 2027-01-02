@@ -116,12 +116,12 @@ Stable reason codes in schema version 1 are:
 | `service: windefend` | ✓ | | |
 | `category: antivirus` (no product) | ✓ | | |
 | `service: auditd` | | ✓ | |
-| `service: auth`, `service: sshd`, `service: sudo` | | ✓ | |
+| `service: auth`, `service: sshd`, `service: sudo`; opt-in `tls_handshake`, `ssh_handshake` | | ✓ | |
 
 For Linux `network_connection` rules (Event ID 3), see [Linux socket actions and fields](field-availability.md#linux-socket-actions).
 
 A rule whose `product` does not match the platform is skipped.
-A rule for a logsource the platform does not collect loads but never fires; `tls_handshake` and `ssh_handshake` rules fire only when you [replay a packet capture](replay.md#replay-a-packet-capture).
+A rule for a logsource the platform does not collect loads but never fires; handshake rules need [`network_inspection.enabled`](detection.md#tls-and-ssh-handshakes), or a [packet capture](replay.md#replay-a-packet-capture) on any platform.
 On Linux and macOS, `service: sysmon` selects the Sysmon-compatible field view over native telemetry; it does not claim that Sysmon collected the event.
 
 `ps_module`, `ps_script`, and most `service: security` rules also need host logging to be enabled, see [Windows host logging](windows-logging.md).

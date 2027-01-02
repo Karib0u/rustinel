@@ -85,7 +85,7 @@ detection:
 ```
 
 A capture file does not say which platform it came from, so rules with a `product` apply only when it names the platform you replay on.
-What a capture cannot show is in [Limitations](limitations.md#packet-captures).
+What a capture cannot show is in [Limitations](limitations.md#handshakes-and-packet-captures).
 
 ### TLS fields
 

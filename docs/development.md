@@ -177,6 +177,7 @@ Run them on a disposable machine:
 | Linux process identity | `cargo test --test linux_task_identity live_task_identity_matches_proc -- --ignored` | root, `RUSTINEL_EBPF_OBJECT` set |
 | Linux eBPF memory scanning | `cargo build --example memory_target && cargo test --test linux_task_identity live_ebpf_process_reaches_yara_memory_scan -- --ignored` | root, process-memory access, `RUSTINEL_EBPF_OBJECT` set |
 | Linux socket fields | `cargo test --test linux_socket_tuple live_tuple_and_connection_churn -- --ignored` | root, `RUSTINEL_EBPF_OBJECT` set, a non-loopback interface |
+| Linux network inspection | `cargo test --test linux_network_inspection -- --ignored` | root, kernel BTF, a non-loopback address |
 | macOS collector loss | `sudo python3 scripts/macos/test-collector-loss.py <agent pid> <telemetry.json>` | A signed agent running as root. Suspends it for 10 seconds |
 
 Linux kernel-dependent changes should be checked on several kernels, for example 5.10, 5.15, 6.1, and 6.8.
