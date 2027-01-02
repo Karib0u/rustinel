@@ -42,6 +42,7 @@ md-5 = "0.11"
 sha1 = "0.11"
 sha2 = "0.11"
 hmac = "0.13"
+ring = "0.17.14"
 # Certificates in captured TLS handshakes. YARA-X already uses it.
 x509-parser = "0.18"
 

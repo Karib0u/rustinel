@@ -116,6 +116,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: SuricataAction,
     },
+    /// Cryptographic posture and post-quantum readiness reports
+    Crypto {
+        #[command(subcommand)]
+        action: CryptoAction,
+    },
     /// Manage the native service (SCM on Windows, systemd on Linux, launchd on macOS)
     Service {
         #[command(subcommand)]
@@ -166,6 +171,22 @@ pub enum SuricataAction {
         /// Suricata rules directory or `.rules` file; defaults to scanner.suricata_rules_path
         #[arg(long, value_name = "PATH")]
         rules: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(clap::Subcommand, Clone)]
+pub enum CryptoAction {
+    /// Summarize TLS, QUIC, and SSH cryptographic posture and PQC readiness
+    ///
+    /// Reads either a `rustinel capture` NDJSON recording or a `pcap`/`pcapng`
+    /// file. Exits 0 when no NIST Disallowed Now findings exist, or 1 otherwise.
+    Report {
+        /// Recording or packet capture file to analyze
+        #[arg(value_name = "RECORDING")]
+        recording: std::path::PathBuf,
+        /// Emit structured JSON output
+        #[arg(long)]
+        json: bool,
     },
 }
 

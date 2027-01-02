@@ -145,6 +145,25 @@ rustinel suricata doctor [--json] [--rules <PATH>]
 | `--json` | Emit structured JSON output. |
 | `--rules <PATH>` | Suricata rules directory or `.rules` file; defaults to scanner.suricata_rules_path. |
 
+## `rustinel crypto`
+
+Cryptographic posture and post-quantum readiness reports.
+
+### `rustinel crypto report`
+
+Summarize TLS, QUIC, and SSH cryptographic posture and PQC readiness.
+
+Reads either a `rustinel capture` NDJSON recording or a `pcap`/`pcapng` file. Exits 0 when no NIST Disallowed Now findings exist, or 1 otherwise.
+
+```text
+rustinel crypto report <RECORDING> [--json]
+```
+
+| Option | Description |
+| --- | --- |
+| `<RECORDING>` | Recording or packet capture file to analyze. |
+| `--json` | Emit structured JSON output. |
+
 ## `rustinel service`
 
 Manage the native service (SCM on Windows, systemd on Linux, launchd on macOS).

@@ -70,6 +70,12 @@ fn hex_list(values: impl IntoIterator<Item = u16>) -> String {
 
 /// The JA4 fingerprint of a client over TCP.
 pub fn ja4(hello: &ClientHello) -> String {
+    ja4_with_transport(hello, false)
+}
+
+/// The JA4 fingerprint of a client over TCP (`t`) or QUIC (`q`).
+pub fn ja4_with_transport(hello: &ClientHello, is_quic: bool) -> String {
+    let transport = if is_quic { 'q' } else { 't' };
     let version = match hello.version() {
         0x0300 => "s3",
         0x0301 => "10",
@@ -99,7 +105,7 @@ pub fn ja4(hello: &ClientHello) -> String {
     }
 
     format!(
-        "t{version}{server_name}{:02}{:02}{}_{}_{}",
+        "{transport}{version}{server_name}{:02}{:02}{}_{}_{}",
         ciphers.len().min(99),
         extension_count.min(99),
         alpn_marker(hello.alpn.first().map(Vec::as_slice)),

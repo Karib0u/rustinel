@@ -236,7 +236,8 @@ These apply to [network inspection](detection.md#tls-and-ssh-handshakes) and whe
   The chain and the signature are not checked, and a self-signed certificate is one whose subject and issuer are the same name.
 - **`ServerName` is what the client claims.**
   With Encrypted Client Hello, it is the public outer name.
-- **Silent: QUIC (HTTP/3), DTLS, and STARTTLS produce no event.**
+- **Silent: DTLS and STARTTLS produce no event, and QUIC/HTTP3 inspection covers ClientHello Initial packets only.**
+  RFC 9001/9369 QUIC Initial packets yield `ServerName`, `TlsAlpn`, offered/key-share groups, and `Ja4` (`q...`) on packet captures, Windows PktMon, and macOS BPF, while QUIC ServerHello negotiation and Linux eBPF UDP payloads are not yet decoded.
 - **A connection already open when reading started** has no handshake to read.
 - **Only the start of each direction is read**: 16 KiB in a capture, and `network_inspection.max_inspect_bytes` live.
 
