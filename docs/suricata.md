@@ -1,4 +1,12 @@
+---
+description: Run Suricata .rules files on TLS, SSH, HTTP, and DNS metadata with process context, and check which rules Rustinel supports.
+---
+
 # Suricata support
+
+!!! info "Needs a release after 1.14.0"
+
+    Version 1.14.0 and earlier reject these options and do not start with them.
 
 Rustinel includes an optional Suricata-lite detection engine that evaluates standard `.rules` files (such as Emerging Threats Open) directly against Rustinel's normalized TLS handshake, SSH handshake, DNS query, and network connection events.
 
@@ -77,6 +85,7 @@ Suricata alerts are emitted in the same ECS NDJSON format as Sigma, YARA, and IO
 - `rule.name`: the rule's `msg`
 - `event.dataset`: `edr.tls`, `edr.ssh`, `edr.dns`, or `edr.network`
 - Severity is mapped from `priority` (`1` -> `critical`, `2` -> `high`, `3` -> `medium`, `4` -> `low`), falling back to `classtype` and then `medium`.
+  A priority 1 rule is `critical`, so it reaches the default [active response](active-response.md) threshold.
 
 ## Performance
 

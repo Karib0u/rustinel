@@ -57,7 +57,7 @@ To verify a rules catalog, download `index.json` and `index.json.minisig` from t
 ## Input trust
 
 Rustinel runs privileged and acts on what it loads: a Sigma filter suppresses alerts, and the config file drives active response.
-At startup and on every reload, it refuses the config file, the Sigma and YARA rule folders, and the IOC files when an untrusted account can change them.
+At startup and on every reload, it refuses the config file, the Sigma, YARA, and Suricata rules, and the IOC files when an untrusted account can change them.
 The default policy below can be extended for an explicitly configured [integration](#integration-access).
 
 - No account other than the owner, root, SYSTEM, or Administrators may be able to write any file or folder in the input.

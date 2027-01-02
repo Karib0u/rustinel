@@ -99,8 +99,9 @@ channel_capacity = 128
 [process]
 max_entries = 65536 # maximum process records retained when exit events are missed
 
-# 5b. Network Inspection (Linux)
-#   Reads the start of TLS and SSH connections and reports their handshakes.
+# 5b. Network Inspection (Windows, Linux, macOS)
+#   Reads the start of TLS, SSH, and cleartext HTTP/1.x connections and
+#   reports their handshakes and headers.
 [network_inspection]
 enabled = false
 

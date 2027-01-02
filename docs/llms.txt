@@ -31,5 +31,6 @@
 - [Alert and recording format](https://docs.rustinel.io/output/): ECS 9.6.0 schema, provenance, and webhooks
 - [Sigma support](https://docs.rustinel.io/sigma/): Supported logsources, fields, and modifiers
 - [Linux process fields](https://docs.rustinel.io/linux-process-fields/): `Image` vs `ExecPath`, `ExecMemfd`, `ExecUnlinked`, `ExecSuid`, `ExecSgid`
+- [Suricata support](https://docs.rustinel.io/suricata/): Optional engine for Suricata rules on TLS, SSH, HTTP, and DNS metadata (releases after 1.14.0)
 - [CLI](https://docs.rustinel.io/cli/): Complete command-line reference
 - [Configuration](https://docs.rustinel.io/configuration/): Full `config.toml` and `EDR__` environment variable reference

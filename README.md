@@ -31,6 +31,7 @@
 
 - **Use Sigma and YARA rules.**
   Sigma for behavior, YARA for executables and process memory, and IOC lists for hashes, IPs, domains, and paths.
+  Releases after 1.14.0 add an optional engine for a subset of [Suricata rules](https://docs.rustinel.io/suricata/).
 - **Run on Windows, Linux, and macOS.**
   One engine, one config format, and the same Sysmon-style field names everywhere.
   Coverage varies by platform.
@@ -90,7 +91,7 @@ See [Test rules with replay](https://docs.rustinel.io/replay/).
 | Platform | Sensors | Telemetry | Status |
 | --- | --- | --- | --- |
 | Windows 10/11, Server 2016+ | ETW + Windows Event Log | Process, image load, network, file, registry, DNS, PowerShell, WMI, service, task, Security audit events | Stable |
-| Linux 5.8+ | eBPF | Process, network, file, DNS | Stable |
+| Linux 5.8+ | eBPF + systemd journal | Process, process access, kernel module load, network, file, DNS, authentication | Stable |
 | macOS 11+ (Apple Silicon; Intel best-effort) | Endpoint Security + `/dev/bpf` | Process, file, network, DNS | Stable |
 
 Details: [Platform coverage](https://docs.rustinel.io/coverage/) and [Limitations](https://docs.rustinel.io/limitations/).
@@ -111,7 +112,7 @@ See the [Code signing policy](https://docs.rustinel.io/code-signing-policy/) for
 Bug reports, detection tests, and platform work are welcome.
 Tell us what you monitor and where you get stuck.
 
-[Contributing](CONTRIBUTING.md) | [Issues](https://github.com/Karib0u/rustinel/issues) | [Development guide](https://docs.rustinel.io/development/) | [Roadmap](https://github.com/Karib0u/rustinel/milestones)
+[Contributing](CONTRIBUTING.md) | [Issues](https://github.com/Karib0u/rustinel/issues) | [Development guide](https://docs.rustinel.io/development/) | [Planned next](https://github.com/Karib0u/rustinel/issues?q=is%3Aissue+is%3Aopen+label%3Anext)
 
 ## License
 

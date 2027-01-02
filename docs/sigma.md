@@ -108,15 +108,15 @@ Stable reason codes in schema version 1 are:
 | `driver_load` (Linux: kernel modules) | ✓ | ✓ | |
 | `ps_script`, `ps_module` | ✓ | | |
 | `ps_classic_start` (also `service: powershell-classic`) | ✓ | | |
-| `wmi_event` | ✓ | | |
-| `service: wmi` | ✓ | | |
+| `wmi_event`, `service: wmi` | ✓ | | |
 | `service_creation` | ✓ | | |
 | `task_creation` | ✓ | | |
 | `service: security` | ✓ | | |
 | `service: windefend` | ✓ | | |
 | `category: antivirus` (no product) | ✓ | | |
 | `service: auditd` | | ✓ | |
-| `service: auth`, `service: sshd`, `service: sudo`; opt-in `tls_handshake`, `ssh_handshake` | | ✓ | |
+| `service: auth`, `service: sshd`, `service: sudo` | | ✓ | |
+| `tls_handshake`, `ssh_handshake` (opt-in) | ✓ | ✓ | ✓ |
 
 For Linux `network_connection` rules (Event ID 3), see [Linux socket actions and fields](field-availability.md#linux-socket-actions).
 

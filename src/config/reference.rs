@@ -72,7 +72,7 @@ pub const CONFIG_SECTIONS: &[ConfigSection] = &[
     },
     ConfigSection {
         name: "network_inspection",
-        summary: "Live reading of TLS and SSH handshakes. Linux only, off by default.",
+        summary: "Live reading of TLS and SSH handshakes and cleartext HTTP/1.x headers. Off by default.",
     },
     ConfigSection {
         name: "capture",
@@ -385,7 +385,7 @@ pub const CONFIG_OPTIONS: &[ConfigOption] = &[
     ConfigOption {
         key: "network_inspection.enabled",
         default_note: None,
-        description: "Read the start of TLS and SSH connections and report their handshakes. Loopback connections are not read.",
+        description: "Read the start of TLS, SSH, and cleartext HTTP/1.x connections and report their handshakes and headers. Loopback connections are not read.",
     },
     ConfigOption {
         key: "network_inspection.max_flows",

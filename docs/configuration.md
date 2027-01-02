@@ -50,7 +50,7 @@ Priority, highest first: CLI flags, `EDR__` variables, the config file, defaults
 
 ## What reloads
 
-- Sigma, YARA, and IOC files reload when they change.
+- Sigma, YARA, Suricata, and IOC files reload when they change.
 - In the config file, only `[response]` reloads, except `channel_capacity`.
   Every other change needs a restart.
 - A rule file that fails to compile is left out of the reload, and the other rules load.
@@ -58,6 +58,9 @@ Priority, highest first: CLI flags, `EDR__` variables, the config file, defaults
 - A reload whose files another account can change is rejected as a whole and the previous rules stay active, see [Input trust](security.md#input-trust).
 
 ## Options
+
+`[network_inspection]` and the `scanner.suricata_*` options need a release after 1.14.0.
+Earlier versions reject them and do not start.
 
 <!-- BEGIN GENERATED CONFIG REFERENCE -->
 <!-- Generated from src/config/reference.rs. Edit that file and run `cargo run --bin generate-docs`. -->
@@ -189,11 +192,11 @@ The process cache used for parent and context enrichment.
 
 ### `[network_inspection]`
 
-Live reading of TLS and SSH handshakes. Linux only, off by default.
+Live reading of TLS and SSH handshakes and cleartext HTTP/1.x headers. Off by default.
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `enabled` | `false` | Read the start of TLS and SSH connections and report their handshakes. Loopback connections are not read. |
+| `enabled` | `false` | Read the start of TLS, SSH, and cleartext HTTP/1.x connections and report their handshakes and headers. Loopback connections are not read. |
 | `max_flows` | `16384` | Connections followed at once. The least recently active is given up first. |
 | `max_inspect_bytes` | `16384` | Bytes read per direction of a connection, from 1024 to 65536. |
 | `flow_idle_timeout_secs` | `60` | Seconds without traffic after which a connection is reported with what was read. |
