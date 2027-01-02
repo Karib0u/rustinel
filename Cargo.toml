@@ -90,6 +90,11 @@ rustinel-ebpf-common = { version = "1.0.2", path = "ebpf-common", features = ["a
 libc = "0.2"
 object = { version = "0.41", default-features = false, features = ["elf", "read_core", "std"] }
 
+# Linux musl releases use mimalloc to avoid musl's default allocator contention
+# under multi-threaded event ingestion and rule evaluation.
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+mimalloc = "3.7.3"
+
 # YARA-X uses its native JIT outside macOS.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 yara-x = "1.21"

@@ -133,3 +133,44 @@ Criterion benchmarks for hot paths, run on one machine:
 | `cargo bench --bench cache_eviction` | Inserts into a full bounded cache |
 
 Compare results against the base branch on the same machine, not against numbers from elsewhere.
+
+## Release profile and allocator
+
+Compiler-profile and allocator choices are measured on shipped targets with a fixed source commit (`3d6708af`), fixed rule corpus, and fixed 12,000-event Windows recording.
+Offline replay times and peak RSS are medians of three runs.
+Linux live numbers use `scripts/bench/realistic.py` with `--seed 42 --idle-secs 20 --warmup-secs 15 --steady-secs 60 --ramp 2 4 8 16 --ramp-step-secs 25` against `rules-bench` (3,783 Sigma files, 1 YARA Forge `core` file, 1 Feodo IP) and the same prebuilt `ebpf/rustinel-ebpf.o`.
+Every Linux run passed validation with zero lost events and 100% steady-state canary detection.
+
+### Linux (`x86_64-unknown-linux-musl` and `glibc` reference)
+
+Measured on a 4-vCPU x86_64 Linux 7.0 host with Rust 1.98.1 and `musl-gcc`.
+
+| Variant | Build (s) | Size raw / stripped (MiB) | Replay median (s / ev/s) | Idle CPU | Steady CPU | Ramp x8 CPU (per 1k ev/s) | Ramp x16 CPU | Max RSS (MiB) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `musl-baseline` | 211.0 | 48.51 / 36.14 | 1.726 / 6,952 | 0.10% | 9.94% | 103.7% (60.9%) | 172.8% | 242.2 |
+| `musl-thin-lto` | 311.3 | 48.90 / 36.74 | 1.773 / 6,770 | 0.15% | 11.42% | 70.1% (47.6%) | 152.8% | 218.9 |
+| `musl-fat-lto-cgu1` | 402.6 | 37.23 / 30.76 | 1.859 / 6,456 | 0.15% | 9.99% | 65.8% (41.1%) | 135.1% | 193.4 |
+| `musl-mimalloc` | 224.1 | 48.72 / 36.34 | 1.069 / 11,222 | 0.05% | 9.17% | 55.3% (38.3%) | 103.8% | 325.7 |
+| `musl-thin-lto-mimalloc` | 279.2 | 50.62 / 38.05 | 1.221 / 9,831 | 0.20% | 9.64% | 59.5% (37.0%) | 114.1% | 332.1 |
+| `glibc-baseline` (ref) | 235.6 | 48.48 / 35.84 | 1.142 / 10,505 | 0.15% | 9.49% | 63.9% (38.7%) | 107.5% | 380.6 |
+
+### macOS (`aarch64-apple-darwin`)
+
+Measured on an Apple M1 Max (10 cores) with Rust 1.98.1, replaying the same 12,000-event Windows recording against `rules-bench-full` (8,692 Sigma files, 176,328 IOC domains, 307,320 IOC hashes, 8,204 IOC IPs).
+
+| Variant | Build (s) | Size raw / stripped (MiB) | Replay median (s / ev/s) | Replay peak RSS (MiB) |
+| --- | --- | --- | --- | --- |
+| `macos-baseline` | 153.0 | 35.92 / 27.05 | 2.529 / 4,745 | 522.6 |
+| `macos-thin-lto` | 152.6 | 36.38 / 27.49 | 2.515 / 4,771 | 529.8 |
+| `macos-fat-lto-cgu1` | 330.4 | 26.84 / 21.27 | 2.454 / 4,889 | 518.6 |
+
+### Decisions
+
+| Option | Decision | Evidence |
+| --- | --- | --- |
+| `mimalloc` on `linux-musl` (`src/main.rs`, `Cargo.toml`) | Keep | Recovers the full musl-vs-glibc penalty: offline replay rises 61.4% (6,952 to 11,222 ev/s, 6.8% ahead of `glibc-baseline`), steady CPU drops from 9.94% to 9.17%, and `ramp_x8` CPU per 1,000 ev/s drops 37.1% (60.9% to 38.3%, matching `glibc-baseline` at 38.7%). Max RSS rises from 242.2 to 325.7 MiB (still 54.9 MiB below `glibc-baseline`), build time adds 6.2%, and binary size adds 0.21 MiB. |
+| `lto = "thin"` | Reject | Increases Linux musl build time by 25 to 48% and grows binary size on both Linux musl (+0.39 to +1.90 MiB) and macOS (+0.46 MiB). Regresses Linux offline replay (-2.6% alone, -12.4% with `mimalloc`), adds no reliable steady-state CPU gain, and moves macOS replay by only +0.5%. |
+| `lto = "fat"` + `codegen-units = 1` | Reject | Roughly doubles release build times (+90.8% on Linux musl, +116.0% on macOS) and regresses Linux musl offline replay by 7.1%. The 23 to 25% binary size reduction and 3.0% macOS replay gain do not justify the build-time cost across release targets. |
+| `[profile.release]` `panic = "abort"` | Keep | Baseline profile stays fast to build without the regressions observed under thin or fat LTO. |
+
+Windows (`x86_64-pc-windows-msvc`) profile measurements are pending a follow-up run on the Windows test host.
