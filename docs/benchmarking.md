@@ -119,6 +119,24 @@ Loss during the ramp is a result, not an error: `headroom.first_phase_with_loss`
 Report the corpus metadata (`sources/metadata.json`), the machine, and the summary of each run.
 The workload is deterministic for a given `--seed`, but wall-clock rates on a busy host vary, so compare runs on the same machine and read the achieved `ops_per_s` in `summary.json` before trusting a ramp step.
 
+## Replay throughput
+
+`scripts/bench/replay.py` measures how many events per second `rustinel replay` evaluates.
+It needs no privileges and runs on any platform.
+
+```bash
+cargo build --locked --release
+python3 scripts/bench/replay.py
+```
+
+It replays each checked-in recording and compares the alerts with the expected set, then times the same events repeated to at least 200,000.
+A missing or unexpected alert fails the run, and no throughput is reported.
+Process startup and rule loading are measured separately and subtracted.
+
+The fixture rules are few, so add `--sigma-rules-path rules-bench/sigma` to measure a realistic corpus.
+Compare a recording only with itself: the share of events that alert differs between recordings, and writing alerts is part of the time.
+Use `--output results.json` to keep the time of every run.
+
 ## Micro-benchmarks
 
 Criterion benchmarks for hot paths, run on one machine:

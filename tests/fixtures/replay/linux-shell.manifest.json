@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "payload": "linux-shell.ndjson",
+  "rustinel_version": "1.14.0",
+  "platform": "linux",
+  "started_at": "2026-12-31T20:45:38Z",
+  "ended_at": "2026-12-31T20:45:55Z",
+  "status": "complete",
+  "events": {
+    "received": 29,
+    "written": 29,
+    "lost": 0,
+    "source_lost": 0
+  },
+  "payload_bytes": 32864,
+  "payload_sha256": "5f63476f21b9e8ca2e8412912e09c805f9bf10e89df496aff130b073f8d6ee8e"
+}

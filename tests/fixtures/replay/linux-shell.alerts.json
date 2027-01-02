@@ -1,0 +1,4 @@
+[
+  { "event": 11, "rule": "Rustinel Replay Fixture - Encoded Shell Command" },
+  { "event": 12, "rule": "Rustinel Replay Fixture - Shell Writes To Tmp" }
+]

@@ -265,16 +265,17 @@ RUSTINEL_EBPF_STUB=1 RUSTINEL_SIGMA_CORPUS_DIR=/path/to/sigma \
 
 ### Replay fixture
 
-`tests/fixtures/replay/` holds a Windows recording and the rules it must trigger.
-`tests/replay_fixture.rs` replays it on every platform.
-To regenerate it on a Windows lab machine:
+`tests/fixtures/replay/` holds a Windows and a Linux recording, the rules they must trigger, and the alerts expected from each one in `<recording>.alerts.json`.
+`tests/replay_fixture.rs` replays them on every platform, and `scripts/bench/replay.py` measures replay throughput with them.
+To regenerate one, on a disposable lab machine with a generic user and host name:
 
-1. `rustinel capture --output windows-powershell.ndjson`
-2. Run `windows-powershell-fixture.ps1`, then press Ctrl-C.
+1. `rustinel capture --output windows-powershell.ndjson`, or `linux-shell.ndjson` on Linux.
+2. Run `windows-powershell-fixture.ps1` or `linux-shell-fixture.sh`, then press Ctrl-C.
 3. Check the manifest says `"status": "complete"`.
 4. Copy both files into `tests/fixtures/replay/`.
    Never edit a recording by hand: its checksum is verified.
-5. Run `cargo test --test replay_fixture`.
+5. Update `<recording>.alerts.json` with the `ingest_seq` of the events that must alert.
+6. Run `cargo test --test replay_fixture`.
 
 ### Packet capture fixture
 

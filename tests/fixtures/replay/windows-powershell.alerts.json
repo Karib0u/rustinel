@@ -1,0 +1,4 @@
+[
+  { "event": 2, "rule": "Rustinel Replay Fixture - Encoded PowerShell Command" },
+  { "event": 3, "rule": "Rustinel Replay Fixture - PowerShell Writes To Temp" }
+]
