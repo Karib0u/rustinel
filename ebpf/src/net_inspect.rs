@@ -28,12 +28,12 @@ use aya_ebpf::{
 use crate::{
     events::event_metadata,
     net_inspect_abi::{
-        opens_encrypted_record, recognized_start, NetChunkHeader, NetInspectConfig,
-        NET_CHUNK_CLOSED, NET_CHUNK_LARGE, NET_CHUNK_MEDIUM, NET_CHUNK_RECEIVED, NET_CHUNK_SENT,
-        NET_CHUNK_SMALL,
+        is_quic_initial_start, opens_encrypted_record, recognized_start, NetChunkHeader,
+        NetInspectConfig, NET_CHUNK_CLOSED, NET_CHUNK_LARGE, NET_CHUNK_MEDIUM, NET_CHUNK_RECEIVED,
+        NET_CHUNK_SENT, NET_CHUNK_SMALL, NET_CHUNK_UDP_DATAGRAM,
     },
     process::current_process_start_time,
-    socket_tuple::SOCKET_OFFSETS,
+    socket_tuple::{SOCKET_OFFSETS, UDP_OFFSETS},
     socket_tuple_abi::{loopback, AF_INET, AF_INET6},
     telemetry::{
         record_map_full, record_read_error, record_ring_full, record_submitted, NET_INSPECT_FAMILY,
@@ -181,6 +181,21 @@ pub fn handle_tcp_close(ctx: FEntryContext) -> u32 {
             }
         }
     }
+    0
+}
+
+/// `udp_sendmsg(sk, msg, len)` — copies outbound QUIC v1/v2 Initial datagrams
+/// (`>= 1200` bytes) and drops all other UDP traffic in a few instructions.
+#[fentry]
+pub fn handle_udp4_quic_send(ctx: FEntryContext) -> u32 {
+    unsafe { capture_quic_udp(ctx.arg(0), ctx.arg(1), ctx.arg(2), AF_INET) };
+    0
+}
+
+/// `udpv6_sendmsg(sk, msg, len)` — IPv6 counterpart of `handle_udp4_quic_send`.
+#[fentry]
+pub fn handle_udp6_quic_send(ctx: FEntryContext) -> u32 {
+    unsafe { capture_quic_udp(ctx.arg(0), ctx.arg(1), ctx.arg(2), AF_INET6) };
     0
 }
 
@@ -575,6 +590,145 @@ unsafe fn emit_sized<const CAPACITY: usize>(
     entry.submit(0);
     record_submitted(NET_INSPECT_FAMILY);
     true
+}
+
+#[inline(always)]
+unsafe fn first_user_segment(
+    config: &NetInspectConfig,
+    msg: u64,
+    length: u64,
+) -> Option<Segment> {
+    let iter = msg + (config.msg_iter & 0xffff) as u64;
+    let kind = read::<u8>(iter, config.iter_type)? as u32 & config.type_mask;
+    let skip = read::<u64>(iter, config.iov_offset)?;
+    let pointer = read::<u64>(iter, config.iov)?;
+    if kind == config.type_ubuf {
+        return Some(Segment {
+            base: pointer.wrapping_add(skip),
+            length,
+        });
+    }
+    if kind != config.type_iovec {
+        return None;
+    }
+    let count = read::<u64>(iter, config.nr_segs)?;
+    if count == 0 {
+        return None;
+    }
+    let first = read::<Segment>(pointer, 0)?;
+    Some(Segment {
+        base: first.base.wrapping_add(skip),
+        length: first.length.saturating_sub(skip),
+    })
+}
+
+/// Capture an outbound QUIC v1/v2 Initial datagram directly from `udp_sendmsg`
+/// or `udpv6_sendmsg` in the sending process's context.
+#[inline(always)]
+unsafe fn capture_quic_udp(sk: u64, msg: u64, length: u64, family: u16) {
+    // RFC 9000 §14.1 requires QUIC client Initial packets to be at least 1200 bytes.
+    if length < 1200 {
+        return;
+    }
+    let Some(config) = NET_INSPECT_CONFIG.get(0) else {
+        return;
+    };
+    let Some(seg) = first_user_segment(config, msg, length) else {
+        return;
+    };
+    let copy_len = seg.length.min(length);
+    if copy_len < 1200 {
+        return;
+    }
+    let Ok(start) = bpf_probe_read_user::<[u8; 5]>(seg.base as *const _) else {
+        return;
+    };
+    if !is_quic_initial_start(start) {
+        return;
+    }
+    let Some(o) = SOCKET_OFFSETS.get(0) else {
+        return;
+    };
+    let Some(u) = UDP_OFFSETS.get(0) else {
+        return;
+    };
+
+    let mut local = [0u8; 16];
+    let mut remote = [0u8; 16];
+    let remote_port;
+    let name = read::<u64>(msg, u.msg_name).unwrap_or(0);
+    if name != 0 && read::<u16>(name, 0) == Some(family) {
+        let Some(port_be) = read::<u16>(name, 2) else {
+            return;
+        };
+        remote_port = u16::from_be(port_be);
+        if family == AF_INET {
+            let Some(addr) = read::<[u8; 4]>(name, 4) else {
+                return;
+            };
+            remote[..4].copy_from_slice(&addr);
+        } else {
+            let Some(addr) = read::<[u8; 16]>(name, 8) else {
+                return;
+            };
+            remote = addr;
+        }
+    } else {
+        let Some(port_be) = read::<u16>(sk, o.dport) else {
+            return;
+        };
+        remote_port = u16::from_be(port_be);
+        if family == AF_INET {
+            let Some(addr) = read::<[u8; 4]>(sk, o.daddr) else {
+                return;
+            };
+            remote[..4].copy_from_slice(&addr);
+        } else {
+            let Some(addr) = read::<[u8; 16]>(sk, o.daddr6) else {
+                return;
+            };
+            remote = addr;
+        }
+    }
+    if remote_port == 0 {
+        return;
+    }
+    // `udpv6_sendmsg` delegates IPv4-mapped destinations to `udp_sendmsg`.
+    if family == AF_INET6 && remote[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff] {
+        return;
+    }
+    if loopback(family, &remote) {
+        return;
+    }
+    if family == AF_INET {
+        if let Some(addr) = read::<[u8; 4]>(sk, o.saddr) {
+            local[..4].copy_from_slice(&addr);
+        }
+    } else if let Some(addr) = read::<[u8; 16]>(sk, o.saddr6) {
+        local = addr;
+    }
+    let local_port = read::<u16>(sk, o.sport).unwrap_or(0);
+    let pid = (bpf_get_current_pid_tgid() >> 32) as u32;
+    let mut hdr = NetChunkHeader {
+        event_time_ns: 0,
+        source_seq: 0,
+        socket: sk,
+        flow_id: bpf_ktime_get_ns(),
+        process_start_time: current_process_start_time(pid),
+        pid,
+        uid: crate::task_identity::effective_uid().unwrap_or(u32::MAX),
+        offset: 0,
+        payload_len: 0,
+        family,
+        local_port,
+        remote_port,
+        kind: NET_CHUNK_UDP_DATAGRAM,
+        _pad: [0; 3],
+        local,
+        remote,
+    };
+    let bounded = copy_len.min((NET_CHUNK_LARGE - 1) as u64) as u32;
+    let _ = emit(&mut hdr, seg.base, bounded);
 }
 
 #[inline(always)]

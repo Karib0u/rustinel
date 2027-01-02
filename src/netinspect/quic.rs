@@ -300,7 +300,7 @@ fn parse_tls_client_hello_message(crypto: &[u8]) -> Option<ClientHello> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::netinspect::tls::fingerprint::ja4_with_transport;
 
@@ -422,6 +422,11 @@ mod tests {
         body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
         body.extend_from_slice(&exts);
         body
+    }
+
+    pub(crate) fn test_quic_v1_initial_packet() -> Vec<u8> {
+        let dcid = hex::decode("8394c8f03e515708").unwrap();
+        build_encrypted_initial(QUIC_V1, &dcid, &sample_tls13_h3_client_hello())
     }
 
     #[test]

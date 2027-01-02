@@ -97,6 +97,7 @@ pub struct InstallLayout {
     pub rules_dir: PathBuf,
     pub sigma_rules_dir: PathBuf,
     pub yara_rules_dir: PathBuf,
+    pub suricata_rules_dir: PathBuf,
     pub ioc_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub alerts_dir: PathBuf,
@@ -113,6 +114,9 @@ impl InstallLayout {
                 rules_dir: PathBuf::from(r"C:\ProgramData\Rustinel\rules"),
                 sigma_rules_dir: PathBuf::from(r"C:\ProgramData\Rustinel\rules\current\sigma"),
                 yara_rules_dir: PathBuf::from(r"C:\ProgramData\Rustinel\rules\current\yara"),
+                suricata_rules_dir: PathBuf::from(
+                    r"C:\ProgramData\Rustinel\rules\current\suricata",
+                ),
                 ioc_dir: PathBuf::from(r"C:\ProgramData\Rustinel\rules\current\ioc"),
                 logs_dir: PathBuf::from(r"C:\ProgramData\Rustinel\logs"),
                 alerts_dir: PathBuf::from(r"C:\ProgramData\Rustinel\logs"),
@@ -149,6 +153,7 @@ impl InstallLayout {
             rules_dir: rules_dir.clone(),
             sigma_rules_dir: rules_dir.join("sigma"),
             yara_rules_dir: rules_dir.join("yara"),
+            suricata_rules_dir: rules_dir.join("suricata"),
             ioc_dir: rules_dir.join("ioc"),
             alerts_dir: logs_dir.clone(),
             logs_dir,
@@ -165,6 +170,7 @@ impl InstallLayout {
         let mut cfg = AppConfig::default();
         cfg.scanner.sigma_rules_path = self.sigma_rules_dir.clone();
         cfg.scanner.yara_rules_path = self.yara_rules_dir.clone();
+        cfg.scanner.suricata_rules_path = self.suricata_rules_dir.clone();
         cfg.logging.directory = self.logs_dir.clone();
         cfg.alerts.directory = self.alerts_dir.clone();
         cfg.capture.directory = self.captures_dir.clone();
@@ -192,6 +198,7 @@ impl InstallLayout {
             rules_dir: rules_dir.clone(),
             sigma_rules_dir: layout_join(platform, &current_dir, "sigma"),
             yara_rules_dir: layout_join(platform, &current_dir, "yara"),
+            suricata_rules_dir: layout_join(platform, &current_dir, "suricata"),
             ioc_dir,
             alerts_dir: logs_dir.clone(),
             logs_dir,
@@ -877,6 +884,12 @@ impl AppConfig {
             &mut self.scanner.yara_rules_path,
             base_dir,
             "SCANNER__YARA_RULES_PATH",
+            environment,
+        );
+        resolve_path_from_config(
+            &mut self.scanner.suricata_rules_path,
+            base_dir,
+            "SCANNER__SURICATA_RULES_PATH",
             environment,
         );
         for path in self

@@ -754,6 +754,9 @@ impl Btf {
                 bail!("unsupported tcp_recvmsg prototype: {arguments} arguments, flags at {flags}")
             }
         };
+        let udp_offsets_ok = self.udp_offsets().is_ok();
+        let udp4 = udp_offsets_ok && self.validate_udp_send("udp_sendmsg").is_ok();
+        let udp6 = udp_offsets_ok && self.validate_udp_send("udpv6_sendmsg").is_ok();
         Ok(NetInspectLayout {
             config: NetInspectConfig {
                 msg_iter,
@@ -769,6 +772,8 @@ impl Btf {
             },
             receive,
             receive_exit,
+            udp4,
+            udp6,
         })
     }
 
@@ -1049,6 +1054,8 @@ pub struct NetInspectLayout {
     pub config: super::net_inspect_abi::NetInspectConfig,
     pub receive: &'static str,
     pub receive_exit: &'static str,
+    pub udp4: bool,
+    pub udp6: bool,
 }
 
 impl NetInspectLayout {

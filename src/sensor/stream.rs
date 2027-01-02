@@ -32,6 +32,8 @@ pub enum StreamAction {
     Received { offset: u32 },
     /// The socket was closed.
     Closed,
+    /// A single outbound UDP datagram (for example a QUIC Initial packet).
+    UdpDatagram,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
