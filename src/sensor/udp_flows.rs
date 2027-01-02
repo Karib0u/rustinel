@@ -1,25 +1,36 @@
-//! Bounded deduplication and rate limiting for Windows Kernel-Network UDP flows.
+//! Bounded deduplication and rate limiting for high-volume UDP datagram flows.
 //!
-//! `Microsoft-Windows-Kernel-Network` emits one record per UDP datagram
-//! (`42`/`43` for IPv4, `58`/`59` for IPv6). Without a bounded flow gate, a
-//! DNS resolver, QUIC stream, or UDP flood would overwhelm the ETW callback
-//! and shed core process and file telemetry.
+//! Both Windows ETW (`Microsoft-Windows-Kernel-Network`) and macOS `/dev/bpf`
+//! observe individual UDP datagrams. Without a bounded flow gate, a DNS
+//! resolver, QUIC stream, video call, or UDP flood would overwhelm the sensor
+//! pipeline (and on macOS, trigger a `libproc` socket-scan storm).
 //!
-//! Policy:
-//! - Deduplicate repeated datagrams for the same `(direction, pid, peer_ip, port)`
-//!   within a 10-second window (matching Linux eBPF's unconnected UDP window).
+//! Policy (matching Linux eBPF's unconnected UDP window):
+//! - Deduplicate repeated datagrams for the same flow key within a 10-second
+//!   window.
 //! - Bound novel flow emissions to 128 events per 1-second window.
 //! - Cap tracked flow state at 4,096 entries with deterministic FIFO eviction
 //!   so memory stays strictly O(1) under random-destination floods.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::net::IpAddr;
 
 /// 10 seconds in Windows FILETIME 100-nanosecond ticks.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) const UDP_FLOW_DEDUP_WINDOW_100NS: u64 = 10 * 10_000_000;
 
 /// 1 second in Windows FILETIME 100-nanosecond ticks.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) const UDP_FLOW_RATE_WINDOW_100NS: u64 = 10_000_000;
+
+/// 10 seconds in nanoseconds (used by macOS BPF timestamps).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const UDP_FLOW_DEDUP_WINDOW_NS: u64 = 10 * 1_000_000_000;
+
+/// 1 second in nanoseconds (used by macOS BPF timestamps).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const UDP_FLOW_RATE_WINDOW_NS: u64 = 1_000_000_000;
 
 /// Maximum novel UDP flow events admitted per second.
 pub(crate) const UDP_FLOW_MAX_EVENTS_PER_SEC: u64 = 128;
@@ -33,19 +44,37 @@ pub(crate) enum UdpDirection {
     Receive,
 }
 
-/// Flow identity used to collapse repeated datagrams within a window.
+/// Windows ETW flow identity used to collapse repeated datagrams within a window.
 ///
 /// For sends, `peer_ip` and `port` are the remote destination (`daddr`, `dport`),
 /// so ephemeral local source-port rotation still deduplicates per process and
 /// remote endpoint. For receives, `peer_ip` is the remote sender (`saddr`) and
 /// `port` is the local receiving port (`dport`), so inbound floods from one
 /// peer using rotating source ports collapse to one flow per local port.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UdpFlowKey {
     pub(crate) direction: UdpDirection,
     pub(crate) pid: Option<u32>,
     pub(crate) peer_ip: Option<IpAddr>,
     pub(crate) port: Option<u16>,
+}
+
+/// macOS `/dev/bpf` flow identity used to collapse repeated datagrams before
+/// allocating a `RawEvent` or queuing a `libproc` socket-table attribution job.
+///
+/// Keying on the full 4-tuple plus direction ensures repeated datagrams on the
+/// same UDP socket never trigger repeated `proc_pidinfo` lookups while distinct
+/// local sockets (potentially owned by different processes) each get one
+/// best-effort attribution pass.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MacosUdpFlowKey {
+    pub(crate) direction: UdpDirection,
+    pub(crate) local_ip: IpAddr,
+    pub(crate) local_port: u16,
+    pub(crate) remote_ip: IpAddr,
+    pub(crate) remote_port: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,20 +84,21 @@ pub(crate) enum UdpFlowDecision {
     RateLimited,
 }
 
-/// Bounded flow deduplicator and per-second rate limiter driven by ETW
-/// FILETIME timestamps (100 ns ticks).
-pub(crate) struct UdpFlowLimiter {
-    dedup_window_100ns: u64,
-    rate_window_100ns: u64,
+/// Bounded flow deduplicator and per-second rate limiter driven by monotonic
+/// or sensor-native timestamps (100 ns FILETIME ticks on Windows, nanoseconds
+/// on macOS).
+pub(crate) struct UdpFlowLimiter<K = UdpFlowKey> {
+    dedup_window: u64,
+    rate_window: u64,
     max_events_per_sec: u64,
     max_tracked: usize,
-    flows: HashMap<UdpFlowKey, i64>,
-    order: VecDeque<(UdpFlowKey, i64)>,
+    flows: HashMap<K, i64>,
+    order: VecDeque<(K, i64)>,
     rate_window_start: Option<i64>,
     rate_window_count: u64,
 }
 
-impl Default for UdpFlowLimiter {
+impl Default for UdpFlowLimiter<UdpFlowKey> {
     fn default() -> Self {
         Self::new(
             UDP_FLOW_DEDUP_WINDOW_100NS,
@@ -79,16 +109,16 @@ impl Default for UdpFlowLimiter {
     }
 }
 
-impl UdpFlowLimiter {
+impl<K: Copy + Eq + Hash> UdpFlowLimiter<K> {
     pub(crate) fn new(
-        dedup_window_100ns: u64,
-        rate_window_100ns: u64,
+        dedup_window: u64,
+        rate_window: u64,
         max_events_per_sec: u64,
         max_tracked: usize,
     ) -> Self {
         Self {
-            dedup_window_100ns,
-            rate_window_100ns,
+            dedup_window,
+            rate_window,
             max_events_per_sec,
             max_tracked: max_tracked.max(1),
             flows: HashMap::new(),
@@ -98,23 +128,36 @@ impl UdpFlowLimiter {
         }
     }
 
-    /// Decide whether a UDP datagram at FILETIME `now` should be emitted,
+    /// Construct a limiter using nanosecond timestamps with the standard
+    /// 10s deduplication window, 128 novel flows/s cap, and 4,096 tracked cap.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) fn new_nanos() -> Self {
+        Self::new(
+            UDP_FLOW_DEDUP_WINDOW_NS,
+            UDP_FLOW_RATE_WINDOW_NS,
+            UDP_FLOW_MAX_EVENTS_PER_SEC,
+            UDP_FLOW_MAX_TRACKED,
+        )
+    }
+
+    /// Decide whether a UDP datagram at timestamp `now` should be emitted,
     /// deduplicated, or rate-limited.
-    pub(crate) fn admit(&mut self, key: UdpFlowKey, now: i64) -> UdpFlowDecision {
+    pub(crate) fn admit(&mut self, key: K, now: i64) -> UdpFlowDecision {
         if let Some(&seen_at) = self.flows.get(&key) {
-            if seen_at.abs_diff(now) <= self.dedup_window_100ns {
+            if seen_at.abs_diff(now) <= self.dedup_window {
                 return UdpFlowDecision::Deduplicated;
             }
         }
 
         match self.rate_window_start {
-            Some(start) if now >= start && ((now - start) as u64) < self.rate_window_100ns => {
+            Some(start) if now >= start && ((now - start) as u64) < self.rate_window => {
                 if self.rate_window_count >= self.max_events_per_sec {
                     return UdpFlowDecision::RateLimited;
                 }
             }
-            Some(start) if now < start && start.abs_diff(now) < self.rate_window_100ns => {
-                // Slight ETW buffer reorder within the current 1-second window.
+            Some(start) if now < start && start.abs_diff(now) < self.rate_window => {
+                // Slight cross-buffer or cross-interface timestamp reorder
+                // within the current 1-second window.
                 if self.rate_window_count >= self.max_events_per_sec {
                     return UdpFlowDecision::RateLimited;
                 }
@@ -158,7 +201,7 @@ impl UdpFlowLimiter {
                 self.order.pop_front();
                 continue;
             }
-            if now > recorded_at && (now - recorded_at) as u64 > self.dedup_window_100ns {
+            if now > recorded_at && (now - recorded_at) as u64 > self.dedup_window {
                 self.order.pop_front();
                 self.flows.remove(&key);
             } else {
@@ -336,6 +379,37 @@ mod tests {
             UdpFlowDecision::Emit {
                 tracked_flows: 2,
                 evicted: 1
+            }
+        );
+    }
+
+    #[test]
+    fn macos_nanos_limiter_deduplicates_and_rate_limits_4_tuples() {
+        let mut limiter = UdpFlowLimiter::<MacosUdpFlowKey>::new_nanos();
+        let t0 = 1_700_000_000_000_000_000i64;
+        let key = MacosUdpFlowKey {
+            direction: UdpDirection::Send,
+            local_ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+            local_port: 51324,
+            remote_ip: IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+            remote_port: 443,
+        };
+        assert_eq!(
+            limiter.admit(key, t0),
+            UdpFlowDecision::Emit {
+                tracked_flows: 1,
+                evicted: 0
+            }
+        );
+        assert_eq!(
+            limiter.admit(key, t0 + 9_999_999_999),
+            UdpFlowDecision::Deduplicated
+        );
+        assert_eq!(
+            limiter.admit(key, t0 + UDP_FLOW_DEDUP_WINDOW_NS as i64 + 1),
+            UdpFlowDecision::Emit {
+                tracked_flows: 1,
+                evicted: 0
             }
         );
     }

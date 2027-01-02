@@ -9,13 +9,14 @@
 //! Requirements: root (or access to the bpf device nodes). PID attribution for
 //! captured flows is best-effort via libproc; see the socket helper.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{CStr, CString};
 use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::io::RawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,10 +25,12 @@ use tokio::sync::mpsc::Sender;
 use tracing::{error, info, warn};
 
 use super::socket;
+use crate::models::event_actions::{NETWORK_UDP_RECEIVE_CODE, NETWORK_UDP_SEND_CODE};
 use crate::models::{DnsQueryFields, NetworkConnectionFields};
 use crate::sensor::packet::{
     self, ParsedPacket, Transport, DLT_EN10MB, DLT_NULL, DLT_RAW, TCP_FLAG_ACK, TCP_FLAG_SYN,
 };
+use crate::sensor::udp_flows::{MacosUdpFlowKey, UdpDirection, UdpFlowDecision, UdpFlowLimiter};
 use crate::sensor::{Platform, RawEvent, RawPayload, Sensor, SensorAction, SensorNormalization};
 
 /// Sysmon-compatible event ID emitted for network-connect events.
@@ -112,19 +115,20 @@ struct BpfProgram {
 }
 
 /// Coarse in-kernel pre-filter for Ethernet links: accept TCP connection
-/// initiations (SYN set, ACK clear) over IPv4 and IPv6, plus any port-53
-/// traffic, and drop the rest so the kernel never copies the ~99% of frames
-/// userspace would discard. This is the macOS analogue of attaching the Linux
-/// probe to `sys_enter_connect` rather than tapping every packet; [`packet`]
-/// stays the precise tier, so over-matching here is harmless. It must not
-/// *under*-match relative to the parser, which is why the IPv6 SYN term is
-/// spelled out explicitly rather than relying on `tcp[tcpflags]`.
+/// initiations (SYN set, ACK clear) over IPv4 and IPv6, TCP port-53 DNS
+/// traffic, and UDP datagrams (bounded in userspace by [`UdpFlowLimiter`]
+/// before any event allocation or `libproc` lookup), dropping bulk TCP data
+/// frames before they cross into userspace. [`packet`] stays the precise tier,
+/// so over-matching here is harmless. It must not *under*-match relative to
+/// the parser, which is why the IPv6 SYN term is spelled out explicitly rather
+/// than relying on `tcp[tcpflags]`.
 ///
 /// Generated with libpcap against a dead `DLT_EN10MB` handle, equivalent to:
 ///   `(tcp[tcpflags] & (tcp-syn|tcp-ack) = tcp-syn)`
 ///   `  or (ip6 and ip6[6] = 6 and (ip6[53] & 0x12) = 2)`
 ///   `  or (ip6[6] == 0 or ip6[6] == 43 or ip6[6] == 44 or ip6[6] == 60)`
-///   `  or port 53`
+///   `  or udp`
+///   `  or tcp port 53`
 ///   `  or (vlan and (...))`
 /// Passing IPv6 packets whose first next-header is a standard extension header
 /// (`Hop-by-Hop`, `Routing`, `Fragment`, `Destination Options`) lets userspace
@@ -134,84 +138,75 @@ struct BpfProgram {
 /// Regenerate if the expression changes; the offsets are Ethernet-specific, so
 /// it is only installed when `BIOCGDLT` reports `DLT_EN10MB`.
 #[rustfmt::skip]
-const BPF_FILTER_EN10MB: [BpfInsn; 83] = [
+const BPF_FILTER_EN10MB: [BpfInsn; 74] = [
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000000c },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 19, k: 0x00000800 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 12, k: 0x00000800 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000017 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 8,  k: 0x00000006 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 47, k: 0x00000006 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000014 },
-    BpfInsn { code: 0x0045, jt: 76, jf: 0,  k: 0x00001fff },
+    BpfInsn { code: 0x0045, jt: 67, jf: 0,  k: 0x00001fff },
     BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x0000000e },
     BpfInsn { code: 0x0050, jt: 0,  jf: 0,  k: 0x0000001b },
     BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0015, jt: 71, jf: 0,  k: 0x00000002 },
+    BpfInsn { code: 0x0015, jt: 62, jf: 0,  k: 0x00000002 },
     BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x0000000e },
-    BpfInsn { code: 0x0015, jt: 69, jf: 7,  k: 0x00000035 },
-    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000084 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 68, k: 0x00000011 },
-    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000014 },
-    BpfInsn { code: 0x0045, jt: 66, jf: 0,  k: 0x00001fff },
-    BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x0000000e },
-    BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x0000000e },
-    BpfInsn { code: 0x0015, jt: 62, jf: 0,  k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 60, jf: 0,  k: 0x00000035 },
     BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000010 },
-    BpfInsn { code: 0x0015, jt: 60, jf: 61, k: 0x00000035 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 17, k: 0x000086dd },
+    BpfInsn { code: 0x0015, jt: 58, jf: 59, k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 19, k: 0x000086dd },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000014 },
     BpfInsn { code: 0x0015, jt: 0,  jf: 3,  k: 0x00000006 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000043 },
     BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0015, jt: 54, jf: 4,  k: 0x00000002 },
-    BpfInsn { code: 0x0015, jt: 53, jf: 0,  k: 0x00000000 },
-    BpfInsn { code: 0x0015, jt: 52, jf: 0,  k: 0x0000002b },
-    BpfInsn { code: 0x0015, jt: 51, jf: 0,  k: 0x0000002c },
-    BpfInsn { code: 0x0015, jt: 50, jf: 0,  k: 0x0000003c },
+    BpfInsn { code: 0x0015, jt: 52, jf: 4,  k: 0x00000002 },
+    BpfInsn { code: 0x0015, jt: 51, jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0015, jt: 50, jf: 0,  k: 0x0000002b },
+    BpfInsn { code: 0x0015, jt: 49, jf: 0,  k: 0x0000002c },
+    BpfInsn { code: 0x0015, jt: 48, jf: 0,  k: 0x0000003c },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000014 },
-    BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000084 },
-    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000006 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 47, k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 46, jf: 0,  k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 2,  k: 0x0000002c },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000036 },
+    BpfInsn { code: 0x0015, jt: 43, jf: 44, k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 43, k: 0x00000006 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000036 },
-    BpfInsn { code: 0x0015, jt: 44, jf: 0,  k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 40, jf: 0,  k: 0x00000035 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000038 },
-    BpfInsn { code: 0x0015, jt: 42, jf: 43, k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 38, jf: 39, k: 0x00000035 },
     BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00008100 },
     BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x000088a8 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 40, k: 0x00009100 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 36, k: 0x00009100 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000010 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 19, k: 0x00000800 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 13, k: 0x00000800 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x0000001b },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 8,  k: 0x00000006 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 10, k: 0x00000006 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000018 },
-    BpfInsn { code: 0x0045, jt: 34, jf: 0,  k: 0x00001fff },
+    BpfInsn { code: 0x0045, jt: 30, jf: 0,  k: 0x00001fff },
     BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x00000012 },
     BpfInsn { code: 0x0050, jt: 0,  jf: 0,  k: 0x0000001f },
     BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0015, jt: 29, jf: 0,  k: 0x00000002 },
+    BpfInsn { code: 0x0015, jt: 25, jf: 0,  k: 0x00000002 },
     BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0015, jt: 27, jf: 7,  k: 0x00000035 },
-    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000084 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 26, k: 0x00000011 },
-    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000018 },
-    BpfInsn { code: 0x0045, jt: 24, jf: 0,  k: 0x00001fff },
-    BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0015, jt: 20, jf: 0,  k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 23, jf: 0,  k: 0x00000035 },
     BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000014 },
-    BpfInsn { code: 0x0015, jt: 18, jf: 19, k: 0x00000035 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 18, k: 0x000086dd },
+    BpfInsn { code: 0x0015, jt: 21, jf: 22, k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 20, jf: 21, k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 20, k: 0x000086dd },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000018 },
     BpfInsn { code: 0x0015, jt: 0,  jf: 3,  k: 0x00000006 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000047 },
     BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0015, jt: 12, jf: 4,  k: 0x00000002 },
-    BpfInsn { code: 0x0015, jt: 11, jf: 0,  k: 0x00000000 },
-    BpfInsn { code: 0x0015, jt: 10, jf: 0,  k: 0x0000002b },
-    BpfInsn { code: 0x0015, jt: 9,  jf: 0,  k: 0x0000002c },
-    BpfInsn { code: 0x0015, jt: 8,  jf: 0,  k: 0x0000003c },
+    BpfInsn { code: 0x0015, jt: 14, jf: 4,  k: 0x00000002 },
+    BpfInsn { code: 0x0015, jt: 13, jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0015, jt: 12, jf: 0,  k: 0x0000002b },
+    BpfInsn { code: 0x0015, jt: 11, jf: 0,  k: 0x0000002c },
+    BpfInsn { code: 0x0015, jt: 10, jf: 0,  k: 0x0000003c },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000018 },
-    BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000084 },
-    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000006 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 5,  k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 8,  jf: 0,  k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 2,  k: 0x0000002c },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x0000003a },
+    BpfInsn { code: 0x0015, jt: 5,  jf: 6,  k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 5,  k: 0x00000006 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000003a },
     BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000035 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000003c },
@@ -225,42 +220,38 @@ const BPF_FILTER_EN10MB: [BpfInsn; 83] = [
 /// against a dead `DLT_NULL` handle (4-byte host-endian `AF_INET`/`AF_INET6`
 /// prefix on little-endian macOS).
 #[rustfmt::skip]
-const BPF_FILTER_NULL: [BpfInsn; 41] = [
+const BPF_FILTER_NULL: [BpfInsn; 37] = [
     BpfInsn { code: 0x0020, jt: 0,  jf: 0,  k: 0x00000000 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 19, k: 0x02000000 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 13, k: 0x02000000 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x0000000d },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 8,  k: 0x00000006 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 10, k: 0x00000006 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000000a },
-    BpfInsn { code: 0x0045, jt: 34, jf: 0,  k: 0x00001fff },
+    BpfInsn { code: 0x0045, jt: 30, jf: 0,  k: 0x00001fff },
     BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x00000004 },
     BpfInsn { code: 0x0050, jt: 0,  jf: 0,  k: 0x00000011 },
     BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0015, jt: 29, jf: 0,  k: 0x00000002 },
+    BpfInsn { code: 0x0015, jt: 25, jf: 0,  k: 0x00000002 },
     BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000004 },
-    BpfInsn { code: 0x0015, jt: 27, jf: 7,  k: 0x00000035 },
-    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000084 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 26, k: 0x00000011 },
-    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000000a },
-    BpfInsn { code: 0x0045, jt: 24, jf: 0,  k: 0x00001fff },
-    BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x00000004 },
-    BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000004 },
-    BpfInsn { code: 0x0015, jt: 20, jf: 0,  k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 23, jf: 0,  k: 0x00000035 },
     BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000006 },
-    BpfInsn { code: 0x0015, jt: 18, jf: 19, k: 0x00000035 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 18, k: 0x1e000000 },
+    BpfInsn { code: 0x0015, jt: 21, jf: 22, k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 20, jf: 21, k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 20, k: 0x1e000000 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x0000000a },
     BpfInsn { code: 0x0015, jt: 0,  jf: 3,  k: 0x00000006 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000039 },
     BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0015, jt: 12, jf: 4,  k: 0x00000002 },
-    BpfInsn { code: 0x0015, jt: 11, jf: 0,  k: 0x00000000 },
-    BpfInsn { code: 0x0015, jt: 10, jf: 0,  k: 0x0000002b },
-    BpfInsn { code: 0x0015, jt: 9,  jf: 0,  k: 0x0000002c },
-    BpfInsn { code: 0x0015, jt: 8,  jf: 0,  k: 0x0000003c },
+    BpfInsn { code: 0x0015, jt: 14, jf: 4,  k: 0x00000002 },
+    BpfInsn { code: 0x0015, jt: 13, jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0015, jt: 12, jf: 0,  k: 0x0000002b },
+    BpfInsn { code: 0x0015, jt: 11, jf: 0,  k: 0x0000002c },
+    BpfInsn { code: 0x0015, jt: 10, jf: 0,  k: 0x0000003c },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x0000000a },
-    BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000084 },
-    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000006 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 5,  k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 8,  jf: 0,  k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 2,  k: 0x0000002c },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x0000002c },
+    BpfInsn { code: 0x0015, jt: 5,  jf: 6,  k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 5,  k: 0x00000006 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000002c },
     BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000035 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000002e },
@@ -273,45 +264,41 @@ const BPF_FILTER_NULL: [BpfInsn; 41] = [
 /// expression as [`BPF_FILTER_EN10MB`], compiled with macOS `libpcap` against
 /// a dead `DLT_RAW` handle.
 #[rustfmt::skip]
-const BPF_FILTER_RAW: [BpfInsn; 44] = [
+const BPF_FILTER_RAW: [BpfInsn; 40] = [
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000000 },
     BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x000000f0 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 19, k: 0x00000040 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 13, k: 0x00000040 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000009 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 8,  k: 0x00000006 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 10, k: 0x00000006 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000006 },
-    BpfInsn { code: 0x0045, jt: 36, jf: 0,  k: 0x00001fff },
+    BpfInsn { code: 0x0045, jt: 32, jf: 0,  k: 0x00001fff },
     BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x00000000 },
     BpfInsn { code: 0x0050, jt: 0,  jf: 0,  k: 0x0000000d },
     BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0015, jt: 31, jf: 0,  k: 0x00000002 },
+    BpfInsn { code: 0x0015, jt: 27, jf: 0,  k: 0x00000002 },
     BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000000 },
-    BpfInsn { code: 0x0015, jt: 29, jf: 7,  k: 0x00000035 },
-    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000084 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 28, k: 0x00000011 },
-    BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000006 },
-    BpfInsn { code: 0x0045, jt: 26, jf: 0,  k: 0x00001fff },
-    BpfInsn { code: 0x00b1, jt: 0,  jf: 0,  k: 0x00000000 },
-    BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000000 },
-    BpfInsn { code: 0x0015, jt: 22, jf: 0,  k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 25, jf: 0,  k: 0x00000035 },
     BpfInsn { code: 0x0048, jt: 0,  jf: 0,  k: 0x00000002 },
-    BpfInsn { code: 0x0015, jt: 20, jf: 21, k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 23, jf: 24, k: 0x00000035 },
+    BpfInsn { code: 0x0015, jt: 22, jf: 23, k: 0x00000011 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000000 },
     BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x000000f0 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 18, k: 0x00000060 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 20, k: 0x00000060 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000006 },
     BpfInsn { code: 0x0015, jt: 0,  jf: 3,  k: 0x00000006 },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000035 },
     BpfInsn { code: 0x0054, jt: 0,  jf: 0,  k: 0x00000012 },
-    BpfInsn { code: 0x0015, jt: 12, jf: 4,  k: 0x00000002 },
-    BpfInsn { code: 0x0015, jt: 11, jf: 0,  k: 0x00000000 },
-    BpfInsn { code: 0x0015, jt: 10, jf: 0,  k: 0x0000002b },
-    BpfInsn { code: 0x0015, jt: 9,  jf: 0,  k: 0x0000002c },
-    BpfInsn { code: 0x0015, jt: 8,  jf: 0,  k: 0x0000003c },
+    BpfInsn { code: 0x0015, jt: 14, jf: 4,  k: 0x00000002 },
+    BpfInsn { code: 0x0015, jt: 13, jf: 0,  k: 0x00000000 },
+    BpfInsn { code: 0x0015, jt: 12, jf: 0,  k: 0x0000002b },
+    BpfInsn { code: 0x0015, jt: 11, jf: 0,  k: 0x0000002c },
+    BpfInsn { code: 0x0015, jt: 10, jf: 0,  k: 0x0000003c },
     BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000006 },
-    BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000084 },
-    BpfInsn { code: 0x0015, jt: 1,  jf: 0,  k: 0x00000006 },
-    BpfInsn { code: 0x0015, jt: 0,  jf: 5,  k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 8,  jf: 0,  k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 2,  k: 0x0000002c },
+    BpfInsn { code: 0x0030, jt: 0,  jf: 0,  k: 0x00000028 },
+    BpfInsn { code: 0x0015, jt: 5,  jf: 6,  k: 0x00000011 },
+    BpfInsn { code: 0x0015, jt: 0,  jf: 5,  k: 0x00000006 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x00000028 },
     BpfInsn { code: 0x0015, jt: 2,  jf: 0,  k: 0x00000035 },
     BpfInsn { code: 0x0028, jt: 0,  jf: 0,  k: 0x0000002a },
@@ -333,8 +320,10 @@ fn filter_for_link_type(link_type: u32) -> Option<&'static [BpfInsn]> {
 /// live handshake inspection inherits the attribution worker's `libproc` lookup
 /// without blocking the BPF read thread.
 const FLOW_PID_CACHE_CAP: usize = 4_096;
-type FlowTuple = ((std::net::IpAddr, u16), (std::net::IpAddr, u16));
+type FlowTuple = ((IpAddr, u16), (IpAddr, u16));
 type FlowPidCache = Arc<Mutex<std::collections::HashMap<FlowTuple, u32>>>;
+type LocalIpSet = Arc<RwLock<HashSet<IpAddr>>>;
+type SharedUdpFlowLimiter = Arc<Mutex<UdpFlowLimiter<MacosUdpFlowKey>>>;
 
 /// Destination for full TCP frames when `network_inspection.enabled` is true.
 #[derive(Clone)]
@@ -347,6 +336,7 @@ pub struct BpfSensor {
     shutdown: Arc<AtomicBool>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     collectors: crate::telemetry::MacosCollectors,
+    udp_flows: Arc<crate::telemetry::MacosUdpFlowCounters>,
     network_inspection: Arc<crate::telemetry::NetworkInspectionHealth>,
     packet_tap: Mutex<Option<PacketTap>>,
 }
@@ -356,6 +346,7 @@ impl BpfSensor {
     pub fn with_host_state(host: &crate::state::HostState) -> Self {
         Self {
             collectors: Arc::clone(&host.macos_collectors),
+            udp_flows: Arc::clone(&host.macos_udp_flows),
             network_inspection: Arc::clone(&host.network_inspection),
             ..Self::new()
         }
@@ -366,6 +357,7 @@ impl BpfSensor {
             shutdown: Arc::new(AtomicBool::new(false)),
             threads: Mutex::new(Vec::new()),
             collectors: Default::default(),
+            udp_flows: Arc::default(),
             network_inspection: Default::default(),
             packet_tap: Mutex::new(None),
         }
@@ -391,7 +383,7 @@ impl Sensor for BpfSensor {
     /// restarts failed workers with bounded backoff, and stops workers whose
     /// interface went away.
     fn start(&self, tx: Sender<RawEvent>) -> Result<()> {
-        let interfaces = capture_interfaces()?;
+        let (interfaces, initial_local_ips) = capture_inventory()?;
         let mut threads = self.threads.lock().expect("bpf thread mutex poisoned");
         let packet_tap = self
             .packet_tap
@@ -399,6 +391,8 @@ impl Sensor for BpfSensor {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         let flow_pids: FlowPidCache = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let local_ips: LocalIpSet = Arc::new(RwLock::new(initial_local_ips));
+        let udp_limiter: SharedUdpFlowLimiter = Arc::new(Mutex::new(UdpFlowLimiter::new_nanos()));
         let (attribution_tx, attribution_rx) = std::sync::mpsc::sync_channel(ATTRIBUTION_QUEUE_CAP);
         let worker_tx = tx.clone();
         let worker_pids = Arc::clone(&flow_pids);
@@ -412,9 +406,12 @@ impl Sensor for BpfSensor {
             tx,
             attribution_tx,
             Arc::clone(&self.collectors),
+            Arc::clone(&self.udp_flows),
             Arc::clone(&self.network_inspection),
             packet_tap,
             flow_pids,
+            local_ips,
+            udp_limiter,
         );
         supervisor.reconcile(&interfaces, Instant::now());
         let started = supervisor.has_workers();
@@ -476,25 +473,35 @@ struct Supervisor {
     workers: BTreeMap<String, Worker>,
     retries: BTreeMap<String, Retry>,
     collectors: crate::telemetry::MacosCollectors,
+    udp_flows: Arc<crate::telemetry::MacosUdpFlowCounters>,
     network_inspection: Arc<crate::telemetry::NetworkInspectionHealth>,
     packet_tap: Option<PacketTap>,
     flow_pids: FlowPidCache,
+    local_ips: LocalIpSet,
+    udp_limiter: SharedUdpFlowLimiter,
 }
 
 impl Supervisor {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         tx: Sender<RawEvent>,
         attribution_tx: SyncSender<AttributionJob>,
         collectors: crate::telemetry::MacosCollectors,
+        udp_flows: Arc<crate::telemetry::MacosUdpFlowCounters>,
         network_inspection: Arc<crate::telemetry::NetworkInspectionHealth>,
         packet_tap: Option<PacketTap>,
         flow_pids: FlowPidCache,
+        local_ips: LocalIpSet,
+        udp_limiter: SharedUdpFlowLimiter,
     ) -> Self {
         Self {
             collectors,
+            udp_flows,
             network_inspection,
             packet_tap,
             flow_pids,
+            local_ips,
+            udp_limiter,
             tx,
             attribution_tx,
             workers: BTreeMap::new(),
@@ -514,8 +521,11 @@ impl Supervisor {
                 continue;
             }
             last = Instant::now();
-            match capture_interfaces() {
-                Ok(desired) => self.reconcile(&desired, Instant::now()),
+            match capture_inventory() {
+                Ok((desired, ips)) => {
+                    *self.local_ips.write().unwrap_or_else(|e| e.into_inner()) = ips;
+                    self.reconcile(&desired, Instant::now());
+                }
                 // Keep the current workers: a transient getifaddrs failure
                 // must not tear down healthy capture.
                 Err(error) => warn!(%error, "bpf interface enumeration failed"),
@@ -614,9 +624,12 @@ impl Supervisor {
         let tx = self.tx.clone();
         let attribution_tx = self.attribution_tx.clone();
         let collectors = Arc::clone(&self.collectors);
+        let udp_flows = Arc::clone(&self.udp_flows);
         let network_inspection = Arc::clone(&self.network_inspection);
         let packet_tap = self.packet_tap.clone();
         let flow_pids = Arc::clone(&self.flow_pids);
+        let local_ips = Arc::clone(&self.local_ips);
+        let udp_limiter = Arc::clone(&self.udp_limiter);
         let handle = std::thread::Builder::new()
             .name(format!("rustinel-bpf-{interface}"))
             .spawn(move || {
@@ -626,9 +639,12 @@ impl Supervisor {
                     worker_stop,
                     attribution_tx,
                     collectors,
+                    udp_flows,
                     network_inspection,
                     packet_tap,
                     flow_pids,
+                    local_ips,
+                    udp_limiter,
                 )
             })
             .map_err(|e| anyhow!("failed to spawn bpf capture thread: {e}"))?;
@@ -727,7 +743,8 @@ fn restart_delay(failures: u32) -> Duration {
         .min(RESTART_BACKOFF_MAX)
 }
 
-fn capture_interfaces() -> Result<BTreeSet<String>> {
+fn capture_inventory() -> Result<(BTreeSet<String>, HashSet<IpAddr>)> {
+    let (active_names, local_ips) = active_interfaces_and_ips()?;
     if let Ok(value) = std::env::var(INTERFACE_ENV) {
         let names: BTreeSet<_> = value
             .split(',')
@@ -738,19 +755,57 @@ fn capture_interfaces() -> Result<BTreeSet<String>> {
         if names.is_empty() {
             return Err(anyhow!("{INTERFACE_ENV} contains no interface names"));
         }
-        return Ok(names);
+        return Ok((names, local_ips));
     }
-    active_interfaces()
+    Ok((active_names, local_ips))
 }
 
-/// getifaddrs can return multiple addresses per interface; collect unique names.
-fn active_interfaces() -> Result<BTreeSet<String>> {
+/// Strip the BSD/macOS KAME embedded scope ID from link-local IPv6 addresses
+/// returned by `getifaddrs` (`fe80:<if_index>::...`) so they match wire packets.
+fn normalize_bsd_ipv6_octets(mut octets: [u8; 16]) -> Ipv6Addr {
+    if octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80 {
+        octets[2] = 0;
+        octets[3] = 0;
+    }
+    Ipv6Addr::from(octets)
+}
+
+/// Extract an IPv4 or IPv6 address from a `getifaddrs` `sockaddr` pointer.
+fn extract_sockaddr_ip(addr: *const libc::sockaddr) -> Option<IpAddr> {
+    if addr.is_null() {
+        return None;
+    }
+    // SAFETY: `addr` is a non-null `sockaddr` owned by `getifaddrs` for the
+    // duration of the list traversal.
+    match i32::from(unsafe { (*addr).sa_family }) {
+        libc::AF_INET => {
+            // SAFETY: `sa_family == AF_INET` guarantees a `sockaddr_in`.
+            let sin = unsafe { &*(addr.cast::<libc::sockaddr_in>()) };
+            Some(IpAddr::V4(Ipv4Addr::from(
+                sin.sin_addr.s_addr.to_ne_bytes(),
+            )))
+        }
+        libc::AF_INET6 => {
+            // SAFETY: `sa_family == AF_INET6` guarantees a `sockaddr_in6`.
+            let sin6 = unsafe { &*(addr.cast::<libc::sockaddr_in6>()) };
+            Some(IpAddr::V6(normalize_bsd_ipv6_octets(
+                sin6.sin6_addr.s6_addr,
+            )))
+        }
+        _ => None,
+    }
+}
+
+/// getifaddrs can return multiple addresses per interface; collect unique names
+/// and the set of local host IP addresses for UDP direction classification.
+fn active_interfaces_and_ips() -> Result<(BTreeSet<String>, HashSet<IpAddr>)> {
     let mut first = std::ptr::null_mut();
     // SAFETY: `first` is a valid out-pointer; the list it receives is freed below.
     if unsafe { libc::getifaddrs(&mut first) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
     let mut names = BTreeSet::new();
+    let mut ips = HashSet::new();
     let mut current = first;
     while !current.is_null() {
         // SAFETY: getifaddrs owns this null-terminated list until freeifaddrs.
@@ -762,13 +817,21 @@ fn active_interfaces() -> Result<BTreeSet<String>> {
                 .to_string_lossy()
                 .into_owned();
             names.insert(name);
+            if let Some(ip) = extract_sockaddr_ip(entry.ifa_addr) {
+                ips.insert(ip);
+            }
         }
         current = entry.ifa_next;
     }
     // SAFETY: `first` came from the successful getifaddrs call above, and no
     // entry reference outlives this point.
     unsafe { libc::freeifaddrs(first) };
-    Ok(names)
+    Ok((names, ips))
+}
+
+#[cfg(test)]
+fn active_interfaces() -> Result<BTreeSet<String>> {
+    active_interfaces_and_ips().map(|(names, _)| names)
 }
 
 fn set_interface_status(
@@ -1050,9 +1113,12 @@ fn run_capture(
     shutdown: Arc<AtomicBool>,
     attribution_tx: SyncSender<AttributionJob>,
     collectors: crate::telemetry::MacosCollectors,
+    udp_flows: Arc<crate::telemetry::MacosUdpFlowCounters>,
     network_inspection: Arc<crate::telemetry::NetworkInspectionHealth>,
     packet_tap: Option<PacketTap>,
     flow_pids: FlowPidCache,
+    local_ips: LocalIpSet,
+    udp_limiter: SharedUdpFlowLimiter,
 ) {
     let mut stats = crate::telemetry::macos::BpfStatsTracker::default();
     poll_stats(&device, &mut stats, &collectors);
@@ -1139,6 +1205,9 @@ fn run_capture(
                 packet_tap.as_ref(),
                 &network_inspection,
                 &flow_pids,
+                &local_ips,
+                &udp_limiter,
+                &udp_flows,
             )
         });
     }
@@ -1209,6 +1278,9 @@ fn for_each_packet(buf: &[u8], mut handle: impl FnMut(SystemTime, &[u8], usize))
 /// Parse a captured frame and emit any resulting [`RawEvent`].
 ///
 /// Network and DNS events share the off-thread socket attribution path.
+/// UDP datagrams pass through [`UdpFlowLimiter`] before any event allocation
+/// or attribution job is enqueued, so high-rate streams never cause a
+/// `libproc` socket-scan storm.
 #[allow(clippy::too_many_arguments)]
 fn handle_packet(
     link_type: u32,
@@ -1220,6 +1292,9 @@ fn handle_packet(
     packet_tap: Option<&PacketTap>,
     network_inspection: &crate::telemetry::NetworkInspectionHealth,
     flow_pids: &FlowPidCache,
+    local_ips: &LocalIpSet,
+    udp_limiter: &SharedUdpFlowLimiter,
+    udp_flows: &crate::telemetry::MacosUdpFlowCounters,
 ) {
     let Some(parsed) = packet::parse(link_type, frame) else {
         return;
@@ -1227,6 +1302,22 @@ fn handle_packet(
     let flow = packet_flow(&parsed);
     if let Some(event) = build_network_event(&parsed, event_time) {
         enqueue_attribution(attribution_tx, tx, event, flow);
+    }
+    if let Transport::Udp {
+        src_port, dst_port, ..
+    } = parsed.transport
+    {
+        handle_udp_network_packet(
+            &parsed,
+            src_port,
+            dst_port,
+            event_time,
+            local_ips,
+            udp_limiter,
+            udp_flows,
+            tx,
+            attribution_tx,
+        );
     }
     if let Some(event) = build_dns_event(&parsed, event_time) {
         enqueue_attribution(attribution_tx, tx, event, flow);
@@ -1447,6 +1538,147 @@ fn build_network_event(packet: &ParsedPacket, event_time: SystemTime) -> Option<
     })
 }
 
+/// Classify whether a captured UDP datagram was sent or received by this host.
+///
+/// - If `src_ip` is assigned to a local interface (including loopback and
+///   host-to-self traffic), treat the datagram as outbound (`Send`).
+/// - Else if `dst_ip` is assigned to a local interface, treat it as inbound
+///   (`Receive`).
+/// - Otherwise (neighbor LAN broadcast/multicast or forwarded traffic not
+///   involving a local host address), return `None` so it is ignored.
+fn classify_udp_direction(
+    local_ips: &HashSet<IpAddr>,
+    src_ip: IpAddr,
+    dst_ip: IpAddr,
+) -> Option<UdpDirection> {
+    if local_ips.contains(&src_ip) {
+        Some(UdpDirection::Send)
+    } else if local_ips.contains(&dst_ip) {
+        Some(UdpDirection::Receive)
+    } else {
+        None
+    }
+}
+
+/// Gate a captured UDP datagram through [`UdpFlowLimiter`] before allocating
+/// a [`RawEvent`] or enqueuing a `libproc` attribution job.
+#[allow(clippy::too_many_arguments)]
+fn handle_udp_network_packet(
+    parsed: &ParsedPacket,
+    src_port: u16,
+    dst_port: u16,
+    event_time: SystemTime,
+    local_ips: &LocalIpSet,
+    udp_limiter: &SharedUdpFlowLimiter,
+    udp_flows: &crate::telemetry::MacosUdpFlowCounters,
+    tx: &Sender<RawEvent>,
+    attribution_tx: &SyncSender<AttributionJob>,
+) {
+    udp_flows.record_received();
+    let direction = {
+        let ips = local_ips.read().unwrap_or_else(|e| e.into_inner());
+        classify_udp_direction(&ips, parsed.src_ip, parsed.dst_ip)
+    };
+    let Some(direction) = direction else {
+        udp_flows.record_unmatched_direction();
+        return;
+    };
+
+    let (local_ip, local_port, remote_ip, remote_port) = match direction {
+        UdpDirection::Send => (parsed.src_ip, src_port, parsed.dst_ip, dst_port),
+        UdpDirection::Receive => (parsed.dst_ip, dst_port, parsed.src_ip, src_port),
+    };
+
+    let now_ns = event_time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos().min(i64::MAX as u128) as i64);
+    let key = MacosUdpFlowKey {
+        direction,
+        local_ip,
+        local_port,
+        remote_ip,
+        remote_port,
+    };
+    let decision = udp_limiter
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .admit(key, now_ns);
+    match decision {
+        UdpFlowDecision::Deduplicated => {
+            udp_flows.record_deduplicated();
+            return;
+        }
+        UdpFlowDecision::RateLimited => {
+            udp_flows.record_rate_limited();
+            return;
+        }
+        UdpFlowDecision::Emit {
+            tracked_flows,
+            evicted,
+        } => {
+            udp_flows.record_emitted(tracked_flows, evicted);
+        }
+    }
+
+    let event = build_udp_network_event(parsed, src_port, dst_port, direction, event_time);
+    let flow = socket::Flow {
+        protocol: socket::Protocol::Udp,
+        local_ip,
+        remote_ip,
+        local_port,
+        remote_port,
+    };
+    enqueue_attribution(attribution_tx, tx, event, flow);
+}
+
+/// Build a bounded UDP `network_connection` event (`network-udp-send` or
+/// `network-udp-receive`). `Initiated` is always absent for UDP datagrams.
+fn build_udp_network_event(
+    packet: &ParsedPacket,
+    src_port: u16,
+    dst_port: u16,
+    direction: UdpDirection,
+    event_time: SystemTime,
+) -> RawEvent {
+    let (action, action_code) = match direction {
+        UdpDirection::Send => (SensorAction::UdpSend, NETWORK_UDP_SEND_CODE),
+        UdpDirection::Receive => (SensorAction::UdpReceive, NETWORK_UDP_RECEIVE_CODE),
+    };
+    RawEvent {
+        process_name: None,
+        provenance: {
+            let mut provenance = crate::models::Provenance::default();
+            provenance.mark("EventID", crate::models::Fidelity::BestEffort);
+            provenance
+        },
+        platform: Platform::MacOS,
+        provider: "bpf",
+        action,
+        normalization: SensorNormalization {
+            event_id: EVENT_ID_NETWORK_CONNECT,
+            action_code,
+        },
+        pid: None,
+        timestamp: event_time,
+        source_seq: None,
+        process_start_key: None,
+        parent_process_start_key: None,
+        payload: RawPayload::Network(NetworkConnectionFields {
+            destination_ip: Some(packet.dst_ip.to_string()),
+            source_ip: Some(packet.src_ip.to_string()),
+            destination_port: Some(dst_port.to_string()),
+            source_port: Some(src_port.to_string()),
+            process_id: None,
+            image: None,
+            user: None,
+            destination_hostname: None,
+            protocol: Some("udp".to_string()),
+            initiated: None,
+            http: None,
+        }),
+    }
+}
+
 /// Build a DNS-query event from a packet destined to port 53.
 ///
 /// Handles UDP queries directly and DNS-over-TCP by skipping the 2-byte length
@@ -1567,9 +1799,12 @@ mod tests {
             tx,
             attribution_tx,
             Default::default(),
+            Arc::default(),
             Default::default(),
             None,
             Default::default(),
+            Default::default(),
+            Arc::new(Mutex::new(UdpFlowLimiter::new_nanos())),
         )
     }
 
@@ -1943,11 +2178,15 @@ level: high
                 // worker inventory; a wrong PID or extra event still fails
                 // immediately, and missing attribution fails at the deadline.
                 let deadline = Instant::now() + Duration::from_secs(5);
-                let event = loop {
+                let (udp_event, dns_event) = loop {
                     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
                     let (attribution_tx, attribution_rx) = std::sync::mpsc::sync_channel(8);
                     let health = crate::telemetry::NetworkInspectionHealth::default();
                     let flow_pids: FlowPidCache = Default::default();
+                    let local_ips: LocalIpSet = Arc::new(RwLock::new(HashSet::from([local.ip()])));
+                    let udp_limiter: SharedUdpFlowLimiter =
+                        Arc::new(Mutex::new(UdpFlowLimiter::new_nanos()));
+                    let udp_flows = crate::telemetry::MacosUdpFlowCounters::default();
                     for_each_packet(&record, |time, packet, wire_len| {
                         handle_packet(
                             dlt,
@@ -1959,19 +2198,50 @@ level: high
                             None,
                             &health,
                             &flow_pids,
+                            &local_ips,
+                            &udp_limiter,
+                            &udp_flows,
                         )
                     });
                     drop(attribution_tx);
                     run_attribution_worker(attribution_rx, tx, flow_pids);
-                    let event = rx.try_recv().expect("DNS event forwarded");
-                    assert!(rx.try_recv().is_err(), "one event per captured record");
-                    if event.pid.is_some() || Instant::now() >= deadline {
-                        break event;
+                    let mut udp_ev = None;
+                    let mut dns_ev = None;
+                    while let Ok(ev) = rx.try_recv() {
+                        match &ev.payload {
+                            RawPayload::Network(_) => {
+                                assert!(udp_ev.is_none(), "one UDP network event per record");
+                                udp_ev = Some(ev);
+                            }
+                            RawPayload::Dns(_) => {
+                                assert!(dns_ev.is_none(), "one DNS event per record");
+                                dns_ev = Some(ev);
+                            }
+                            other => panic!("unexpected payload: {other:?}"),
+                        }
+                    }
+                    let udp_ev = udp_ev.expect("UDP network event forwarded");
+                    let dns_ev = dns_ev.expect("DNS event forwarded");
+                    if (udp_ev.pid.is_some() && dns_ev.pid.is_some()) || Instant::now() >= deadline
+                    {
+                        break (udp_ev, dns_ev);
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 };
-                assert_eq!(event.pid, Some(std::process::id()), "{address}, DLT {dlt}");
-                let normalized = test_normalizer().normalize(&event).expect("DNS normalizes");
+                assert_eq!(
+                    udp_event.pid,
+                    Some(std::process::id()),
+                    "UDP {address}, DLT {dlt}"
+                );
+                assert_eq!(udp_event.action, SensorAction::UdpSend);
+                assert_eq!(
+                    dns_event.pid,
+                    Some(std::process::id()),
+                    "DNS {address}, DLT {dlt}"
+                );
+                let normalized = test_normalizer()
+                    .normalize(&dns_event)
+                    .expect("DNS normalizes");
                 assert_eq!(
                     normalized.get_field("QueryName"),
                     Some("collector.example.test")
@@ -1984,6 +2254,382 @@ level: high
                 );
             }
         }
+    }
+
+    fn ethernet_udp_frame(
+        src_ip: IpAddr,
+        dst_ip: IpAddr,
+        src_port: u16,
+        dst_port: u16,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let udp_len = (payload.len() + 8) as u16;
+        let (mut ip, ethertype) = match (src_ip, dst_ip) {
+            (IpAddr::V4(s), IpAddr::V4(d)) => {
+                let mut ip = vec![0u8; 20];
+                ip[0] = 0x45;
+                ip[2..4].copy_from_slice(&(20 + udp_len).to_be_bytes());
+                ip[8] = 64;
+                ip[9] = 17;
+                ip[12..16].copy_from_slice(&s.octets());
+                ip[16..20].copy_from_slice(&d.octets());
+                (ip, 0x0800u16)
+            }
+            (IpAddr::V6(s), IpAddr::V6(d)) => {
+                let mut ip = vec![0u8; 40];
+                ip[0] = 0x60;
+                ip[4..6].copy_from_slice(&udp_len.to_be_bytes());
+                ip[6] = 17;
+                ip[7] = 64;
+                ip[8..24].copy_from_slice(&s.octets());
+                ip[24..40].copy_from_slice(&d.octets());
+                (ip, 0x86ddu16)
+            }
+            _ => panic!("mismatched IP families"),
+        };
+        ip.extend_from_slice(&src_port.to_be_bytes());
+        ip.extend_from_slice(&dst_port.to_be_bytes());
+        ip.extend_from_slice(&udp_len.to_be_bytes());
+        ip.extend_from_slice(&[0, 0]);
+        ip.extend_from_slice(payload);
+
+        let mut ethernet = vec![0u8; 12];
+        ethernet.extend_from_slice(&ethertype.to_be_bytes());
+        ethernet.extend_from_slice(&ip);
+        ethernet
+    }
+
+    #[test]
+    fn normalize_bsd_ipv6_strips_link_local_scope_id_only() {
+        // fe80:0004::1 -> fe80::1
+        let mut link_local = [0u8; 16];
+        link_local[0] = 0xfe;
+        link_local[1] = 0x80;
+        link_local[2] = 0x00;
+        link_local[3] = 0x04;
+        link_local[15] = 0x01;
+        assert_eq!(
+            normalize_bsd_ipv6_octets(link_local),
+            "fe80::1".parse::<Ipv6Addr>().unwrap()
+        );
+
+        // Global unicast 2001:0db8::1 is untouched.
+        let global: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        assert_eq!(normalize_bsd_ipv6_octets(global.octets()), global);
+    }
+
+    #[test]
+    fn udp_direction_classifies_ipv4_ipv6_send_receive_loopback_and_unmatched() {
+        let local_v4: IpAddr = "192.168.1.10".parse().unwrap();
+        let remote_v4: IpAddr = "198.51.100.20".parse().unwrap();
+        let local_v6: IpAddr = "2001:db8::10".parse().unwrap();
+        let remote_v6: IpAddr = "2001:db8::20".parse().unwrap();
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+        let local_ips = HashSet::from([local_v4, local_v6, loopback]);
+
+        assert_eq!(
+            classify_udp_direction(&local_ips, local_v4, remote_v4),
+            Some(UdpDirection::Send)
+        );
+        assert_eq!(
+            classify_udp_direction(&local_ips, remote_v4, local_v4),
+            Some(UdpDirection::Receive)
+        );
+        assert_eq!(
+            classify_udp_direction(&local_ips, local_v6, remote_v6),
+            Some(UdpDirection::Send)
+        );
+        assert_eq!(
+            classify_udp_direction(&local_ips, remote_v6, local_v6),
+            Some(UdpDirection::Receive)
+        );
+        // Loopback / host-to-self resolves to Send.
+        assert_eq!(
+            classify_udp_direction(&local_ips, loopback, loopback),
+            Some(UdpDirection::Send)
+        );
+        // Neighbor multicast/broadcast with neither endpoint local is ignored.
+        assert_eq!(
+            classify_udp_direction(
+                &local_ips,
+                "192.168.1.99".parse().unwrap(),
+                "224.0.0.251".parse().unwrap()
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn udp_send_and_receive_normalize_and_serialize_ecs_correctly() {
+        use crate::models::ecs::EcsAlert;
+        use crate::models::{Alert, AlertSeverity, DetectionEngine};
+
+        let local_v4: IpAddr = "10.0.0.5".parse().unwrap();
+        let remote_v4: IpAddr = "198.51.100.42".parse().unwrap();
+        let local_v6: IpAddr = "2001:db8::5".parse().unwrap();
+        let remote_v6: IpAddr = "2001:db8::42".parse().unwrap();
+        let local_ips: LocalIpSet = Arc::new(RwLock::new(HashSet::from([local_v4, local_v6])));
+        let udp_limiter: SharedUdpFlowLimiter = Arc::new(Mutex::new(UdpFlowLimiter::new_nanos()));
+        let udp_flows = crate::telemetry::MacosUdpFlowCounters::default();
+        let health = crate::telemetry::NetworkInspectionHealth::default();
+        let flow_pids: FlowPidCache = Default::default();
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (attribution_tx, attribution_rx) = std::sync::mpsc::sync_channel(16);
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        let cases = [
+            (
+                local_v4,
+                remote_v4,
+                51234,
+                443,
+                SensorAction::UdpSend,
+                NETWORK_UDP_SEND_CODE,
+                "network-udp-send",
+                "egress",
+                local_v4,
+                51234,
+                remote_v4,
+                443,
+            ),
+            (
+                remote_v4,
+                local_v4,
+                5353,
+                51234,
+                SensorAction::UdpReceive,
+                NETWORK_UDP_RECEIVE_CODE,
+                "network-udp-receive",
+                "ingress",
+                local_v4,
+                51234,
+                remote_v4,
+                5353,
+            ),
+            (
+                local_v6,
+                remote_v6,
+                60000,
+                4444,
+                SensorAction::UdpSend,
+                NETWORK_UDP_SEND_CODE,
+                "network-udp-send",
+                "egress",
+                local_v6,
+                60000,
+                remote_v6,
+                4444,
+            ),
+            (
+                remote_v6,
+                local_v6,
+                4444,
+                60000,
+                SensorAction::UdpReceive,
+                NETWORK_UDP_RECEIVE_CODE,
+                "network-udp-receive",
+                "ingress",
+                local_v6,
+                60000,
+                remote_v6,
+                4444,
+            ),
+        ];
+
+        for (
+            src_ip,
+            dst_ip,
+            src_port,
+            dst_port,
+            expected_action,
+            expected_code,
+            expected_ecs_action,
+            expected_direction,
+            expected_flow_local_ip,
+            expected_flow_local_port,
+            expected_flow_remote_ip,
+            expected_flow_remote_port,
+        ) in cases
+        {
+            let frame = ethernet_udp_frame(src_ip, dst_ip, src_port, dst_port, b"hello");
+            handle_packet(
+                DLT_EN10MB,
+                t0,
+                &frame,
+                frame.len(),
+                &tx,
+                &attribution_tx,
+                None,
+                &health,
+                &flow_pids,
+                &local_ips,
+                &udp_limiter,
+                &udp_flows,
+            );
+
+            let job = attribution_rx
+                .try_recv()
+                .expect("UDP event queued for attribution");
+            assert_eq!(job.flow.protocol, socket::Protocol::Udp);
+            assert_eq!(job.flow.local_ip, expected_flow_local_ip);
+            assert_eq!(job.flow.local_port, expected_flow_local_port);
+            assert_eq!(job.flow.remote_ip, expected_flow_remote_ip);
+            assert_eq!(job.flow.remote_port, expected_flow_remote_port);
+
+            let event = job.event;
+            assert_eq!(event.action, expected_action);
+            assert_eq!(event.normalization.event_id, EVENT_ID_NETWORK_CONNECT);
+            assert_eq!(event.normalization.action_code, expected_code);
+
+            let normalized = test_normalizer()
+                .normalize(&event)
+                .expect("UDP event normalizes");
+            assert_eq!(normalized.get_field("Protocol"), Some("udp"));
+            assert_eq!(normalized.get_field("Initiated"), None);
+            assert_eq!(normalized.get_field("Action"), Some(expected_ecs_action));
+            assert_eq!(
+                normalized.get_field("SourceIp"),
+                Some(src_ip.to_string().as_str())
+            );
+            assert_eq!(
+                normalized.get_field("DestinationIp"),
+                Some(dst_ip.to_string().as_str())
+            );
+            assert_eq!(
+                normalized.get_field("SourcePort"),
+                Some(src_port.to_string().as_str())
+            );
+            assert_eq!(
+                normalized.get_field("DestinationPort"),
+                Some(dst_port.to_string().as_str())
+            );
+
+            let alert = Alert {
+                severity: AlertSeverity::Low,
+                rule_name: "macOS UDP Flow".to_string(),
+                rule_description: None,
+                rule_id: None,
+                sigma_metadata: None,
+                engine: DetectionEngine::Sigma,
+                event: normalized,
+                match_details: None,
+            };
+            let ecs = EcsAlert::from(&alert);
+            assert_eq!(ecs.event_action.as_deref(), Some(expected_ecs_action));
+            assert_eq!(ecs.event_type, vec!["protocol".to_string()]);
+            assert_eq!(ecs.network_transport.as_deref(), Some("udp"));
+            assert_eq!(ecs.network_direction.as_deref(), Some(expected_direction));
+        }
+
+        let snap = udp_flows.snapshot().expect("UDP snapshot populated");
+        assert_eq!(snap.packets_received, 4);
+        assert_eq!(snap.events_emitted, 4);
+        assert_eq!(snap.deduplicated, 0);
+        assert_eq!(snap.rate_limited, 0);
+        assert_eq!(snap.unmatched_direction, 0);
+    }
+
+    #[test]
+    fn high_rate_udp_burst_avoids_attribution_storm_and_reconciles_counters() {
+        let local_ip: IpAddr = "10.0.0.5".parse().unwrap();
+        let remote_ip: IpAddr = "198.51.100.1".parse().unwrap();
+        let neighbor_ip: IpAddr = "10.0.0.99".parse().unwrap();
+        let mcast_ip: IpAddr = "224.0.0.251".parse().unwrap();
+
+        let local_ips: LocalIpSet = Arc::new(RwLock::new(HashSet::from([local_ip])));
+        let udp_limiter: SharedUdpFlowLimiter = Arc::new(Mutex::new(UdpFlowLimiter::new_nanos()));
+        let udp_flows = crate::telemetry::MacosUdpFlowCounters::default();
+        let health = crate::telemetry::NetworkInspectionHealth::default();
+        let flow_pids: FlowPidCache = Default::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+        // Channel capacity larger than the 128/s cap so we can count exact
+        // attribution jobs enqueued without shedding.
+        let (attribution_tx, attribution_rx) = std::sync::mpsc::sync_channel(512);
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        // 1. 20,000 repeated datagrams on the same QUIC-like 4-tuple within 1s:
+        //    must emit 1 event, deduplicate 19,999, and queue only 1 attribution job.
+        let repeated_frame = ethernet_udp_frame(local_ip, remote_ip, 55000, 443, b"quic");
+        for i in 0..20_000u64 {
+            handle_packet(
+                DLT_EN10MB,
+                t0 + Duration::from_micros(i * 10),
+                &repeated_frame,
+                repeated_frame.len(),
+                &tx,
+                &attribution_tx,
+                None,
+                &health,
+                &flow_pids,
+                &local_ips,
+                &udp_limiter,
+                &udp_flows,
+            );
+        }
+
+        // 2. 500 novel-port flows within the same 1s window:
+        //    127 more admitted (128 total in the 1s window), 373 rate-limited.
+        for port in 10_000..10_500u16 {
+            let novel_frame = ethernet_udp_frame(local_ip, remote_ip, port, 443, b"scan");
+            handle_packet(
+                DLT_EN10MB,
+                t0 + Duration::from_millis(500),
+                &novel_frame,
+                novel_frame.len(),
+                &tx,
+                &attribution_tx,
+                None,
+                &health,
+                &flow_pids,
+                &local_ips,
+                &udp_limiter,
+                &udp_flows,
+            );
+        }
+
+        // 3. 50 neighbor multicast packets not involving any local host IP:
+        //    ignored as unmatched_direction before the limiter.
+        let mcast_frame = ethernet_udp_frame(neighbor_ip, mcast_ip, 5353, 5353, b"mdns");
+        for _ in 0..50 {
+            handle_packet(
+                DLT_EN10MB,
+                t0 + Duration::from_millis(600),
+                &mcast_frame,
+                mcast_frame.len(),
+                &tx,
+                &attribution_tx,
+                None,
+                &health,
+                &flow_pids,
+                &local_ips,
+                &udp_limiter,
+                &udp_flows,
+            );
+        }
+
+        let mut queued_jobs = 0u64;
+        while attribution_rx.try_recv().is_ok() {
+            queued_jobs += 1;
+        }
+        assert!(rx.try_recv().is_err(), "no overflow bypass occurred");
+        assert_eq!(
+            queued_jobs, 128,
+            "20,550 UDP packets must trigger at most 128 attribution jobs in 1s"
+        );
+
+        let snap = udp_flows.snapshot().expect("UDP snapshot populated");
+        assert_eq!(snap.packets_received, 20_550);
+        assert_eq!(snap.events_emitted, 128);
+        assert_eq!(snap.deduplicated, 19_999);
+        assert_eq!(snap.rate_limited, 373);
+        assert_eq!(snap.unmatched_direction, 50);
+        assert_eq!(snap.tracked_flows, 128);
+        assert_eq!(snap.max_tracked_flows, 128);
+        assert_eq!(
+            snap.packets_received,
+            snap.events_emitted + snap.deduplicated + snap.rate_limited + snap.unmatched_direction,
+            "UDP flow counters must reconcile exactly"
+        );
     }
 
     /// Run alone as root. The override can include a nonexistent interface to

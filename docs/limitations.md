@@ -217,6 +217,11 @@ Fields each platform never fills are listed in [Field availability](field-availa
   No image load, script, WMI, service, or task equivalents, and no `file_change`.
 - **Network and DNS come from packet capture.**
   They are matched to a process through a socket list refreshed every 250 ms, so short connections can stay unattributed.
+- **UDP datagrams are bounded per 4-tuple and direction.**
+  `/dev/bpf` emits `network-udp-send` and `network-udp-receive` events by matching packet endpoints against local interface addresses refreshed every 5 seconds.
+  Repeated datagrams for the same direction and 4-tuple are deduplicated for 10 seconds before socket attribution runs, novel flows are capped at 128 events/s, and tracked flow state is bounded to 4,096 entries with FIFO eviction.
+  Neighbor broadcast and multicast traffic whose source and destination do not match a local host address is ignored and counted under `unmatched_direction` in `macos_udp_flows`.
+  Rate-limited novel flows are counted in `macos_udp_flows` and `doctor`.
 - **Silent: `Initiated` is always absent.**
   A packet capture cannot tell who opened a connection, so rules on it never match.
 - **New interfaces are picked up within 5 seconds.**

@@ -23,9 +23,9 @@ use crate::sensor::integrity_level::integrity_level_from_sid;
 use crate::sensor::network_events::{
     classify_kernel_network_event, NetworkOperation, NetworkProtocol,
 };
+use crate::sensor::udp_flows::{UdpDirection, UdpFlowDecision, UdpFlowKey};
 use crate::sensor::windows::telemetry::{EtwDecodeFailure, EtwDecodeFailureKey};
 use crate::sensor::windows_thread::ThreadStart;
-use crate::sensor::windows_udp_flows::{UdpDirection, UdpFlowDecision, UdpFlowKey};
 use crate::sensor::{
     Platform, ProcessStartKey, RawEvent, RawPayload, RawProcessEvent, RawProcessPlatform,
     RawWindowsProcess, SensorAction,

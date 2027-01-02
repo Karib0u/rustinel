@@ -146,6 +146,15 @@ impl PipelineProbes {
                 ));
             }
         }
+        if let Some(udp) = &sensors.macos_udp_flows {
+            if udp.rate_limited > 0 {
+                totals.push(super::LossTotal::new(
+                    "bpf_udp_rate_limited",
+                    "network",
+                    udp.rate_limited,
+                ));
+            }
+        }
         if let Some(probe) = lock(&self.slots.kernel_loss).as_ref() {
             totals.extend(probe().unwrap_or_default());
         }

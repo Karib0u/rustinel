@@ -1,5 +1,6 @@
 //! Kernel loss accounting, independent of pipeline channel shedding.
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,77 @@ pub struct BpfInterfaceSnapshot {
 
 /// Collector health shared by the ESF and BPF sensors of one runtime.
 pub type MacosCollectors = Arc<Mutex<MacosCollectorSnapshot>>;
+
+/// Bounded macOS `/dev/bpf` UDP flow telemetry accounting.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacosUdpFlowSnapshot {
+    pub packets_received: u64,
+    pub events_emitted: u64,
+    pub deduplicated: u64,
+    pub rate_limited: u64,
+    pub unmatched_direction: u64,
+    pub state_evictions: u64,
+    pub tracked_flows: usize,
+    pub max_tracked_flows: usize,
+}
+
+/// Lock-free counters updated by the macOS `/dev/bpf` UDP flow limiter.
+#[derive(Debug, Default)]
+pub struct MacosUdpFlowCounters {
+    packets_received: AtomicU64,
+    events_emitted: AtomicU64,
+    deduplicated: AtomicU64,
+    rate_limited: AtomicU64,
+    unmatched_direction: AtomicU64,
+    state_evictions: AtomicU64,
+    tracked_flows: AtomicUsize,
+    max_tracked_flows: AtomicUsize,
+}
+
+impl MacosUdpFlowCounters {
+    pub fn record_received(&self) {
+        self.packets_received.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_deduplicated(&self) {
+        self.deduplicated.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_rate_limited(&self) {
+        self.rate_limited.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_unmatched_direction(&self) {
+        self.unmatched_direction.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_emitted(&self, tracked_flows: usize, evicted: u64) {
+        self.events_emitted.fetch_add(1, Ordering::Relaxed);
+        if evicted > 0 {
+            self.state_evictions.fetch_add(evicted, Ordering::Relaxed);
+        }
+        self.tracked_flows.store(tracked_flows, Ordering::Relaxed);
+        self.max_tracked_flows
+            .fetch_max(tracked_flows, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> Option<MacosUdpFlowSnapshot> {
+        let packets_received = self.packets_received.load(Ordering::Relaxed);
+        if packets_received == 0 {
+            return None;
+        }
+        Some(MacosUdpFlowSnapshot {
+            packets_received,
+            events_emitted: self.events_emitted.load(Ordering::Relaxed),
+            deduplicated: self.deduplicated.load(Ordering::Relaxed),
+            rate_limited: self.rate_limited.load(Ordering::Relaxed),
+            unmatched_direction: self.unmatched_direction.load(Ordering::Relaxed),
+            state_evictions: self.state_evictions.load(Ordering::Relaxed),
+            tracked_flows: self.tracked_flows.load(Ordering::Relaxed),
+            max_tracked_flows: self.max_tracked_flows.load(Ordering::Relaxed),
+        })
+    }
+}
 
 pub(crate) fn snapshot(collectors: &MacosCollectors) -> Option<MacosCollectorSnapshot> {
     let counters = collectors.lock().unwrap_or_else(|e| e.into_inner());
