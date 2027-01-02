@@ -239,6 +239,8 @@ def run(args: argparse.Namespace) -> dict:
 
 def main() -> int:
     args = parse_args()
+    # The agent refuses a config or rules that other accounts can change.
+    os.umask(0o077)
     try:
         summary = run(args)
     except (BenchError, OSError, subprocess.SubprocessError) as error:
